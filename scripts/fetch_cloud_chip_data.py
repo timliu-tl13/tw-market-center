@@ -77,7 +77,7 @@ def load_existing_json():
     return {}
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（CMoney 實算公式完全對齊版）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含台指期日盤＋投信連買精準排序）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -170,6 +170,7 @@ def main():
         {"name": "當日下跌", "count": dn_cnt, "pct": round(dn_cnt / tot_cnt * 100, 2)},
     ]
 
+    # 大盤加權指數
     taiex_df = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=prev_trade_date, end_date=latest_date)
     if not taiex_df.empty:
         t_row = taiex_df[taiex_df["date"] == latest_date].iloc[-1]
@@ -183,6 +184,7 @@ def main():
             market_summary["twse_chg"] = chg_val
             market_summary["twse_amt"] = round(twse_amt_sum, 1)
 
+    # 櫃買指數
     yf_tpex = get_json("https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d")
     try:
         closes = [c for c in yf_tpex["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
@@ -197,6 +199,33 @@ def main():
     if tpex_amt_sum > 50:
         market_summary["tpex_amt"] = round(tpex_amt_sum, 1)
 
+    # 台指期（TX）日盤漲跌幅與收盤點數
+    tx_df = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=prev_trade_date, end_date=latest_date)
+    if not tx_df.empty:
+        day_tx = tx_df[tx_df["date"] == latest_date].copy()
+        if "trading_session" in day_tx.columns:
+            reg_tx = day_tx[day_tx["trading_session"] == "position"]
+            if not reg_tx.empty:
+                day_tx = reg_tx
+        if not day_tx.empty:
+            # 依成交量最大選取近月主力合約
+            if "volume" in day_tx.columns:
+                day_tx["vol_num"] = day_tx["volume"].apply(sfloat)
+                day_tx = day_tx.sort_values("vol_num", ascending=False)
+            tx_row = day_tx.iloc[0]
+            tx_close = sfloat(tx_row.get("close"))
+            tx_spread = sfloat(tx_row.get("spread"))
+            tx_pct = sfloat(tx_row.get("spread_per"))
+            if tx_pct == 0.0 and (tx_close - tx_spread) > 0:
+                tx_pct = round(tx_spread / (tx_close - tx_spread) * 100, 2)
+            if tx_close > 0:
+                market_summary["tx_index"] = round(tx_close, 0)
+                market_summary["tx_pts"] = round(tx_spread, 0)
+                market_summary["tx_chg"] = round(tx_pct, 2)
+                if market_summary.get("twse_index", 0) > 0:
+                    market_summary["tx_basis"] = round(tx_close - market_summary["twse_index"], 1)
+
+    # 三大法人買賣超金額
     inst_mkt_df = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=latest_date, end_date=latest_date)
     if not inst_mkt_df.empty:
         f_net, t_net, d_net = 0.0, 0.0, 0.0
@@ -214,6 +243,18 @@ def main():
         market_summary["dealer_net"] = round(d_net, 2)
         market_summary["inst_total"] = round(f_net + t_net + d_net, 2)
 
+    # 取得全市場投信持股比率對照表
+    hold_map = {}
+    sh_df = fetch_finmind("TaiwanStockShareholding", start_date=latest_date, end_date=latest_date)
+    if not sh_df.empty:
+        for _, r in sh_df.iterrows():
+            sid = str(r.get("stock_id", "")).strip()
+            tot_sh = sfloat(r.get("NumberOfSharesIssued"))
+            it_sh = sfloat(r.get("InvestmentTrustShares"))
+            if tot_sh > 0 and it_sh > 0:
+                hold_map[sid] = round(it_sh / tot_sh * 100, 2)
+
+    # 外資與投信買賣超 TOP 10 + 投信連買精準排序 + 60日投信首度買超
     inst_top = existing_data.get("inst_top", {"foreign_buy": [], "foreign_sell": [], "trust_buy": [], "trust_sell": []})
     twse_f_amt, twse_t_amt, tpex_f_amt, tpex_t_amt = [], [], [], []
     trust_5d_amt_map = {}
@@ -263,6 +304,9 @@ def main():
         inst_top["trust_buy"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1], reverse=True)[:10], sorted(tpex_t_amt, key=lambda x: x[1], reverse=True)[:10])
         inst_top["trust_sell"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1])[:10], sorted(tpex_t_amt, key=lambda x: x[1])[:10])
 
+    # 舊有持股比率保留做備援
+    old_hold_map = {str(x.get("c", "")).strip(): sfloat(x.get("hold")) for x in existing_data.get("it_streak", [])}
+
     it_fresh = []
     it_streak = [x for x in existing_data.get("it_streak", []) if str(x.get("c", "")).strip().isdigit()]
     if not inst_60d_df.empty:
@@ -292,12 +336,12 @@ def main():
                 else:
                     break
 
+            it_hold_pct = hold_map.get(code, old_hold_map.get(code, 0.0))
             item_obj = {
                 "c": code, "n": st["n"], "p": st["p"], "chg": st["chg"],
-                "days": max(streak_days, 1), "lots": round(today_lots, 1), "hold": 0.0,
+                "days": max(streak_days, 1), "lots": round(today_lots, 1), "hold": it_hold_pct,
                 "cap_r": round(today_lots / max(st["v"], 1) * 100, 2),
-                "v": st["v"], "vr5": 1.0,
-                "_amt": today_lots * st["avg_p"]
+                "v": st["v"], "vr5": 1.0
             }
 
             if not past_any_buy and streak_days == 1:
@@ -306,14 +350,15 @@ def main():
                 streak_candidates.append(item_obj)
 
         it_fresh = sorted(fresh_candidates, key=lambda x: x["c"])[:35]
-        for x in it_fresh:
-            x.pop("_amt", None)
         if streak_candidates:
-            it_streak = sorted(streak_candidates, key=lambda x: (x["days"], x["_amt"]), reverse=True)[:25]
-            for x in it_streak:
-                x.pop("_amt", None)
+            # 嚴格依：1.連續買超天數(多→少) 2.投信持股比率(高→低) 3.當天漲跌幅(高→低)
+            it_streak = sorted(
+                streak_candidates,
+                key=lambda x: (x["days"], x["hold"], x["chg"]),
+                reverse=True
+            )[:30]
 
-    # 6. 近 5 日融資與當沖比率（精準計算 5 日均當沖比與 5 日均融資使用率，對齊 CMoney 升溫條件）
+    # 融資融券與當沖比率
     margin_map = {}
     mg_5d_df = fetch_finmind("TaiwanStockMarginPurchaseShortSale", start_date=recent_5_days[0], end_date=latest_date)
     if not mg_5d_df.empty:
@@ -351,7 +396,6 @@ def main():
                     market_summary["short_bal"] = round(curr_s, 2)
                     market_summary["short_chg"] = round(curr_s - prev_s, 2)
 
-    # 抓取近 5 日全市場成交量與當沖量，計算真實「今日當沖比」與「5日均當沖比」
     dt_map = {}
     p_5d_df = fetch_finmind("TaiwanStockPrice", start_date=recent_5_days[0], end_date=latest_date)
     dt_5d_df = fetch_finmind("TaiwanStockDayTrading", start_date=recent_5_days[0], end_date=latest_date)
@@ -493,7 +537,6 @@ def main():
                 bb, sb = int((dbr > 0).sum()), int((dbr < 0).sum())
                 sum_diff += (bb - sb)
                 sum_tot += (bb + sb)
-                # 關鍵主力對齊 CMoney：前 10 大買超分點與前 10 大賣超分點淨額
                 dmf = dbr[dbr > 0].nlargest(10).sum() + dbr[dbr < 0].nsmallest(10).sum()
                 mf_5d_sum += dmf
                 if d == actual_chip_date:
@@ -510,16 +553,10 @@ def main():
             mc = margin_map.get(code, {}).get("mc", 0)
             it5_amt = trust_5d_amt_map.get(code, 0)
 
-            # 嚴格對齊 CMoney 五大空方惡化指標：
-            # 1. 籌碼發散：1日分散 > 20% 且 較5日惡化 > 10%
             sd = 1 if (d1 > 20 and dd > 10) else 0
-            # 2. 當沖過熱：今日當沖 > 40% 且 較5日均當沖升溫 (dt1 >= dt5)
             sdt = 1 if (dt1 > 40 and dt1 >= dt5) else 0
-            # 3. 散戶追價：融資使用率 > 25% 且 較5日均升溫且融資增加
             sm = 1 if (m1 > 25 and m1 >= m5 and mc > 0) else 0
-            # 4. 主力倒貨：1日主力 < -5% 且 5日主力 < -3%
             smf = 1 if (mf1 < -5 and mf5 < -3) else 0
-            # 5. 投信倒貨：5日投信淨賣超 < -30,000 千（-3,000萬）
             sit = 1 if (it5_amt < -30000) else 0
             bs = sd + sdt + sm + smf + sit
 
