@@ -111,17 +111,22 @@ def run_night_picks():
         return
 
     lines = [
-        f"🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
+        "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
         f"📅 籌碼基準日：<code>{chip_date}</code>（共 {len(prime_list)} 檔）",
         "──────────────────"
     ]
     for idx, s in enumerate(prime_list, 1):
         tags = []
-        if s.get("sd"): tags.append("發散")
-        if s.get("sdt"): tags.append("當沖熱")
-        if s.get("sm"): tags.append("融資增")
-        if s.get("smf"): tags.append("主力倒")
-        if s.get("sit"): tags.append("投信賣")
+        if s.get("sd"):
+            tags.append("發散")
+        if s.get("sdt"):
+            tags.append("當沖熱")
+        if s.get("sm"):
+            tags.append("融資增")
+        if s.get("smf"):
+            tags.append("主力倒")
+        if s.get("sit"):
+            tags.append("投信賣")
         tag_str = "/".join(tags)
         lines.append(f"{idx}. <b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n   └ 惡化 <b>{s['bs']}分</b> [{tag_str}]")
 
@@ -136,3 +141,67 @@ def run_afternoon_verify():
         print("⚠️ 尚無歷史推播紀錄可驗證。")
         return
     with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+        history = json.load(f)
+    if not history:
+        return
+
+    latest_date, prices = get_finmind_today_ohlc()
+    if len(prices) < 500:
+        print("⚠️ FinMind 今日盤後報價尚未完整，稍後再驗證。")
+        return
+
+    past_dates = [d for d in sorted(history.keys()) if d < latest_date]
+    target_pick_date = past_dates[-1] if past_dates else sorted(history.keys())[-1]
+    picks = history[target_pick_date]
+    if not picks:
+        return
+
+    black_k_cnt = 0
+    total_cnt = 0
+    detail_lines = []
+
+    for item in picks:
+        c = item["c"]
+        n = item["n"]
+        bs = item["bs"]
+        p_info = prices.get(c)
+        if not p_info or p_info["o"] <= 0 or p_info["c"] <= 0:
+            continue
+        total_cnt += 1
+        op, cp, chg_pct = p_info["o"], p_info["c"], p_info["chg"]
+        is_black_k = cp < op
+        if is_black_k:
+            black_k_cnt += 1
+            icon = "🖤 黑K"
+        else:
+            icon = "❤️ 紅/平"
+        detail_lines.append(
+            f"{icon} <b>{c} {n}</b> ({bs}分)\n"
+            f"   └ 收盤 <b>{cp:.2f}</b>｜漲跌幅 <b>{chg_pct:+.2f}%</b>（開 {op:.2f}）"
+        )
+
+    if total_cnt == 0:
+        return
+
+    win_rate = round(black_k_cnt / total_cnt * 100, 1)
+    warn_note = "⚠️ 成功率低於 50%，建議調高籌碼發散或當沖門檻！" if win_rate < 50 else "🔥 成功率穩定，維持現行篩選標準！"
+
+    msg = "\n".join([
+        "📊 <b>【盤後驗收｜打黑K首選成功率統計】</b>",
+        f"📅 驗證交易日：<code>{latest_date}</code>（名單基準：{target_pick_date}）",
+        "──────────────────",
+        *detail_lines,
+        "──────────────────",
+        f"🎯 <b>總結：黑K數 / 標的數 ＝ {black_k_cnt} / {total_cnt} 檔</b>",
+        f"🏆 <b>當日黑K成功率：{win_rate}%</b>",
+        warn_note
+    ])
+    send_telegram(msg)
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else "night"
+    if mode == "verify":
+        run_afternoon_verify()
+    else:
+        run_night_picks()
