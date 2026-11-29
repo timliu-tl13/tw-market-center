@@ -30,14 +30,12 @@ export default function App() {
   const [activeTab, setActiveTab] = useState('home');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // 籌碼篩選可調參數門檻
   const [dispThresh, setDispThresh] = useState(20);
   const [dtThresh, setDtThresh] = useState(40);
   const [marginThresh, setMarginThresh] = useState(25);
   const [itMinAmt, setItMinAmt] = useState(20000);
   const [showParams, setShowParams] = useState(false);
 
-  // 技術突破細產業篩選
   const [sectorGroup, setSectorGroup] = useState('ALL');
   const [sectorSort, setSectorSort] = useState('d');
 
@@ -101,15 +99,14 @@ export default function App() {
         return (b.sc || 0) - (a.sc || 0);
       });
 
-    // 空方／打黑K榜單：嚴格優先依「惡化分數 (bs) 由高到低」排序（5分、4分、3分最差排最前），同分再優先排高檔打黑K首選
     const blackKPrime = evaluatedV7.filter((s) => s.bs >= 2 && s.chg >= -2);
     const blackKSub = evaluatedV7.filter((s) => s.chg >= 3 && s.bs >= 1);
     const pureBadList = evaluatedV7
       .filter((s) => s.bs >= 2 || (s.chg >= 3 && s.bs >= 1))
       .sort((a, b) => {
         if (b.bs !== a.bs) return b.bs - a.bs;
-        const isPrimeA = a.bs >= 2 && a.chg >= -2 ? 2 : 1;
-        const isPrimeB = b.bs >= 2 && b.chg >= -2 ? 2 : 1;
+        const isPrimeA = a.bs >= 2 && a.chg >= -2 ? 3 : a.chg >= 3 && a.bs >= 1 ? 2 : 1;
+        const isPrimeB = b.bs >= 2 && b.chg >= -2 ? 3 : b.chg >= 3 && b.bs >= 1 ? 2 : 1;
         if (isPrimeB !== isPrimeA) return isPrimeB - isPrimeA;
         return (a.sc || 0) - (b.sc || 0);
       });
@@ -131,6 +128,18 @@ export default function App() {
       pureBadList
     };
   }, [evaluatedV7]);
+
+  // 投信連買認養清單排序：1.連續買超日(多->少) 2.投信持股比率(高->低) 3.當天漲跌幅(高->低)
+  const sortedItStreak = useMemo(() => {
+    const raw = (data?.it_streak || []).filter((s) => s.c && s.c !== '代碼' && Number(s.days) >= 2);
+    return [...raw].sort((a, b) => {
+      const dDiff = Number(b.days || 0) - Number(a.days || 0);
+      if (dDiff !== 0) return dDiff;
+      const hDiff = Number(b.hold || 0) - Number(a.hold || 0);
+      if (hDiff !== 0) return hDiff;
+      return Number(b.chg || 0) - Number(a.chg || 0);
+    });
+  }, [data]);
 
   if (loading) {
     return (
@@ -164,7 +173,6 @@ export default function App() {
     { id: 'sector', label: '技術突破', icon: Layers }
   ];
 
-  // 當月漲跌幅：強勢只顯示正漲幅，弱勢只顯示負跌幅，雙榜皆過濾成交值 > 5,000 萬
   const monthStrongList = (data.m_top_liq || []).filter((s) => Number(s.amt_yi) >= 0.5 && Number(s.m_curr) > 0).slice(0, 25);
   const monthWeakList = (data.m_bot_liq || []).filter((s) => Number(s.amt_yi) >= 0.5 && Number(s.m_curr) < 0).slice(0, 25);
 
@@ -238,7 +246,8 @@ export default function App() {
         {/* TAB 1: 首頁大盤總覽 */}
         {activeTab === 'home' && (
           <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              {/* 1. 加權指數 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>加權指數 (TAIEX)</span>
@@ -255,6 +264,7 @@ export default function App() {
                 </div>
               </div>
 
+              {/* 2. 櫃買指數 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>櫃買指數 (TPEx)</span>
@@ -271,6 +281,34 @@ export default function App() {
                 </div>
               </div>
 
+              {/* 3. 台指期（日盤）— 緊接在櫃買指數下方 */}
+              <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
+                <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
+                  <span>台指期 (TX 日盤)</span>
+                  <span className="px-2 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800/60">期貨日盤</span>
+                </div>
+                <div className={`text-2xl font-bold font-mono ${pctColor(ms.tx_chg)}`}>
+                  {ms.tx_index ? fmtInt(ms.tx_index) : '-'}
+                </div>
+                <div className="mt-2 flex items-center justify-between text-xs">
+                  <span className={`font-mono font-semibold ${pctColor(ms.tx_chg)}`}>
+                    {ms.tx_index ? (
+                      <>
+                        {Number(ms.tx_pts) >= 0 ? '▲' : '▼'} {fmtInt(Math.abs(ms.tx_pts || 0))} ({pctSign(ms.tx_chg)})
+                      </>
+                    ) : (
+                      '盤後更新後顯示'
+                    )}
+                  </span>
+                  {ms.tx_basis !== undefined && ms.tx_basis !== null && (
+                    <span className="text-slate-400">
+                      價差 <strong className={`font-mono ${pctColor(ms.tx_basis)}`}>{ms.tx_basis > 0 ? `+${fmtNum(ms.tx_basis, 0)}` : fmtNum(ms.tx_basis, 0)}</strong>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* 4. 三大法人合計買賣超 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>三大法人合計買賣超</span>
@@ -286,6 +324,7 @@ export default function App() {
                 </div>
               </div>
 
+              {/* 5. 大盤融資餘額 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>大盤融資餘額 ＆ 增減</span>
@@ -355,7 +394,7 @@ export default function App() {
                       <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選 ＆ 籌碼惡化警戒</span>
                       <span className="text-xl font-bold font-mono text-emerald-400">{v7Stats.pureBadList.length} 檔</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">惡化分數最高者優先排序，鎖定高檔轉弱股</p>
+                    <p className="text-[11px] text-slate-400 mt-1">惡化分數最高＋高檔未跌轉弱股優先排序</p>
                   </button>
 
                   <button onClick={() => setActiveTab('sector')} className="text-left p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/30 hover:border-sky-400 transition">
@@ -382,9 +421,8 @@ export default function App() {
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="text-slate-400 border-b border-slate-800">
-                          <th className="py-2 text-left">代號/名稱</th>
-                          <th className="py-2 text-right">收盤</th>
-                          <th className="py-2 text-right">漲幅</th>
+                          <th className="py-2 text-left">個股</th>
+                          <th className="py-2 text-right">收盤/漲幅</th>
                           <th className="py-2 text-right">5日主力%</th>
                           <th className="py-2 text-left pl-2">策略判讀</th>
                         </tr>
@@ -392,9 +430,14 @@ export default function App() {
                       <tbody className="divide-y divide-slate-800/60">
                         {v7Stats.pureGoodList.slice(0, 8).map((s) => (
                           <tr key={s.c} className="hover:bg-slate-800/40">
-                            <td className="py-2 font-medium text-slate-200">{s.c} {s.n}</td>
-                            <td className="py-2 text-right font-mono">{fmtNum(s.p)}</td>
-                            <td className={`py-2 text-right font-mono ${pctColor(s.chg)}`}>{pctSign(s.chg)}</td>
+                            <td className="py-2">
+                              <div className="font-mono text-[11px] text-slate-400">{s.c}</div>
+                              <div className="font-semibold text-slate-100">{s.n}</div>
+                            </td>
+                            <td className="py-2 text-right font-mono">
+                              <div className="text-slate-100">{fmtNum(s.p)}</div>
+                              <div className={`text-[11px] ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
+                            </td>
                             <td className={`py-2 text-right font-mono ${pctColor(s.mf5)}`}>{pctSign(s.mf5)}</td>
                             <td className="py-2 pl-2 text-amber-300">{s.dynamicAdv.split('：')[0]}</td>
                           </tr>
@@ -493,7 +536,7 @@ export default function App() {
                   <h2 className="text-sm font-bold text-rose-400 flex items-center gap-2">
                     <TrendingUp className="w-4 h-4" /> 波段首選 ＆ 籌碼轉佳名單（共 {v7Stats.pureGoodList.length} 檔）
                   </h2>
-                  <span className="text-[11px] text-slate-400">僅列達標股・無硬湊</span>
+                  <span className="text-[11px] text-slate-400">僅列達標股</span>
                 </div>
                 {v7Stats.pureGoodList.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
@@ -505,23 +548,25 @@ export default function App() {
                       <thead className="sticky top-0 bg-slate-900">
                         <tr className="text-slate-400 border-b border-slate-800">
                           <th className="py-2 text-left">個股</th>
-                          <th className="py-2 text-right">收盤/漲幅</th>
+                          <th className="py-2 text-right">收盤/漲跌</th>
                           <th className="py-2 text-right">1日分散</th>
                           <th className="py-2 text-right">5日主力%</th>
-                          <th className="py-2 text-right">5日投信(千)</th>
                           <th className="py-2 text-left pl-2">實戰判讀</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
                         {filterStock(v7Stats.pureGoodList).map((s) => (
                           <tr key={s.c} className="hover:bg-slate-800/40">
-                            <td className="py-2 font-medium text-slate-200 whitespace-nowrap">{s.c} {s.n}</td>
+                            <td className="py-2 whitespace-nowrap">
+                              <div className="font-mono text-[11px] text-slate-400">{s.c}</div>
+                              <div className="font-semibold text-slate-100">{s.n}</div>
+                            </td>
                             <td className="py-2 text-right font-mono whitespace-nowrap">
-                              {fmtNum(s.p)} <span className={pctColor(s.chg)}>({pctSign(s.chg)})</span>
+                              <div className="text-slate-100">{fmtNum(s.p)}</div>
+                              <div className={`text-[11px] ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
                             </td>
                             <td className="py-2 text-right font-mono text-rose-300">{fmtNum(s.d1, 1)}%</td>
                             <td className={`py-2 text-right font-mono ${pctColor(s.mf5)}`}>{pctSign(s.mf5)}</td>
-                            <td className={`py-2 text-right font-mono ${pctColor(s.it5_amt)}`}>{fmtInt(s.it5_amt)}</td>
                             <td className="py-2 pl-2 text-[11px] text-amber-300 whitespace-nowrap">{s.dynamicAdv.split('：')[0]}</td>
                           </tr>
                         ))}
@@ -531,13 +576,13 @@ export default function App() {
                 )}
               </div>
 
-              {/* 空方榜單：依惡化分數由高到低排序 */}
+              {/* 空方榜單 — 手機版優化：代號在上/股名在下、收盤在上/漲跌在下 */}
               <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
                     <TrendingDown className="w-4 h-4" /> 打黑K首選 ＆ 籌碼惡化警戒（共 {v7Stats.pureBadList.length} 檔）
                   </h2>
-                  <span className="text-[11px] text-slate-400">依惡化分數最差優先排序</span>
+                  <span className="text-[11px] text-slate-400">高檔未跌優先</span>
                 </div>
                 {v7Stats.pureBadList.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
@@ -547,33 +592,37 @@ export default function App() {
                   <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
                     <table className="w-full text-xs">
                       <thead className="sticky top-0 bg-slate-900">
-                        <tr className="text-slate-400 border-b border-slate-800">
+                        <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
                           <th className="py-2 text-left">個股</th>
-                          <th className="py-2 text-right">收盤/漲幅</th>
-                          <th className="py-2 text-center">惡化分</th>
-                          <th className="py-2 text-right">1日分散</th>
+                          <th className="py-2 text-right">收盤/漲跌</th>
+                          <th className="py-2 text-center">惡化</th>
+                          <th className="py-2 text-right">分散</th>
                           <th className="py-2 text-left pl-2">操作建議與警訊</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
                         {filterStock(v7Stats.pureBadList).map((s) => (
                           <tr key={s.c} className="hover:bg-slate-800/40">
-                            <td className="py-2 font-medium text-slate-200 whitespace-nowrap">{s.c} {s.n}</td>
-                            <td className="py-2 text-right font-mono whitespace-nowrap">
-                              {fmtNum(s.p)} <span className={pctColor(s.chg)}>({pctSign(s.chg)})</span>
+                            <td className="py-2.5 whitespace-nowrap">
+                              <div className="font-mono text-[11px] text-slate-400 leading-tight">{s.c}</div>
+                              <div className="font-semibold text-slate-100 leading-tight mt-0.5">{s.n}</div>
                             </td>
-                            <td className="py-2 text-center">
+                            <td className="py-2.5 text-right font-mono whitespace-nowrap">
+                              <div className="text-slate-100 leading-tight">{fmtNum(s.p)}</div>
+                              <div className={`text-[11px] leading-tight mt-0.5 ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
+                            </td>
+                            <td className="py-2.5 text-center whitespace-nowrap">
                               <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">{s.bs}分</span>
                             </td>
-                            <td className="py-2 text-right font-mono text-emerald-300">{fmtNum(s.d1, 1)}%</td>
-                            <td className="py-2 pl-2">
-                              <div className="text-[11px] text-slate-200">{s.dynamicAdv.split('：')[0]}</div>
-                              <div className="flex flex-wrap gap-1 mt-0.5">
-                                {s.sd === 1 && <span className="px-1 rounded bg-rose-500/20 text-rose-300 text-[10px]">發散</span>}
-                                {s.sdt === 1 && <span className="px-1 rounded bg-amber-500/20 text-amber-300 text-[10px]">當沖熱</span>}
-                                {s.sm === 1 && <span className="px-1 rounded bg-purple-500/20 text-purple-300 text-[10px]">融資增</span>}
-                                {s.smf === 1 && <span className="px-1 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">主力倒</span>}
-                                {s.sit === 1 && <span className="px-1 rounded bg-sky-500/20 text-sky-300 text-[10px]">投信賣</span>}
+                            <td className="py-2.5 text-right font-mono text-emerald-300 whitespace-nowrap">{fmtNum(s.d1, 1)}%</td>
+                            <td className="py-2.5 pl-2 min-w-[130px]">
+                              <div className="text-[11px] text-slate-200 whitespace-nowrap">{s.dynamicAdv.split('：')[0]}</div>
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {s.sd === 1 && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] whitespace-nowrap">發散</span>}
+                                {s.sdt === 1 && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] whitespace-nowrap">當沖熱</span>}
+                                {s.sm === 1 && <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] whitespace-nowrap">融資增</span>}
+                                {s.smf === 1 && <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] whitespace-nowrap">主力倒</span>}
+                                {s.sit === 1 && <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] whitespace-nowrap">投信賣</span>}
                               </div>
                             </td>
                           </tr>
@@ -690,7 +739,7 @@ export default function App() {
             <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-bold text-white">全市場當月個股漲跌幅強弱勢排行</h2>
-                <p className="text-xs text-slate-400">掃描全市場上市櫃個股，強勢與弱勢雙榜皆統一過濾日成交值 &gt; 5,000 萬</p>
+                <p className="text-xs text-slate-400">掃描全市場上市櫃個股（含創新板），強勢與弱勢雙榜皆統一過濾日成交值 &gt; 5,000 萬</p>
               </div>
               <span className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">
                 ✓ 雙榜統一門檻：日成交值 &gt; 5,000 萬
@@ -875,29 +924,41 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* 投信連買認養清單（已按：連買天數多->少、持股%高->低、當天漲跌幅高->低排序） */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-                <h3 className="text-sm font-bold text-amber-300 mb-3">📈 策略：投信連買認養清單</h3>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-sm font-bold text-amber-300">📈 策略：投信連買認養清單</h3>
+                  <span className="text-[11px] text-slate-400">依連買日 → 持股% → 漲幅排序</span>
+                </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
-                      <tr className="text-slate-400 border-b border-slate-800">
+                      <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
                         <th className="py-2 text-left">個股</th>
-                        <th className="py-2 text-right">收盤/漲幅</th>
-                        <th className="py-2 text-center">連買天</th>
+                        <th className="py-2 text-right">收盤/漲跌</th>
+                        <th className="py-2 text-center">連買日</th>
                         <th className="py-2 text-right">買超張</th>
                         <th className="py-2 text-right">持股%</th>
                         <th className="py-2 text-right">投本比%</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/50">
-                      {filterStock((data.it_streak || []).filter((s) => s.c && s.c !== '代碼')).map((s) => (
-                        <tr key={s.c}>
-                          <td className="py-2 font-medium text-slate-200">{s.c} {s.n}</td>
-                          <td className="py-2 text-right font-mono">{fmtNum(s.p)} <span className={pctColor(s.chg)}>({pctSign(s.chg)})</span></td>
-                          <td className="py-2 text-center"><span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono">{s.days}日</span></td>
-                          <td className="py-2 text-right font-mono text-rose-400">+{fmtNum(s.lots, 1)}</td>
-                          <td className="py-2 text-right font-mono">{fmtNum(s.hold, 2)}%</td>
-                          <td className="py-2 text-right font-mono text-sky-300">{fmtNum(s.cap_r, 2)}%</td>
+                      {filterStock(sortedItStreak).map((s) => (
+                        <tr key={s.c} className="hover:bg-slate-800/40">
+                          <td className="py-2 whitespace-nowrap">
+                            <div className="font-mono text-[11px] text-slate-400">{s.c}</div>
+                            <div className="font-semibold text-slate-100">{s.n}</div>
+                          </td>
+                          <td className="py-2 text-right font-mono whitespace-nowrap">
+                            <div className="text-slate-100">{fmtNum(s.p)}</div>
+                            <div className={`text-[11px] ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
+                          </td>
+                          <td className="py-2 text-center whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-bold">{s.days}日</span>
+                          </td>
+                          <td className="py-2 text-right font-mono text-rose-400 whitespace-nowrap">+{fmtNum(s.lots, 1)}</td>
+                          <td className="py-2 text-right font-mono text-slate-200 whitespace-nowrap">{fmtNum(s.hold, 2)}%</td>
+                          <td className="py-2 text-right font-mono text-sky-300 whitespace-nowrap">{fmtNum(s.cap_r, 2)}%</td>
                         </tr>
                       ))}
                     </tbody>
@@ -905,18 +966,19 @@ export default function App() {
                 </div>
               </div>
 
+              {/* 投信剛買（過去60個交易日無買超、今日首度買進） */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-                <h3 className="text-sm font-bold text-rose-300 mb-3">🎯 策略：投信剛買（過去無持股・首度買進）</h3>
+                <h3 className="text-sm font-bold text-rose-300 mb-3">🎯 策略：投信剛買（近60日無買超・首度買進）</h3>
                 {filterStock(data.it_fresh || []).length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-400">當日無「過去投信持股為 0 且今日首度買超」之個股</p>
+                  <p className="py-8 text-center text-xs text-slate-400">當日無「過去60個交易日投信無買超且今日首度買超」之個股</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
-                        <tr className="text-slate-400 border-b border-slate-800">
+                        <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
                           <th className="py-2 text-left">個股</th>
-                          <th className="py-2 text-right">收盤/漲幅</th>
-                          <th className="py-2 text-center">連買天</th>
+                          <th className="py-2 text-right">收盤/漲跌</th>
+                          <th className="py-2 text-center">連買日</th>
                           <th className="py-2 text-right">買超張</th>
                           <th className="py-2 text-right">占成交%</th>
                           <th className="py-2 text-right">5日量比</th>
@@ -924,13 +986,21 @@ export default function App() {
                       </thead>
                       <tbody className="divide-y divide-slate-800/50">
                         {filterStock(data.it_fresh || []).map((s) => (
-                          <tr key={s.c}>
-                            <td className="py-2 font-medium text-slate-200">{s.c} {s.n}</td>
-                            <td className="py-2 text-right font-mono">{fmtNum(s.p)} <span className={pctColor(s.chg)}>({pctSign(s.chg)})</span></td>
-                            <td className="py-2 text-center"><span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-mono">{s.days}日</span></td>
-                            <td className="py-2 text-right font-mono text-rose-400">+{fmtNum(s.lots, 1)}</td>
-                            <td className="py-2 text-right font-mono text-sky-300">{fmtNum(s.cap_r, 2)}%</td>
-                            <td className="py-2 text-right font-mono">{fmtNum(s.vr5, 2)}x</td>
+                          <tr key={s.c} className="hover:bg-slate-800/40">
+                            <td className="py-2 whitespace-nowrap">
+                              <div className="font-mono text-[11px] text-slate-400">{s.c}</div>
+                              <div className="font-semibold text-slate-100">{s.n}</div>
+                            </td>
+                            <td className="py-2 text-right font-mono whitespace-nowrap">
+                              <div className="text-slate-100">{fmtNum(s.p)}</div>
+                              <div className={`text-[11px] ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
+                            </td>
+                            <td className="py-2 text-center whitespace-nowrap">
+                              <span className="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-mono">{s.days}日</span>
+                            </td>
+                            <td className="py-2 text-right font-mono text-rose-400 whitespace-nowrap">+{fmtNum(s.lots, 1)}</td>
+                            <td className="py-2 text-right font-mono text-sky-300 whitespace-nowrap">{fmtNum(s.cap_r, 2)}%</td>
+                            <td className="py-2 text-right font-mono whitespace-nowrap">{fmtNum(s.vr5, 2)}x</td>
                           </tr>
                         ))}
                       </tbody>
