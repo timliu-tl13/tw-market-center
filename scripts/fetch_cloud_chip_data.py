@@ -412,6 +412,7 @@ def main():
     scan_targets = candidate_list[:480]
     print(f"📊 流動性合格共 {len(candidate_list)} 檔，本次完整掃描 {len(scan_targets)} 檔...")
 
+    # 前 8 大活躍股輪流探測，確保不會因單一標的無明細而漏抓當日分點
     actual_chip_date = ""
     for d_test in reversed(recent_5_days):
         for test_st in scan_targets[:8]:
