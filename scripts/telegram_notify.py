@@ -3,7 +3,6 @@ import sys
 import json
 from datetime import datetime, timedelta
 import requests
-import pandas as pd
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
@@ -31,8 +30,8 @@ def send_telegram(text):
         print(f"❌ Telegram 發送失敗: {resp.text}")
 
 
-def get_finmind_today_ohlc():
-    """直接向 FinMind 取得最新交易日全市場開盤價、收盤價與漲跌幅"""
+def get_finmind_today_market_and_ohlc():
+    """向 FinMind 取得最新交易日全市場開收盤價、全市場黑K基準比例、加權與櫃買漲跌幅"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     start_str = (now_tw - timedelta(days=10)).strftime("%Y-%m-%d")
     end_str = now_tw.strftime("%Y-%m-%d")
@@ -50,13 +49,16 @@ def get_finmind_today_ohlc():
         pass
 
     if not latest_date:
-        return "", {}
+        return "", {}, {}
 
+    # 1. 取得全市場個股 OHLC 並統計全市場自然黑K比例
     params_all = {"dataset": "TaiwanStockPrice", "start_date": latest_date, "end_date": latest_date}
     if FINMIND_TOKEN:
         params_all["token"] = FINMIND_TOKEN
 
     prices = {}
+    mkt_tot = 0
+    mkt_bk = 0
     try:
         r_all = requests.get(FINMIND_URL, params=params_all, timeout=30).json()
         if r_all.get("msg") == "success" and r_all.get("data"):
@@ -69,10 +71,64 @@ def get_finmind_today_ohlc():
                 chg_pct = round(sp / prev_c * 100, 2) if prev_c > 0 else 0.0
                 if cp > 0:
                     prices[c] = {"o": op, "c": cp, "chg": chg_pct}
+                    if len(c) == 4 and not c.startswith("00") and op > 0:
+                        mkt_tot += 1
+                        if cp < op:
+                            mkt_bk += 1
     except Exception:
         pass
 
-    return latest_date, prices
+    mkt_bk_rate = round(mkt_bk / mkt_tot * 100, 1) if mkt_tot > 0 else 50.0
+
+    # 2. 取得加權指數 (TAIEX) 漲跌幅
+    taiex_chg = None
+    try:
+        p_tx = {"dataset": "TaiwanStockPrice", "data_id": "TAIEX", "start_date": latest_date, "end_date": latest_date}
+        if FINMIND_TOKEN:
+            p_tx["token"] = FINMIND_TOKEN
+        r_tx = requests.get(FINMIND_URL, params=p_tx, timeout=15).json()
+        if r_tx.get("msg") == "success" and r_tx.get("data"):
+            row = r_tx["data"][-1]
+            cp = float(row.get("close", 0) or 0)
+            sp = float(row.get("spread", 0) or 0)
+            prev_c = cp - sp
+            if prev_c > 0:
+                taiex_chg = round(sp / prev_c * 100, 2)
+    except Exception:
+        pass
+
+    # 3. 取得櫃買指數 (^TWOII) 漲跌幅
+    tpex_chg = None
+    try:
+        r_otc = requests.get(
+            "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=15
+        ).json()
+        closes = [x for x in r_otc["chart"]["result"][0]["indicators"]["quote"][0]["close"] if x is not None]
+        if len(closes) >= 2 and closes[-2] > 0:
+            tpex_chg = round((closes[-1] - closes[-2]) / closes[-2] * 100, 2)
+    except Exception:
+        pass
+
+    # 若外部即時未抓到，退回讀取本地 JSON
+    if (taiex_chg is None or tpex_chg is None) and os.path.exists(DATA_PATH):
+        try:
+            with open(DATA_PATH, "r", encoding="utf-8") as f:
+                ms = json.load(f).get("market_summary", {})
+            if taiex_chg is None and ms.get("twse_chg") is not None:
+                taiex_chg = float(ms["twse_chg"])
+            if tpex_chg is None and ms.get("tpex_chg") is not None:
+                tpex_chg = float(ms["tpex_chg"])
+        except Exception:
+            pass
+
+    idx_info = {
+        "taiex_chg": taiex_chg if taiex_chg is not None else 0.0,
+        "tpex_chg": tpex_chg if tpex_chg is not None else 0.0,
+        "mkt_bk_rate": mkt_bk_rate
+    }
+    return latest_date, prices, idx_info
 
 
 def run_night_picks():
@@ -136,7 +192,7 @@ def run_night_picks():
 
 
 def run_afternoon_verify():
-    """下午 16:15：核對篩選出的打黑K首選今日收盤價、漲跌幅，並統計 黑K數/標的數 與成功率"""
+    """下午 16:15：核對篩選出的打黑K首選今日收盤價、漲跌幅，並依大盤多空動態評估勝率與 Alpha"""
     if not os.path.exists(HISTORY_PATH):
         print("⚠️ 尚無歷史推播紀錄可驗證。")
         return
@@ -145,7 +201,7 @@ def run_afternoon_verify():
     if not history:
         return
 
-    latest_date, prices = get_finmind_today_ohlc()
+    latest_date, prices, idx_info = get_finmind_today_market_and_ohlc()
     if len(prices) < 500:
         print("⚠️ FinMind 今日盤後報價尚未完整，稍後再驗證。")
         return
@@ -184,17 +240,40 @@ def run_afternoon_verify():
         return
 
     win_rate = round(black_k_cnt / total_cnt * 100, 1)
-    warn_note = "⚠️ 成功率低於 50%，建議調高籌碼發散或當沖門檻！" if win_rate < 50 else "🔥 成功率穩定，維持現行篩選標準！"
+    taiex_chg = idx_info["taiex_chg"]
+    tpex_chg = idx_info["tpex_chg"]
+    mkt_bk_rate = idx_info["mkt_bk_rate"]
+    alpha = round(win_rate - mkt_bk_rate, 1)
+
+    # 依加權與櫃買平均漲跌幅動態決定及格門檻
+    avg_idx_chg = (taiex_chg + tpex_chg) / 2.0
+    if avg_idx_chg > 0.8:
+        regime = "大盤長紅逆風盤"
+        target_bar = 40.0
+    elif avg_idx_chg < -0.8:
+        regime = "大盤長黑順風盤"
+        target_bar = 80.0
+    else:
+        regime = "大盤震盪盤整盤"
+        target_bar = 55.0
+
+    if win_rate >= target_bar and alpha > 0:
+        verdict = f"🔥 達標（{regime}門檻 {target_bar:.0f}%）｜超額勝率 <b>{alpha:+.1f}%</b>，選股顯著優於大盤！"
+    elif win_rate >= target_bar or alpha >= 5.0:
+        verdict = f"✅ 合格（{regime}門檻 {target_bar:.0f}%）｜超額勝率 <b>{alpha:+.1f}%</b>，維持現行標準！"
+    else:
+        verdict = f"⚠️ 未達標（{regime}門檻 {target_bar:.0f}%）｜超額勝率 <b>{alpha:+.1f}%</b>，可觀察參數是否微調！"
 
     msg = "\n".join([
         "📊 <b>【盤後驗收｜打黑K首選成功率統計】</b>",
         f"📅 驗證交易日：<code>{latest_date}</code>（名單基準：{target_pick_date}）",
+        f"📈 大盤表現：加權 <b>{taiex_chg:+.2f}%</b> ｜ 櫃買 <b>{tpex_chg:+.2f}%</b>",
         "──────────────────",
         *detail_lines,
         "──────────────────",
         f"🎯 <b>總結：黑K數 / 標的數 ＝ {black_k_cnt} / {total_cnt} 檔</b>",
-        f"🏆 <b>當日黑K成功率：{win_rate}%</b>",
-        warn_note
+        f"🏆 <b>當日黑K成功率：{win_rate}%</b>（全市場黑K基準 {mkt_bk_rate}%）",
+        verdict
     ])
     send_telegram(msg)
 
