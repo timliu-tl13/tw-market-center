@@ -77,7 +77,7 @@ def load_existing_json():
     return {}
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（FinMind Sponsor 全市場直連版）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（CMoney 實算公式完全對齊版）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -313,16 +313,26 @@ def main():
             for x in it_streak:
                 x.pop("_amt", None)
 
+    # 6. 近 5 日融資與當沖比率（精準計算 5 日均當沖比與 5 日均融資使用率，對齊 CMoney 升溫條件）
     margin_map = {}
-    mg_df = fetch_finmind("TaiwanStockMarginPurchaseShortSale", start_date=latest_date, end_date=latest_date)
-    if not mg_df.empty:
-        for _, r in mg_df.iterrows():
-            code = str(r.get("stock_id", "")).strip()
-            curr_b = sfloat(r.get("MarginPurchaseTodayBalance"))
-            prev_b = sfloat(r.get("MarginPurchaseYesterdayBalance"))
-            lim_b = sfloat(r.get("MarginPurchaseLimit"))
-            ur = round(curr_b / lim_b * 100, 2) if lim_b > 0 else 0.0
-            margin_map[code] = {"m1": ur, "mc": sint(curr_b - prev_b)}
+    mg_5d_df = fetch_finmind("TaiwanStockMarginPurchaseShortSale", start_date=recent_5_days[0], end_date=latest_date)
+    if not mg_5d_df.empty:
+        for code, grp in mg_5d_df.groupby("stock_id"):
+            code = str(code).strip()
+            grp = grp.sort_values("date")
+            last_r = grp.iloc[-1]
+            curr_b = sfloat(last_r.get("MarginPurchaseTodayBalance"))
+            prev_b = sfloat(last_r.get("MarginPurchaseYesterdayBalance"))
+            lim_b = sfloat(last_r.get("MarginPurchaseLimit"))
+            m1 = round(curr_b / lim_b * 100, 2) if lim_b > 0 else 0.0
+            ur_list = []
+            for _, r in grp.iterrows():
+                lb = sfloat(r.get("MarginPurchaseLimit"))
+                cb = sfloat(r.get("MarginPurchaseTodayBalance"))
+                if lb > 0:
+                    ur_list.append(cb / lb * 100.0)
+            m5 = round(sum(ur_list) / len(ur_list), 2) if ur_list else m1
+            margin_map[code] = {"m1": m1, "m5": m5, "mc": sint(curr_b - prev_b)}
 
     mg_tot_df = fetch_finmind("TaiwanStockTotalMarginPurchaseShortSale", start_date=latest_date, end_date=latest_date)
     if not mg_tot_df.empty:
@@ -341,15 +351,31 @@ def main():
                     market_summary["short_bal"] = round(curr_s, 2)
                     market_summary["short_chg"] = round(curr_s - prev_s, 2)
 
+    # 抓取近 5 日全市場成交量與當沖量，計算真實「今日當沖比」與「5日均當沖比」
     dt_map = {}
-    dt_df = fetch_finmind("TaiwanStockDayTrading", start_date=latest_date, end_date=latest_date)
-    if not dt_df.empty:
-        for _, r in dt_df.iterrows():
-            code = str(r.get("stock_id", "")).strip()
-            if code in stocks_map:
-                dt_lots = sfloat(r.get("Volume")) / 1000.0
-                v_tot = stocks_map[code]["v"]
-                dt_map[code] = round(dt_lots / v_tot * 100, 2) if v_tot > 0 else 0.0
+    p_5d_df = fetch_finmind("TaiwanStockPrice", start_date=recent_5_days[0], end_date=latest_date)
+    dt_5d_df = fetch_finmind("TaiwanStockDayTrading", start_date=recent_5_days[0], end_date=latest_date)
+    if not p_5d_df.empty and not dt_5d_df.empty:
+        vol_lookup = {}
+        for _, r in p_5d_df.iterrows():
+            vol_lookup[(str(r.get("stock_id", "")).strip(), str(r.get("date", "")))] = sfloat(r.get("Trading_Volume"))
+        for code, grp in dt_5d_df.groupby("stock_id"):
+            code = str(code).strip()
+            if code not in stocks_map:
+                continue
+            grp = grp.sort_values("date")
+            ratios = []
+            dt_today = 0.0
+            for _, r in grp.iterrows():
+                d_str = str(r.get("date", ""))
+                tot_sh = vol_lookup.get((code, d_str), 0.0)
+                dt_sh = sfloat(r.get("Volume"))
+                rt = round(dt_sh / tot_sh * 100, 2) if tot_sh > 0 else 0.0
+                ratios.append(rt)
+                if d_str == latest_date:
+                    dt_today = rt
+            dt_avg5 = round(sum(ratios) / len(ratios), 2) if ratios else dt_today
+            dt_map[code] = {"dt1": dt_today, "dt5": dt_avg5}
 
     m_top_liq = existing_data.get("m_top_liq", [])
     m_bot_liq = existing_data.get("m_bot_liq", [])
@@ -412,7 +438,6 @@ def main():
     scan_targets = candidate_list[:480]
     print(f"📊 流動性合格共 {len(candidate_list)} 檔，本次完整掃描 {len(scan_targets)} 檔...")
 
-    # 前 8 大活躍股輪流探測，確保不會因單一標的無明細而漏抓當日分點
     actual_chip_date = ""
     for d_test in reversed(recent_5_days):
         for test_st in scan_targets[:8]:
@@ -468,7 +493,8 @@ def main():
                 bb, sb = int((dbr > 0).sum()), int((dbr < 0).sum())
                 sum_diff += (bb - sb)
                 sum_tot += (bb + sb)
-                dmf = dbr[dbr > 0].nlargest(15).sum() + dbr[dbr < 0].nsmallest(15).sum()
+                # 關鍵主力對齊 CMoney：前 10 大買超分點與前 10 大賣超分點淨額
+                dmf = dbr[dbr > 0].nlargest(10).sum() + dbr[dbr < 0].nsmallest(10).sum()
                 mf_5d_sum += dmf
                 if d == actual_chip_date:
                     mfd = dmf
@@ -477,16 +503,24 @@ def main():
             mf1 = round(mfd / vol * 100, 2) if vol > 0 else 0.0
             mf5 = round(mf_5d_sum / max(vol * len(target_5_days), 1) * 100, 2)
 
-            dt1 = dt_map.get(code, 0.0)
+            dt1 = dt_map.get(code, {}).get("dt1", 0.0)
+            dt5 = dt_map.get(code, {}).get("dt5", dt1)
             m1 = margin_map.get(code, {}).get("m1", 0.0)
+            m5 = margin_map.get(code, {}).get("m5", m1)
             mc = margin_map.get(code, {}).get("mc", 0)
             it5_amt = trust_5d_amt_map.get(code, 0)
 
+            # 嚴格對齊 CMoney 五大空方惡化指標：
+            # 1. 籌碼發散：1日分散 > 20% 且 較5日惡化 > 10%
             sd = 1 if (d1 > 20 and dd > 10) else 0
-            sdt = 1 if (dt1 > 40) else 0
-            sm = 1 if (m1 > 25 and mc > 0) else 0
+            # 2. 當沖過熱：今日當沖 > 40% 且 較5日均當沖升溫 (dt1 >= dt5)
+            sdt = 1 if (dt1 > 40 and dt1 >= dt5) else 0
+            # 3. 散戶追價：融資使用率 > 25% 且 較5日均升溫且融資增加
+            sm = 1 if (m1 > 25 and m1 >= m5 and mc > 0) else 0
+            # 4. 主力倒貨：1日主力 < -5% 且 5日主力 < -3%
             smf = 1 if (mf1 < -5 and mf5 < -3) else 0
-            sit = 1 if (it5_amt < -20000) else 0
+            # 5. 投信倒貨：5日投信淨賣超 < -30,000 千（-3,000萬）
+            sit = 1 if (it5_amt < -30000) else 0
             bs = sd + sdt + sm + smf + sit
 
             sg = 1 if (mf5 > 3 and d1 < -15 and dd < -10 and 15 <= dt1 <= 40) else 0
@@ -519,8 +553,8 @@ def main():
                 "pin": pin, "ptag": "🏆帶量創高" if pin else "－",
                 "ma_cnt": ma_cnt, "d60": d60,
                 "bd": bd, "d1": d1, "d5": d5, "dd": dd, "sd": sd,
-                "dt1": dt1, "dt5": dt1, "sdt": sdt,
-                "m1": m1, "m5": m1, "sm": sm, "mc": mc,
+                "dt1": dt1, "dt5": dt5, "sdt": sdt,
+                "m1": m1, "m5": m5, "sm": sm, "mc": mc,
                 "mf1": mf1, "mf5": mf5, "smf": smf,
                 "it5_amt": it5_amt, "sit": sit,
                 "bs": bs, "sg": sg, "sit_buy": sit_buy, "sms": sms,
