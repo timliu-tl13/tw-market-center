@@ -97,19 +97,35 @@ def get_finmind_today_market_and_ohlc():
     except Exception:
         pass
 
-    # 3. 取得櫃買指數 (^TWOII) 漲跌幅
+# 3. 取得櫃買指數 (TPEx) 漲跌幅（優先 FinMind TPEx，次之櫃買 OpenAPI）
     tpex_chg = None
     try:
-        r_otc = requests.get(
-            "https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d",
-            headers={"User-Agent": "Mozilla/5.0"},
-            timeout=15
-        ).json()
-        closes = [x for x in r_otc["chart"]["result"][0]["indicators"]["quote"][0]["close"] if x is not None]
-        if len(closes) >= 2 and closes[-2] > 0:
-            tpex_chg = round((closes[-1] - closes[-2]) / closes[-2] * 100, 2)
+        p_otc = {"dataset": "TaiwanStockPrice", "data_id": "TPEx", "start_date": latest_date, "end_date": latest_date}
+        if FINMIND_TOKEN:
+            p_otc["token"] = FINMIND_TOKEN
+        r_otc = requests.get(FINMIND_URL, params=p_otc, timeout=15).json()
+        if r_otc.get("msg") == "success" and r_otc.get("data"):
+            row = r_otc["data"][-1]
+            cp = float(row.get("close", 0) or 0)
+            sp = float(row.get("spread", 0) or 0)
+            prev_c = cp - sp
+            if prev_c > 0:
+                tpex_chg = round(sp / prev_c * 100, 2)
     except Exception:
         pass
+
+    if tpex_chg is None:
+        try:
+            r_api = requests.get("https://www.tpex.org.tw/openapi/v1/tpex_index", timeout=15).json()
+            if isinstance(r_api, list) and len(r_api) > 0:
+                last_rec = r_api[-1]
+                cp = float(str(last_rec.get("Close") or last_rec.get("Index") or 0).replace(",", ""))
+                sp = float(str(last_rec.get("Change") or 0).replace(",", ""))
+                prev_c = cp - sp
+                if prev_c > 0:
+                    tpex_chg = round(sp / prev_c * 100, 2)
+        except Exception:
+            pass
 
     # 若外部即時未抓到，退回讀取本地 JSON
     if (taiex_chg is None or tpex_chg is None) and os.path.exists(DATA_PATH):
