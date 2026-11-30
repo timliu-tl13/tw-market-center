@@ -18,6 +18,7 @@ HEADERS = {
     "Accept": "application/json, text/plain, */*"
 }
 
+
 def sfloat(val, default=0.0):
     if val is None:
         return default
@@ -29,8 +30,10 @@ def sfloat(val, default=0.0):
     except Exception:
         return default
 
+
 def sint(val, default=0):
     return int(round(sfloat(val, default)))
+
 
 def get_json(url, params=None, timeout=20):
     for _ in range(3):
@@ -41,6 +44,7 @@ def get_json(url, params=None, timeout=20):
         except Exception:
             time.sleep(2)
     return None
+
 
 def fetch_finmind(dataset, data_id="", start_date="", end_date=""):
     params = {"dataset": dataset, "start_date": start_date}
@@ -67,6 +71,7 @@ def fetch_finmind(dataset, data_id="", start_date="", end_date=""):
             time.sleep(2)
     return pd.DataFrame()
 
+
 def load_existing_json():
     if os.path.exists(OUTPUT_PATH):
         try:
@@ -76,8 +81,9 @@ def load_existing_json():
             pass
     return {}
 
+
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含台指期日盤＋投信連買精準排序）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（精準對齊櫃買＋三大法人金額＋投信剛買版）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -101,6 +107,7 @@ def main():
     market_summary = existing_data.get("market_summary", {})
     market_summary["trade_date"] = latest_date
 
+    # 1. 取得上市櫃基本資料（精準區分 twse / tpex）
     info_df = fetch_finmind("TaiwanStockInfo")
     name_map = {}
     mkt_map = {}
@@ -112,6 +119,7 @@ def main():
                 t_type = str(row.get("type", "")).lower()
                 mkt_map[sid] = "tpex" if ("otc" in t_type or "tpex" in t_type or "櫃" in t_type) else "twse"
 
+    # 2. 取得今日全市場收盤價與成交量
     df_today_all = fetch_finmind("TaiwanStockPrice", start_date=latest_date, end_date=latest_date)
     if df_today_all.empty or len(df_today_all) < 500:
         print(f"⚠️ {latest_date} 全市場日K尚未完整結算（僅 {len(df_today_all)} 筆），保留舊資料不覆蓋。")
@@ -170,7 +178,7 @@ def main():
         {"name": "當日下跌", "count": dn_cnt, "pct": round(dn_cnt / tot_cnt * 100, 2)},
     ]
 
-    # 大盤加權指數
+    # 3. 加權指數 (TAIEX)
     taiex_df = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=prev_trade_date, end_date=latest_date)
     if not taiex_df.empty:
         t_row = taiex_df[taiex_df["date"] == latest_date].iloc[-1]
@@ -184,22 +192,52 @@ def main():
             market_summary["twse_chg"] = chg_val
             market_summary["twse_amt"] = round(twse_amt_sum, 1)
 
-    # 櫃買指數
-    yf_tpex = get_json("https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d")
-    try:
-        closes = [c for c in yf_tpex["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
-        if len(closes) >= 2:
-            t_close, t_prev = float(closes[-1]), float(closes[-2])
-            t_chg = t_close - t_prev
-            market_summary["tpex_index"] = round(t_close, 2)
-            market_summary["tpex_pts"] = round(t_chg, 2)
-            market_summary["tpex_chg"] = round(t_chg / t_prev * 100, 2) if t_prev > 0 else 0.0
-    except Exception:
-        pass
+    # 4. 櫃買指數 (TPEx)：優先使用 FinMind TPEx，其次櫃買中心 OpenAPI，最後 Yahoo
+    tpex_updated = False
+    tpex_df = fetch_finmind("TaiwanStockPrice", data_id="TPEx", start_date=prev_trade_date, end_date=latest_date)
+    if not tpex_df.empty and latest_date in tpex_df["date"].values:
+        o_row = tpex_df[tpex_df["date"] == latest_date].iloc[-1]
+        o_idx = round(sfloat(o_row.get("close")), 2)
+        o_pts = round(sfloat(o_row.get("spread")), 2)
+        o_prev = o_idx - o_pts
+        o_chg = round(o_pts / o_prev * 100, 2) if o_prev > 0 else 0.0
+        if o_idx > 0:
+            market_summary["tpex_index"] = o_idx
+            market_summary["tpex_pts"] = o_pts
+            market_summary["tpex_chg"] = o_chg
+            tpex_updated = True
+
+    if not tpex_updated:
+        tpex_api = get_json("https://www.tpex.org.tw/openapi/v1/tpex_index")
+        if isinstance(tpex_api, list) and len(tpex_api) > 0:
+            last_rec = tpex_api[-1]
+            o_idx = round(sfloat(last_rec.get("Close") or last_rec.get("Index")), 2)
+            o_pts = round(sfloat(last_rec.get("Change")), 2)
+            o_prev = o_idx - o_pts
+            o_chg = round(o_pts / o_prev * 100, 2) if o_prev > 0 else 0.0
+            if o_idx > 0:
+                market_summary["tpex_index"] = o_idx
+                market_summary["tpex_pts"] = o_pts
+                market_summary["tpex_chg"] = o_chg
+                tpex_updated = True
+
+    if not tpex_updated:
+        yf_tpex = get_json("https://query1.finance.yahoo.com/v8/finance/chart/%5ETWOII?range=5d&interval=1d")
+        try:
+            closes = [c for c in yf_tpex["chart"]["result"][0]["indicators"]["quote"][0]["close"] if c is not None]
+            if len(closes) >= 2:
+                t_close, t_prev = float(closes[-1]), float(closes[-2])
+                t_chg = t_close - t_prev
+                market_summary["tpex_index"] = round(t_close, 2)
+                market_summary["tpex_pts"] = round(t_chg, 2)
+                market_summary["tpex_chg"] = round(t_chg / t_prev * 100, 2) if t_prev > 0 else 0.0
+        except Exception:
+            pass
+
     if tpex_amt_sum > 50:
         market_summary["tpex_amt"] = round(tpex_amt_sum, 1)
 
-    # 台指期（TX）日盤漲跌幅與收盤點數
+    # 5. 台指期（TX 日盤）
     tx_df = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=prev_trade_date, end_date=latest_date)
     if not tx_df.empty:
         day_tx = tx_df[tx_df["date"] == latest_date].copy()
@@ -208,7 +246,6 @@ def main():
             if not reg_tx.empty:
                 day_tx = reg_tx
         if not day_tx.empty:
-            # 依成交量最大選取近月主力合約
             if "volume" in day_tx.columns:
                 day_tx["vol_num"] = day_tx["volume"].apply(sfloat)
                 day_tx = day_tx.sort_values("vol_num", ascending=False)
@@ -225,14 +262,14 @@ def main():
                 if market_summary.get("twse_index", 0) > 0:
                     market_summary["tx_basis"] = round(tx_close - market_summary["twse_index"], 1)
 
-    # 三大法人買賣超金額
+    # 6. 大盤三大法人買賣超金額
     inst_mkt_df = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=latest_date, end_date=latest_date)
     if not inst_mkt_df.empty:
         f_net, t_net, d_net = 0.0, 0.0, 0.0
         for _, r in inst_mkt_df.iterrows():
             nm = str(r.get("name", ""))
             diff_yi = (sfloat(r.get("buy")) - sfloat(r.get("sell"))) / 1e8
-            if "Foreign_Investor" in nm:
+            if "Foreign_Investor" in nm or "Foreign_Dealer_Self" in nm:
                 f_net += diff_yi
             elif "Investment_Trust" in nm:
                 t_net += diff_yi
@@ -243,7 +280,7 @@ def main():
         market_summary["dealer_net"] = round(d_net, 2)
         market_summary["inst_total"] = round(f_net + t_net + d_net, 2)
 
-    # 取得全市場投信持股比率對照表
+    # 7. 全市場投信持股比率
     hold_map = {}
     sh_df = fetch_finmind("TaiwanStockShareholding", start_date=latest_date, end_date=latest_date)
     if not sh_df.empty:
@@ -254,25 +291,24 @@ def main():
             if tot_sh > 0 and it_sh > 0:
                 hold_map[sid] = round(it_sh / tot_sh * 100, 2)
 
-    # 外資與投信買賣超 TOP 10 + 投信連買精準排序 + 60日投信首度買超
+    # 8. 【核心修正】單日全市場查詢今日三大法人買賣超（避免一次拉60天被FinMind截斷筆數）
     inst_top = existing_data.get("inst_top", {"foreign_buy": [], "foreign_sell": [], "trust_buy": [], "trust_sell": []})
     twse_f_amt, twse_t_amt, tpex_f_amt, tpex_t_amt = [], [], [], []
-    trust_5d_amt_map = {}
+    today_it_buyers = []
 
-    inst_60d_df = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", start_date=recent_60_days[0], end_date=latest_date)
-    if not inst_60d_df.empty:
-        inst_60d_df["net_lots"] = (inst_60d_df["buy"] - inst_60d_df["sell"]) / 1000.0
-
-        df_today_inst = inst_60d_df[inst_60d_df["date"] == latest_date]
+    df_today_inst = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", start_date=latest_date, end_date=latest_date)
+    if not df_today_inst.empty:
+        df_today_inst["net_shares"] = df_today_inst["buy"] - df_today_inst["sell"]
         for code, grp in df_today_inst.groupby("stock_id"):
             code = str(code).strip()
             if code not in stocks_map:
                 continue
             st = stocks_map[code]
-            f_lots = float(grp[grp["name"].str.contains("Foreign_Investor", na=False)]["net_lots"].sum())
-            t_lots = float(grp[grp["name"] == "Investment_Trust"]["net_lots"].sum())
-            f_yi = round(f_lots * 1000.0 * st["avg_p"] / 1e8, 2)
-            t_yi = round(t_lots * 1000.0 * st["avg_p"] / 1e8, 2)
+            f_sh = float(grp[grp["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])]["net_shares"].sum())
+            t_sh = float(grp[grp["name"] == "Investment_Trust"]["net_shares"].sum())
+            # 使用收盤價換算買賣超金額（億元），與 CMoney 口徑完全對齊
+            f_yi = round(f_sh * st["p"] / 1e8, 2)
+            t_yi = round(t_sh * st["p"] / 1e8, 2)
             if st["mkt"] == "twse":
                 twse_f_amt.append((st["n"], f_yi))
                 twse_t_amt.append((st["n"], t_yi))
@@ -280,13 +316,8 @@ def main():
                 tpex_f_amt.append((st["n"], f_yi))
                 tpex_t_amt.append((st["n"], t_yi))
 
-        t_all_df = inst_60d_df[inst_60d_df["name"] == "Investment_Trust"].copy()
-        t_5d_only = t_all_df[t_all_df["date"].isin(recent_5_days)]
-        for code, grp in t_5d_only.groupby("stock_id"):
-            code = str(code).strip()
-            if code in stocks_map:
-                lots_5d = float(grp["net_lots"].sum())
-                trust_5d_amt_map[code] = int(round(lots_5d * stocks_map[code]["avg_p"]))
+            if t_sh >= 1000:  # 今日投信買超至少 1 張
+                today_it_buyers.append((code, round(t_sh / 1000.0, 1)))
 
     if twse_f_amt and tpex_f_amt:
         def zip_top10_amt(a, b):
@@ -304,61 +335,68 @@ def main():
         inst_top["trust_buy"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1], reverse=True)[:10], sorted(tpex_t_amt, key=lambda x: x[1], reverse=True)[:10])
         inst_top["trust_sell"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1])[:10], sorted(tpex_t_amt, key=lambda x: x[1])[:10])
 
-    # 舊有持股比率保留做備援
+    # 9. 【核心修正】針對今日投信買超個股，逐檔回溯近 60 個交易日計算「連買天數」與「60日首度進場」
     old_hold_map = {str(x.get("c", "")).strip(): sfloat(x.get("hold")) for x in existing_data.get("it_streak", [])}
+    fresh_candidates = []
+    streak_candidates = []
 
-    it_fresh = []
-    it_streak = [x for x in existing_data.get("it_streak", []) if str(x.get("c", "")).strip().isdigit()]
-    if not inst_60d_df.empty:
-        t_all_df = inst_60d_df[inst_60d_df["name"] == "Investment_Trust"].copy()
-        fresh_candidates = []
-        streak_candidates = []
-        for code, grp in t_all_df.groupby("stock_id"):
+    for code, today_lots in today_it_buyers:
+        st = stocks_map[code]
+        hist_df = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", data_id=code, start_date=recent_60_days[0], end_date=latest_date)
+        if hist_df.empty:
+            continue
+        t_hist = hist_df[hist_df["name"] == "Investment_Trust"].copy()
+        if t_hist.empty:
+            continue
+        t_hist["net_lots"] = (t_hist["buy"] - t_hist["sell"]) / 1000.0
+        daily_t = t_hist.groupby("date")["net_lots"].sum().sort_index()
+
+        # 過去 59 個交易日是否有任何一天買超 > 0
+        past_s = daily_t[daily_t.index < latest_date]
+        past_any_buy = bool((past_s > 0).any()) if not past_s.empty else False
+
+        streak_days = 0
+        for v in reversed(daily_t.tolist()):
+            if v > 0:
+                streak_days += 1
+            else:
+                break
+
+        it_hold_pct = hold_map.get(code, old_hold_map.get(code, 0.0))
+        item_obj = {
+            "c": code, "n": st["n"], "p": st["p"], "chg": st["chg"],
+            "days": max(streak_days, 1), "lots": today_lots, "hold": it_hold_pct,
+            "cap_r": round(today_lots / max(st["v"], 1) * 100, 2),
+            "v": st["v"], "vr5": 1.0
+        }
+
+        if not past_any_buy and streak_days == 1:
+            fresh_candidates.append(item_obj)
+        elif streak_days >= 2:
+            streak_candidates.append(item_obj)
+
+    it_fresh = sorted(fresh_candidates, key=lambda x: x["c"])[:35]
+    it_streak = sorted(
+        streak_candidates,
+        key=lambda x: (x["days"], x["hold"], x["chg"]),
+        reverse=True
+    )[:30] if streak_candidates else existing_data.get("it_streak", [])
+    print(f"🏦 投信策略統計：連買認養 {len(it_streak)} 檔 ｜ 近60日首度進場 {len(it_fresh)} 檔")
+
+    # 10. 近 5 日全市場投信淨買賣超金額（供籌碼篩選指標使用）
+    trust_5d_amt_map = {}
+    for d in recent_5_days:
+        df_d_inst = df_today_inst if d == latest_date else fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", start_date=d, end_date=d)
+        if df_d_inst.empty:
+            continue
+        t_only = df_d_inst[df_d_inst["name"] == "Investment_Trust"]
+        for code, grp in t_only.groupby("stock_id"):
             code = str(code).strip()
-            if code not in stocks_map:
-                continue
-            st = stocks_map[code]
-            grp = grp.sort_values("date")
-            today_rows = grp[grp["date"] == latest_date]
-            if today_rows.empty:
-                continue
-            today_lots = float(today_rows["net_lots"].sum())
-            if today_lots < 1:
-                continue
+            if code in stocks_map:
+                lots_d = float((grp["buy"] - grp["sell"]).sum()) / 1000.0
+                trust_5d_amt_map[code] = trust_5d_amt_map.get(code, 0) + int(round(lots_d * stocks_map[code]["p"]))
 
-            past_grp = grp[grp["date"] < latest_date]
-            past_any_buy = bool((past_grp["net_lots"] > 0).any()) if not past_grp.empty else False
-
-            streak_days = 0
-            for v in reversed(grp["net_lots"].tolist()):
-                if v > 0:
-                    streak_days += 1
-                else:
-                    break
-
-            it_hold_pct = hold_map.get(code, old_hold_map.get(code, 0.0))
-            item_obj = {
-                "c": code, "n": st["n"], "p": st["p"], "chg": st["chg"],
-                "days": max(streak_days, 1), "lots": round(today_lots, 1), "hold": it_hold_pct,
-                "cap_r": round(today_lots / max(st["v"], 1) * 100, 2),
-                "v": st["v"], "vr5": 1.0
-            }
-
-            if not past_any_buy and streak_days == 1:
-                fresh_candidates.append(item_obj)
-            elif streak_days >= 2:
-                streak_candidates.append(item_obj)
-
-        it_fresh = sorted(fresh_candidates, key=lambda x: x["c"])[:35]
-        if streak_candidates:
-            # 嚴格依：1.連續買超天數(多→少) 2.投信持股比率(高→低) 3.當天漲跌幅(高→低)
-            it_streak = sorted(
-                streak_candidates,
-                key=lambda x: (x["days"], x["hold"], x["chg"]),
-                reverse=True
-            )[:30]
-
-    # 融資融券與當沖比率
+    # 11. 融資融券與當沖比率
     margin_map = {}
     mg_5d_df = fetch_finmind("TaiwanStockMarginPurchaseShortSale", start_date=recent_5_days[0], end_date=latest_date)
     if not mg_5d_df.empty:
@@ -654,6 +692,7 @@ def main():
     with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
     print(f"🎉 更新完成！大盤基準日: {latest_date} | 籌碼基準日: {v7_trade_date} | 掃描檔數: {len(active_v7)}")
+
 
 if __name__ == "__main__":
     main()
