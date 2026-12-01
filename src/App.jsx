@@ -61,18 +61,32 @@ export default function App() {
         const sit = s.it5_amt < -itMinAmt ? 1 : 0;
         const bs = sd + sdt + sm + smf + sit;
 
-        const sg = s.mf5 > 3 && s.d1 < -15 && s.dd < -10 && s.dt1 >= 15 && s.dt1 <= dtThresh ? 1 : (s.sg === 1 ? 1 : 0);
-        const sit_buy = s.it5_amt >= itMinAmt && (s.sit_buy === 1 || s.sms === 1) ? 1 : 0;
+        // 四大核心底線 (AND 缺一不可)：
+        // 1. bs === 0 (零空方惡化，剔除土洋對作股)
+        // 2. s.d1 <= -5 (分點籌碼集中，買超家數少於賣超家數)
+        // 3. s.mf5 >= 1.0 && s.mf1 >= 0 (近5日主力偏多且今日主力未倒貨)
+        // 4. s.sms === 1 (融資減少且收盤站穩20MA)
+        const isChipCleanAndFocused = bs === 0 && s.d1 <= -5 && s.mf5 >= 1.0 && s.mf1 >= 0;
         const sms = s.sms === 1 ? 1 : 0;
-        const isWavePrime = (sg === 1 || sit_buy === 1) && sms === 1;
+
+        // 投信真金認養：作為加分項（符合5日投信買超門檻且站穩月線）
+        const sit_buy = isChipCleanAndFocused && s.it5_amt >= itMinAmt && (s.sit_buy === 1 || sms === 1) ? 1 : 0;
+
+        // 主力強力吸籌訊號
+        const sg = isChipCleanAndFocused && s.mf5 > 3 && s.d1 < -15 && (s.sg === 1 || s.dd < -10) && s.dt1 >= 15 && s.dt1 <= dtThresh ? 1 : 0;
+
+        // ★波段首選：四大底線全數通過 (bs===0 + 分點集中 + 主力偏多 + 資減價穩)，投信認養為額外加分
+        const isWavePrime = isChipCleanAndFocused && sms === 1;
 
         let dynamicAdv = s.adv || '－中性觀望';
-        if (isWavePrime) {
-          dynamicAdv = '★波段首選：主力/投信轉佳+資減價穩（開盤打大）';
+        if (isWavePrime && sit_buy === 1) {
+          dynamicAdv = '★波段首選(投信加分)：主力+投信雙引擎+資減價穩（開盤打大）';
+        } else if (isWavePrime) {
+          dynamicAdv = '★波段首選：主力分點集中+資減價穩（開盤可進場）';
         } else if (sit_buy === 1) {
-          dynamicAdv = '🏦投信真金認養：機構連買守成本（開盤可進場）';
+          dynamicAdv = '🏦投信真金認養：機構連買且分點集中（沿月線操作）';
         } else if (sg === 1) {
-          dynamicAdv = '▲主力吸籌集中：分點籌碼轉佳（開盤可進場）';
+          dynamicAdv = '▲主力吸籌集中：分點籌碼高度集中（觀察突破）';
         } else if (bs >= 2 && s.chg >= -2) {
           dynamicAdv = '▼高檔籌碼惡化：打黑K首選 / 波段改尾盤';
         } else if (bs >= 2) {
@@ -93,8 +107,8 @@ export default function App() {
     const pureGoodList = evaluatedV7
       .filter((s) => s.isWavePrime || s.sg === 1 || s.sit_buy === 1)
       .sort((a, b) => {
-        const tierA = a.isWavePrime ? 3 : a.sg === 1 ? 2 : 1;
-        const tierB = b.isWavePrime ? 3 : b.sg === 1 ? 2 : 1;
+        const tierA = a.isWavePrime && a.sit_buy === 1 ? 4 : a.isWavePrime ? 3 : a.sit_buy === 1 ? 2 : 1;
+        const tierB = b.isWavePrime && b.sit_buy === 1 ? 4 : b.isWavePrime ? 3 : b.sit_buy === 1 ? 2 : 1;
         if (tierB !== tierA) return tierB - tierA;
         return (b.sc || 0) - (a.sc || 0);
       });
@@ -375,10 +389,10 @@ export default function App() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-rose-950/30 border border-rose-500/30 hover:border-rose-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-rose-300">★ 波段首選（雙引擎轉佳＋資減）</span>
+                      <span className="text-xs font-semibold text-rose-300">★ 波段首選（嚴格四底線＋投信加分）</span>
                       <span className="text-xl font-bold font-mono text-rose-400">{v7Stats.wavePrime.length} 檔</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">主力與投信同步偏多且融資沉澱站穩月線</p>
+                    <p className="text-[11px] text-slate-400 mt-1">零惡化＋分點集中＋主力偏多＋資減站穩月線</p>
                   </button>
 
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-amber-950/30 border border-amber-500/30 hover:border-amber-400 transition">
@@ -386,7 +400,7 @@ export default function App() {
                       <span className="text-xs font-semibold text-amber-300">▲ 主力吸籌 ＆ 🏦 投信認養</span>
                       <span className="text-xl font-bold font-mono text-amber-400">{v7Stats.pureGoodList.length} 檔</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">分點集中吸籌或投信連買守穩成本區</p>
+                    <p className="text-[11px] text-slate-400 mt-1">有投信真金認養加分者自動置頂優先排序</p>
                   </button>
 
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 hover:border-emerald-400 transition">
@@ -415,7 +429,7 @@ export default function App() {
                   <button onClick={() => setActiveTab('v7')} className="text-xs text-sky-400 hover:underline">查看完整籌碼篩選 →</button>
                 </div>
                 {v7Stats.pureGoodList.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-400">當日無符合波段首選或主力吸籌之標的</p>
+                  <p className="py-8 text-center text-xs text-slate-400">當日無符合嚴格波段首選或主力吸籌之標的</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
@@ -522,7 +536,7 @@ export default function App() {
                     <input type="range" min="10" max="50" value={marginThresh} onChange={(e) => setMarginThresh(Number(e.target.value))} className="w-full accent-purple-500" />
                   </div>
                   <div>
-                    <label className="text-slate-400 block mb-1">5日投信買超門檻：{fmtInt(itMinAmt)} 千</label>
+                    <label className="text-slate-400 block mb-1">5日投信買超加分門檻：{fmtInt(itMinAmt)} 千</label>
                     <input type="range" min="5000" max="100000" step="5000" value={itMinAmt} onChange={(e) => setItMinAmt(Number(e.target.value))} className="w-full accent-sky-500" />
                   </div>
                 </div>
@@ -536,17 +550,17 @@ export default function App() {
                   <h2 className="text-sm font-bold text-rose-400 flex items-center gap-2">
                     <TrendingUp className="w-4 h-4" /> 波段首選 ＆ 籌碼轉佳名單（共 {v7Stats.pureGoodList.length} 檔）
                   </h2>
-                  <span className="text-[11px] text-slate-400">僅列達標股</span>
+                  <span className="text-[11px] text-slate-400">投信加分置頂</span>
                 </div>
                 {v7Stats.pureGoodList.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    當日無符合「波段首選、主力吸籌或投信認養」條件之個股
+                    當日無符合「零惡化＋分點集中＋主力偏多＋資減價穩」條件之個股
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
                     <table className="w-full text-xs">
                       <thead className="sticky top-0 bg-slate-900">
-                        <tr className="text-slate-400 border-b border-slate-800">
+                        <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
                           <th className="py-2 text-left">個股</th>
                           <th className="py-2 text-right">收盤/漲跌</th>
                           <th className="py-2 text-right">1日分散</th>
@@ -557,17 +571,24 @@ export default function App() {
                       <tbody className="divide-y divide-slate-800/60">
                         {filterStock(v7Stats.pureGoodList).map((s) => (
                           <tr key={s.c} className="hover:bg-slate-800/40">
-                            <td className="py-2 whitespace-nowrap">
-                              <div className="font-mono text-[11px] text-slate-400">{s.c}</div>
-                              <div className="font-semibold text-slate-100">{s.n}</div>
+                            <td className="py-2.5 whitespace-nowrap">
+                              <div className="font-mono text-[11px] text-slate-400 leading-tight">{s.c}</div>
+                              <div className="font-semibold text-slate-100 leading-tight mt-0.5">{s.n}</div>
                             </td>
-                            <td className="py-2 text-right font-mono whitespace-nowrap">
-                              <div className="text-slate-100">{fmtNum(s.p)}</div>
-                              <div className={`text-[11px] ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
+                            <td className="py-2.5 text-right font-mono whitespace-nowrap">
+                              <div className="text-slate-100 leading-tight">{fmtNum(s.p)}</div>
+                              <div className={`text-[11px] leading-tight mt-0.5 ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
                             </td>
-                            <td className="py-2 text-right font-mono text-rose-300">{fmtNum(s.d1, 1)}%</td>
-                            <td className={`py-2 text-right font-mono ${pctColor(s.mf5)}`}>{pctSign(s.mf5)}</td>
-                            <td className="py-2 pl-2 text-[11px] text-amber-300 whitespace-nowrap">{s.dynamicAdv.split('：')[0]}</td>
+                            <td className="py-2.5 text-right font-mono text-rose-300 whitespace-nowrap">{fmtNum(s.d1, 1)}%</td>
+                            <td className={`py-2.5 text-right font-mono whitespace-nowrap ${pctColor(s.mf5)}`}>{pctSign(s.mf5)}</td>
+                            <td className="py-2.5 pl-2 min-w-[125px]">
+                              <div className="text-[11px] text-amber-300 whitespace-nowrap">{s.dynamicAdv.split('：')[0]}</div>
+                              <div className="flex flex-wrap gap-1 mt-1">
+                                {s.sit_buy === 1 && <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px] whitespace-nowrap">投信加分</span>}
+                                {s.sms === 1 && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] whitespace-nowrap">資減價穩</span>}
+                                {s.sg === 1 && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] whitespace-nowrap">主力集中</span>}
+                              </div>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -576,7 +597,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* 空方榜單 — 手機版優化：代號在上/股名在下、收盤在上/漲跌在下 */}
+              {/* 空方榜單 */}
               <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
@@ -924,7 +945,7 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* 投信連買認養清單（已按：連買天數多->少、持股%高->低、當天漲跌幅高->低排序） */}
+              {/* 投信連買認養清單（依連買日 -> 持股% -> 漲幅排序） */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-sm font-bold text-amber-300">📈 策略：投信連買認養清單</h3>
