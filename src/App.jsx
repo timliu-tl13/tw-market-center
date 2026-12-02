@@ -18,10 +18,14 @@ const pctSign = (v) => (Number(v) > 0 ? `+${fmtNum(v)}%` : `${fmtNum(v)}%`);
 const amtColor = (v) => (Number(v) > 0 ? 'text-rose-400' : Number(v) < 0 ? 'text-emerald-400' : 'text-slate-300');
 const amtSign = (v) => (Number(v) > 0 ? `+${fmtNum(v, 2)}` : `${fmtNum(v, 2)}`);
 
-const HEAVY_EXCLUDE = new Set(['2330', '2317', '2454', '2412', '2308', '2382', '3045', '4904', '6505', '1301', '1303', '2002', '1216']);
+// 排除大型權值與低波動牛皮防禦股（如台灣高鐵、統一超、電信三雄等）
+const HEAVY_EXCLUDE = new Set([
+  '2330', '2317', '2454', '2412', '2308', '2382', '3045', '4904',
+  '6505', '1301', '1303', '2002', '1216', '2633', '2912', '9904'
+]);
 const isExcludedMegaCap = (code) => {
   const c = String(code || '').trim();
-  return c.startsWith('28') || c.startsWith('58') || HEAVY_EXCLUDE.has(c);
+  return c.startsWith('28') || c.startsWith('58') || c.startsWith('60') || HEAVY_EXCLUDE.has(c);
 };
 
 export default function App() {
@@ -61,22 +65,18 @@ export default function App() {
         const sit = s.it5_amt < -itMinAmt ? 1 : 0;
         const bs = sd + sdt + sm + smf + sit;
 
-        // 四大核心底線 (AND 缺一不可)：
-        // 1. bs === 0 (零空方惡化，剔除土洋對作股)
-        // 2. s.d1 <= -5 (分點籌碼集中，買超家數少於賣超家數)
-        // 3. s.mf5 >= 1.0 && s.mf1 >= 0 (近5日主力偏多且今日主力未倒貨)
-        // 4. s.sms === 1 (融資減少且收盤站穩20MA)
+        // 多方四大核心底線 (AND 缺一不可) + 投信認養加分
         const isChipCleanAndFocused = bs === 0 && s.d1 <= -5 && s.mf5 >= 1.0 && s.mf1 >= 0;
         const sms = s.sms === 1 ? 1 : 0;
-
-        // 投信真金認養：作為加分項（符合5日投信買超門檻且站穩月線）
         const sit_buy = isChipCleanAndFocused && s.it5_amt >= itMinAmt && (s.sit_buy === 1 || sms === 1) ? 1 : 0;
-
-        // 主力強力吸籌訊號
         const sg = isChipCleanAndFocused && s.mf5 > 3 && s.d1 < -15 && (s.sg === 1 || s.dd < -10) && s.dt1 >= 15 && s.dt1 <= dtThresh ? 1 : 0;
-
-        // ★波段首選：四大底線全數通過 (bs===0 + 分點集中 + 主力偏多 + 資減價穩)，投信認養為額外加分
         const isWavePrime = isChipCleanAndFocused && sms === 1;
+
+        // 空方「打黑K首選」精準條件：
+        // 1. 惡化分數 >= 3分（高檔未重挫 chg >= -2.0%）必定入列
+        // 2. 或 惡化分數 >= 2分 + 高檔未重挫(chg >= -2.0%) + 具備日內波動度(當沖比 >= 18% 或 當日漲幅 >= 1%)
+        const hasIntradayVolatility = (s.dt1 || 0) >= 18 || (s.chg || 0) >= 1.0;
+        const isBlackKPrime = s.chg >= -2.0 && (bs >= 3 || (bs >= 2 && hasIntradayVolatility));
 
         let dynamicAdv = s.adv || '－中性觀望';
         if (isWavePrime && sit_buy === 1) {
@@ -87,15 +87,17 @@ export default function App() {
           dynamicAdv = '🏦投信真金認養：機構連買且分點集中（沿月線操作）';
         } else if (sg === 1) {
           dynamicAdv = '▲主力吸籌集中：分點籌碼高度集中（觀察突破）';
-        } else if (bs >= 2 && s.chg >= -2) {
-          dynamicAdv = '▼高檔籌碼惡化：打黑K首選 / 波段改尾盤';
-        } else if (bs >= 2) {
+        } else if (isBlackKPrime) {
+          dynamicAdv = bs >= 3 ? '▼極度惡化(≥3分)：打黑K首選 / 波段避開' : '▼高檔籌碼惡化：打黑K首選 / 波段改尾盤';
+        } else if (bs >= 2 && s.chg < -2.0) {
           dynamicAdv = '▽籌碼惡化(已跌)：波段避開 / 勿追低空';
+        } else if (bs >= 2) {
+          dynamicAdv = '▽籌碼惡化(波動低)：日內振幅較小僅供避開';
         } else if (s.chg >= 3 && bs >= 1) {
           dynamicAdv = '⚡次級打黑K觀察：逆勢大漲＋單項籌碼過熱';
         }
 
-        return { ...s, sd, sdt, sm, smf, sit, bs, sg, sit_buy, sms, isWavePrime, dynamicAdv };
+        return { ...s, sd, sdt, sm, smf, sit, bs, sg, sit_buy, sms, isWavePrime, isBlackKPrime, dynamicAdv };
       });
   }, [data, dispThresh, dtThresh, marginThresh, itMinAmt]);
 
@@ -113,17 +115,14 @@ export default function App() {
         return (b.sc || 0) - (a.sc || 0);
       });
 
-    const blackKPrime = evaluatedV7.filter((s) => s.bs >= 2 && s.chg >= -2);
-    const blackKSub = evaluatedV7.filter((s) => s.chg >= 3 && s.bs >= 1);
+    // 精簡版「打黑K首選」：3分以上必列 + 高檔未跌且具備波動性的惡化>=2分標的，取最精華前 30 檔
     const pureBadList = evaluatedV7
-      .filter((s) => s.bs >= 2 || (s.chg >= 3 && s.bs >= 1))
+      .filter((s) => s.isBlackKPrime)
       .sort((a, b) => {
         if (b.bs !== a.bs) return b.bs - a.bs;
-        const isPrimeA = a.bs >= 2 && a.chg >= -2 ? 3 : a.chg >= 3 && a.bs >= 1 ? 2 : 1;
-        const isPrimeB = b.bs >= 2 && b.chg >= -2 ? 3 : b.chg >= 3 && b.bs >= 1 ? 2 : 1;
-        if (isPrimeB !== isPrimeA) return isPrimeB - isPrimeA;
         return (a.sc || 0) - (b.sc || 0);
-      });
+      })
+      .slice(0, 30);
 
     const dispList = evaluatedV7.filter((s) => s.sd === 1).sort((a, b) => b.d1 - a.d1);
     const dtHotList = evaluatedV7.filter((s) => s.sdt === 1).sort((a, b) => b.dt1 - a.dt1);
@@ -133,8 +132,6 @@ export default function App() {
       wavePrime,
       itAdopt,
       mfFocus,
-      blackKPrime,
-      blackKSub,
       dispList,
       dtHotList,
       retailList,
@@ -143,7 +140,6 @@ export default function App() {
     };
   }, [evaluatedV7]);
 
-  // 投信連買認養清單排序：1.連續買超日(多->少) 2.投信持股比率(高->低) 3.當天漲跌幅(高->低)
   const sortedItStreak = useMemo(() => {
     const raw = (data?.it_streak || []).filter((s) => s.c && s.c !== '代碼' && Number(s.days) >= 2);
     return [...raw].sort((a, b) => {
@@ -261,7 +257,6 @@ export default function App() {
         {activeTab === 'home' && (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-              {/* 1. 加權指數 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>加權指數 (TAIEX)</span>
@@ -278,7 +273,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 2. 櫃買指數 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>櫃買指數 (TPEx)</span>
@@ -295,7 +289,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 3. 台指期（日盤）— 緊接在櫃買指數下方 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>台指期 (TX 日盤)</span>
@@ -322,7 +315,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 4. 三大法人合計買賣超 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>三大法人合計買賣超</span>
@@ -338,7 +330,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 5. 大盤融資餘額 */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
                   <span>大盤融資餘額 ＆ 增減</span>
@@ -405,10 +396,10 @@ export default function App() {
 
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 hover:border-emerald-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選 ＆ 籌碼惡化警戒</span>
+                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選（高檔惡化 TOP 30）</span>
                       <span className="text-xl font-bold font-mono text-emerald-400">{v7Stats.pureBadList.length} 檔</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">惡化分數最高＋高檔未跌轉弱股優先排序</p>
+                    <p className="text-[11px] text-slate-400 mt-1">3分惡化必列，已濾除已跌股與低波動防禦股</p>
                   </button>
 
                   <button onClick={() => setActiveTab('sector')} className="text-left p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/30 hover:border-sky-400 transition">
@@ -597,17 +588,17 @@ export default function App() {
                 )}
               </div>
 
-              {/* 空方榜單 */}
+              {/* 空方榜單（精簡精華 TOP 30，3分以上必列） */}
               <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
-                    <TrendingDown className="w-4 h-4" /> 打黑K首選 ＆ 籌碼惡化警戒（共 {v7Stats.pureBadList.length} 檔）
+                    <TrendingDown className="w-4 h-4" /> 打黑K首選（高檔惡化 TOP {v7Stats.pureBadList.length}）
                   </h2>
-                  <span className="text-[11px] text-slate-400">高檔未跌優先</span>
+                  <span className="text-[11px] text-slate-400">3分必列・上限30檔</span>
                 </div>
                 {v7Stats.pureBadList.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    當日無符合「打黑K首選或高檔籌碼惡化」條件之個股
+                    當日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
@@ -633,7 +624,9 @@ export default function App() {
                               <div className={`text-[11px] leading-tight mt-0.5 ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
                             </td>
                             <td className="py-2.5 text-center whitespace-nowrap">
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">{s.bs}分</span>
+                              <span className={`px-1.5 py-0.5 rounded font-mono font-bold ${s.bs >= 3 ? 'bg-rose-500/25 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
+                                {s.bs}分
+                              </span>
                             </td>
                             <td className="py-2.5 text-right font-mono text-emerald-300 whitespace-nowrap">{fmtNum(s.d1, 1)}%</td>
                             <td className="py-2.5 pl-2 min-w-[130px]">
@@ -945,7 +938,6 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* 投信連買認養清單（依連買日 -> 持股% -> 漲幅排序） */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-sm font-bold text-amber-300">📈 策略：投信連買認養清單</h3>
@@ -987,7 +979,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 投信剛買（過去60個交易日無買超、今日首度買進） */}
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <h3 className="text-sm font-bold text-rose-300 mb-3">🎯 策略：投信剛買（近60日無買超・首度買進）</h3>
                 {filterStock(data.it_fresh || []).length === 0 ? (
