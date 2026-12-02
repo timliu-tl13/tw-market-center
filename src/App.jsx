@@ -1088,7 +1088,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
-                    {(data.sd_short || []).map((s) => (
+                    {(data.sd_short || []).filter((s) => /^\d+$/.test(String(s.c || '').trim())).map((s) => (
                       <tr key={s.c}>
                         <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
                         <td className="py-1.5 text-right font-mono text-purple-300 font-bold">{fmtNum(s.ratio, 1)}%</td>
