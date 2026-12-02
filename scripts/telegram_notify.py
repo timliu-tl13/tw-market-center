@@ -11,6 +11,16 @@ FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 DATA_PATH = "public/market_dashboard_data.json"
 HISTORY_PATH = "public/black_k_history.json"
 
+HEAVY_EXCLUDE = {
+    "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
+    "6505", "1301", "1303", "2002", "1216", "2633", "2912", "9904"
+}
+
+
+def is_excluded(code):
+    c = str(code).strip()
+    return c.startswith("28") or c.startswith("58") or c.startswith("60") or (c in HEAVY_EXCLUDE)
+
 
 def send_telegram(text):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
@@ -51,7 +61,6 @@ def get_finmind_today_market_and_ohlc():
     if not latest_date:
         return "", {}, {}
 
-    # 1. 取得全市場個股 OHLC 並統計全市場自然黑K比例
     params_all = {"dataset": "TaiwanStockPrice", "start_date": latest_date, "end_date": latest_date}
     if FINMIND_TOKEN:
         params_all["token"] = FINMIND_TOKEN
@@ -80,7 +89,6 @@ def get_finmind_today_market_and_ohlc():
 
     mkt_bk_rate = round(mkt_bk / mkt_tot * 100, 1) if mkt_tot > 0 else 50.0
 
-    # 2. 取得加權指數 (TAIEX) 漲跌幅
     taiex_chg = None
     try:
         p_tx = {"dataset": "TaiwanStockPrice", "data_id": "TAIEX", "start_date": latest_date, "end_date": latest_date}
@@ -97,7 +105,6 @@ def get_finmind_today_market_and_ohlc():
     except Exception:
         pass
 
-# 3. 取得櫃買指數 (TPEx) 漲跌幅（優先 FinMind TPEx，次之櫃買 OpenAPI）
     tpex_chg = None
     try:
         p_otc = {"dataset": "TaiwanStockPrice", "data_id": "TPEx", "start_date": latest_date, "end_date": latest_date}
@@ -127,7 +134,6 @@ def get_finmind_today_market_and_ohlc():
         except Exception:
             pass
 
-    # 若外部即時未抓到，退回讀取本地 JSON
     if (taiex_chg is None or tpex_chg is None) and os.path.exists(DATA_PATH):
         try:
             with open(DATA_PATH, "r", encoding="utf-8") as f:
@@ -148,7 +154,7 @@ def get_finmind_today_market_and_ohlc():
 
 
 def run_night_picks():
-    """晚上 22:45：推播明日打黑K首選名單，並存檔供隔日下午驗證"""
+    """晚上 22:45：推播明日打黑K首選名單（3分以上必列 + 高檔具備波動之惡化>=2分標的，上限30檔）"""
     if not os.path.exists(DATA_PATH):
         print("⚠️ 找不到 market_dashboard_data.json，無法產生推播名單。")
         return
@@ -158,10 +164,22 @@ def run_night_picks():
     chip_date = data.get("v7_trade_date", data.get("trade_date", ""))
     v7 = data.get("v7_stocks", [])
 
+    candidates = []
+    for s in v7:
+        if is_excluded(s.get("c", "")):
+            continue
+        bs = s.get("bs", 0)
+        chg = s.get("chg", 0)
+        dt1 = s.get("dt1", 0)
+        has_vol = (dt1 >= 18) or (chg >= 1.0)
+        # 3分以上(高檔未重挫)必列，或 2分且高檔未重挫並具備日內波動度
+        if chg >= -2.0 and (bs >= 3 or (bs >= 2 and has_vol)):
+            candidates.append(s)
+
     prime_list = sorted(
-        [s for s in v7 if s.get("bs", 0) >= 2 and s.get("chg", 0) >= -2.0],
+        candidates,
         key=lambda x: (-x.get("bs", 0), x.get("sc", 0))
-    )[:12]
+    )[:30]
 
     history = {}
     if os.path.exists(HISTORY_PATH):
@@ -178,13 +196,18 @@ def run_night_picks():
         json.dump(history, f, ensure_ascii=False, indent=2)
 
     if not prime_list:
-        msg = f"🌙 <b>【台股戰情室｜明日打黑K首選】</b>\n📅 籌碼基準日：{chip_date}\n\n今日無符合高檔籌碼惡化（≥2分）之標的。"
+        msg = (
+            f"🌙 <b>【台股戰情室｜明日打黑K首選】</b>\n"
+            f"📅 籌碼基準日：<code>{chip_date}</code>\n\n"
+            f"🟢 今日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的（明日不建議硬打黑K）。"
+        )
         send_telegram(msg)
         return
 
+    cnt_3plus = sum(1 for s in prime_list if s.get("bs", 0) >= 3)
     lines = [
         "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
-        f"📅 籌碼基準日：<code>{chip_date}</code>（共 {len(prime_list)} 檔）",
+        f"📅 籌碼基準日：<code>{chip_date}</code>（共 {len(prime_list)} 檔｜≥3分：{cnt_3plus} 檔）",
         "──────────────────"
     ]
     for idx, s in enumerate(prime_list, 1):
@@ -200,7 +223,8 @@ def run_night_picks():
         if s.get("sit"):
             tags.append("投信賣")
         tag_str = "/".join(tags)
-        lines.append(f"{idx}. <b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n   └ 惡化 <b>{s['bs']}分</b> [{tag_str}]")
+        star = "🔥" if s.get("bs", 0) >= 3 else ""
+        lines.append(f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n   └ 惡化 <b>{s['bs']}分</b> [{tag_str}]")
 
     lines.append("──────────────────")
     lines.append("💡 明日下午 16:15 將自動統計本批標的收黑K成功率")
@@ -226,6 +250,7 @@ def run_afternoon_verify():
     target_pick_date = past_dates[-1] if past_dates else sorted(history.keys())[-1]
     picks = history[target_pick_date]
     if not picks:
+        print(f"ℹ️ {target_pick_date} 無推播標的，今日無需盤後驗收。")
         return
 
     black_k_cnt = 0
@@ -261,7 +286,6 @@ def run_afternoon_verify():
     mkt_bk_rate = idx_info["mkt_bk_rate"]
     alpha = round(win_rate - mkt_bk_rate, 1)
 
-    # 依加權與櫃買平均漲跌幅動態決定及格門檻
     avg_idx_chg = (taiex_chg + tpex_chg) / 2.0
     if avg_idx_chg > 0.8:
         regime = "大盤長紅逆風盤"
