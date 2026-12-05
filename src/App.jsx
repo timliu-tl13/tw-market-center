@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   LayoutDashboard, Radar, CalendarRange, Building2, Layers,
   TrendingUp, TrendingDown, Search, SlidersHorizontal, RefreshCw,
-  Sparkles, BarChart3, Activity
+  Sparkles, BarChart3, Activity, Crosshair, X
 } from 'lucide-react';
 
 const fmtNum = (n, d = 2) =>
@@ -18,7 +18,6 @@ const pctSign = (v) => (Number(v) > 0 ? `+${fmtNum(v)}%` : `${fmtNum(v)}%`);
 const amtColor = (v) => (Number(v) > 0 ? 'text-rose-400' : Number(v) < 0 ? 'text-emerald-400' : 'text-slate-300');
 const amtSign = (v) => (Number(v) > 0 ? `+${fmtNum(v, 2)}` : `${fmtNum(v, 2)}`);
 
-// 排除大型權值與低波動牛皮防禦股（如台灣高鐵、統一超、電信三雄等）
 const HEAVY_EXCLUDE = new Set([
   '2330', '2317', '2454', '2412', '2308', '2382', '3045', '4904',
   '6505', '1301', '1303', '2002', '1216', '2633', '2912', '9904'
@@ -33,6 +32,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [searchQuery, setSearchQuery] = useState('');
+  const [diagQuery, setDiagQuery] = useState('');
 
   const [dispThresh, setDispThresh] = useState(20);
   const [dtThresh, setDtThresh] = useState(40);
@@ -65,16 +65,12 @@ export default function App() {
         const sit = s.it5_amt < -itMinAmt ? 1 : 0;
         const bs = sd + sdt + sm + smf + sit;
 
-        // 多方四大核心底線 (AND 缺一不可) + 投信認養加分
         const isChipCleanAndFocused = bs === 0 && s.d1 <= -5 && s.mf5 >= 1.0 && s.mf1 >= 0;
         const sms = s.sms === 1 ? 1 : 0;
         const sit_buy = isChipCleanAndFocused && s.it5_amt >= itMinAmt && (s.sit_buy === 1 || sms === 1) ? 1 : 0;
         const sg = isChipCleanAndFocused && s.mf5 > 3 && s.d1 < -15 && (s.sg === 1 || s.dd < -10) && s.dt1 >= 15 && s.dt1 <= dtThresh ? 1 : 0;
         const isWavePrime = isChipCleanAndFocused && sms === 1;
 
-        // 空方「打黑K首選」精準條件：
-        // 1. 惡化分數 >= 3分（高檔未重挫 chg >= -2.0%）必定入列
-        // 2. 或 惡化分數 >= 2分 + 高檔未重挫(chg >= -2.0%) + 具備日內波動度(當沖比 >= 18% 或 當日漲幅 >= 1%)
         const hasIntradayVolatility = (s.dt1 || 0) >= 18 || (s.chg || 0) >= 1.0;
         const isBlackKPrime = s.chg >= -2.0 && (bs >= 3 || (bs >= 2 && hasIntradayVolatility));
 
@@ -115,7 +111,6 @@ export default function App() {
         return (b.sc || 0) - (a.sc || 0);
       });
 
-    // 精簡版「打黑K首選」：3分以上必列 + 高檔未跌且具備波動性的惡化>=2分標的，取最精華前 30 檔
     const pureBadList = evaluatedV7
       .filter((s) => s.isBlackKPrime)
       .sort((a, b) => {
@@ -150,6 +145,87 @@ export default function App() {
       return Number(b.chg || 0) - Number(a.chg || 0);
     });
   }, [data]);
+
+  // 首頁「個股多空與技術快搜診斷」即時計算
+  const diagResult = useMemo(() => {
+    const kw = diagQuery.trim().toLowerCase();
+    if (!kw || !data) return null;
+
+    // 1. 先從 evaluatedV7 找精準代號匹配，再找部分匹配，最後找 raw v7_stocks
+    let target =
+      evaluatedV7.find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw) ||
+      evaluatedV7.find((s) => String(s.c).toLowerCase().includes(kw) || String(s.n).toLowerCase().includes(kw)) ||
+      (data.v7_stocks || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
+
+    const breakoutHit = (data.sd_breakout || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
+    const volRedHit = (data.sd_vol_red || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
+    const shortHit = (data.sd_short || []).filter((s) => /^\d+$/.test(String(s.c || '').trim())).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
+    const streakHit = sortedItStreak.find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
+    const freshHit = (data.it_fresh || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
+
+    const code = target?.c || breakoutHit?.c || volRedHit?.c || shortHit?.c || streakHit?.c || freshHit?.c;
+    const name = target?.n || breakoutHit?.n || volRedHit?.n || shortHit?.n || streakHit?.n || freshHit?.n;
+    if (!code) return { notFound: true, kw };
+
+    const price = target?.p ?? breakoutHit?.p ?? volRedHit?.p ?? streakHit?.p ?? freshHit?.p;
+    const chg = target?.chg ?? shortHit?.chg ?? streakHit?.chg ?? freshHit?.chg;
+
+    // 組裝多空與技術徽章清單
+    const badges = [];
+    if (target?.isWavePrime) {
+      badges.push({ label: '★波段首選', tone: 'rose' });
+    }
+    if (target?.sit_buy === 1) {
+      badges.push({ label: '🏦投信加分', tone: 'sky' });
+    }
+    if (target?.sg === 1) {
+      badges.push({ label: '▲主力集中', tone: 'amber' });
+    }
+    if (target?.sms === 1) {
+      badges.push({ label: '◇資減價穩', tone: 'rose' });
+    }
+    if (streakHit) {
+      badges.push({ label: `📈投信連買 ${streakHit.days}日`, tone: 'amber' });
+    }
+    if (freshHit) {
+      badges.push({ label: '🎯投信近60日首度進場', tone: 'rose' });
+    }
+    if (target?.pin === 1 || breakoutHit) {
+      badges.push({ label: '🏆帶量突破多均線', tone: 'rose' });
+    }
+    if (target?.vin === 1 || volRedHit) {
+      badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });
+    }
+    if (shortHit) {
+      badges.push({ label: `⚡高券資比 ${fmtNum(shortHit.ratio, 1)}%`, tone: 'purple' });
+    }
+
+    // 空方警訊徽章
+    if (target?.isBlackKPrime) {
+      badges.push({ label: `▼打黑K首選 (${target.bs}分)`, tone: 'emerald' });
+    } else if ((target?.bs || 0) >= 2) {
+      badges.push({ label: `▽籌碼惡化 (${target.bs}分)`, tone: 'emerald' });
+    }
+    if (target?.sd === 1) badges.push({ label: '籌碼發散', tone: 'emerald' });
+    if (target?.sdt === 1) badges.push({ label: '當沖過熱', tone: 'emerald' });
+    if (target?.sm === 1) badges.push({ label: '融資追價', tone: 'emerald' });
+    if (target?.smf === 1) badges.push({ label: '主力倒貨', tone: 'emerald' });
+    if (target?.sit === 1) badges.push({ label: '投信倒貨', tone: 'emerald' });
+
+    if (badges.length === 0) {
+      badges.push({ label: '－籌碼與技術中性觀望', tone: 'slate' });
+    }
+
+    return {
+      notFound: false,
+      code,
+      name,
+      price,
+      chg,
+      target,
+      badges
+    };
+  }, [diagQuery, data, evaluatedV7, sortedItStreak]);
 
   if (loading) {
     return (
@@ -191,6 +267,15 @@ export default function App() {
     .filter((s) => !q || s.n.toLowerCase().includes(q))
     .sort((a, b) => (b[sectorSort] ?? -999) - (a[sectorSort] ?? -999));
 
+  const badgeToneClass = {
+    rose: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+    sky: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+    amber: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    purple: 'bg-purple-500/20 text-purple-300 border-purple-500/40',
+    emerald: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    slate: 'bg-slate-800 text-slate-300 border-slate-700'
+  };
+
   return (
     <div className="min-h-screen bg-[#0B0F19] text-slate-100 pb-16">
       <header className="sticky top-0 z-30 bg-[#0B0F19]/95 backdrop-blur border-b border-slate-800/80">
@@ -223,7 +308,7 @@ export default function App() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜尋代號、股名或產業..."
+                placeholder="篩選列表代號或股名..."
                 className="w-full bg-slate-900 border border-slate-700/80 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500"
               />
             </div>
@@ -256,6 +341,101 @@ export default function App() {
         {/* TAB 1: 首頁大盤總覽 */}
         {activeTab === 'home' && (
           <>
+            {/* 新增：個股籌碼與技術線型快搜診斷列（位於目錄列下方、加權/櫃買卡片上方） */}
+            <div className="bg-slate-900/95 border border-sky-500/30 rounded-xl p-3.5 shadow-lg shadow-sky-950/20">
+              <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center">
+                    <Crosshair className="w-4 h-4 text-sky-400" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-white">個股多空體檢快搜</div>
+                    <div className="text-[11px] text-slate-400">輸入代號或股名即時診斷</div>
+                  </div>
+                </div>
+
+                <div className="relative w-full lg:w-64 shrink-0">
+                  <Search className="w-4 h-4 text-sky-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={diagQuery}
+                    onChange={(e) => setDiagQuery(e.target.value)}
+                    placeholder="例如：3661 或 世芯..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-8 py-1.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
+                  />
+                  {diagQuery && (
+                    <button
+                      onClick={() => setDiagQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                      title="清除"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {/* 右側即時診斷結果區 */}
+                <div className="flex-1 min-h-[36px] flex items-center">
+                  {!diagResult ? (
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                      <span>快速點擊測試：</span>
+                      {['3661', '3029', '2313', '6412'].map((sample) => (
+                        <button
+                          key={sample}
+                          onClick={() => setDiagQuery(sample)}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-[11px] border border-slate-700 transition"
+                        >
+                          {sample}
+                        </button>
+                      ))}
+                    </div>
+                  ) : diagResult.notFound ? (
+                    <span className="text-xs text-amber-300">
+                      找不到「{diagResult.kw}」（可能為未達流動性門檻之冷門股或金融/權值排除股）
+                    </span>
+                  ) : (
+                    <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2">
+                      <div className="flex items-center gap-3 shrink-0">
+                        <div>
+                          <span className="font-mono text-xs text-sky-400 mr-1.5">{diagResult.code}</span>
+                          <span className="text-sm font-bold text-white">{diagResult.name}</span>
+                        </div>
+                        {diagResult.price !== undefined && (
+                          <div className="font-mono text-xs">
+                            <span className="text-slate-200 font-semibold mr-1.5">{fmtNum(diagResult.price)}</span>
+                            <span className={pctColor(diagResult.chg)}>{pctSign(diagResult.chg)}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 策略與技術徽章 */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {diagResult.badges.map((b, i) => (
+                          <span
+                            key={i}
+                            className={`px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap ${badgeToneClass[b.tone] || badgeToneClass.slate}`}
+                          >
+                            {b.label}
+                          </span>
+                        ))}
+                      </div>
+
+                      {/* 技術與籌碼關鍵數值 */}
+                      {diagResult.target && (
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono border-t sm:border-t-0 pt-1.5 sm:pt-0 border-slate-800 shrink-0">
+                          <span>均線 <strong className="text-slate-200">{diagResult.target.ma_cnt ?? '-'}/3</strong></span>
+                          <span>量比 <strong className="text-amber-300">{fmtNum(diagResult.target.vr5, 2)}x</strong></span>
+                          <span>分散 <strong className={diagResult.target.d1 < 0 ? 'text-rose-300' : 'text-emerald-300'}>{fmtNum(diagResult.target.d1, 1)}%</strong></span>
+                          <span>5日主力 <strong className={pctColor(diagResult.target.mf5)}>{pctSign(diagResult.target.mf5)}</strong></span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 大盤五大核心卡片 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                 <div className="flex justify-between items-center text-xs text-slate-400 mb-1">
@@ -588,7 +768,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* 空方榜單（精簡精華 TOP 30，3分以上必列） */}
+              {/* 空方榜單 */}
               <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
@@ -980,9 +1160,9 @@ export default function App() {
               </div>
 
               <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-                <h3 className="text-sm font-bold text-rose-300 mb-3">🎯 策略：投信剛買（近60日無買超・首度買進）</h3>
+                <h3 className="text-sm font-bold text-rose-300 mb-3">🎯 策略：投信剛買（近60日無買賣超・首度進場）</h3>
                 {filterStock(data.it_fresh || []).length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-400">當日無「過去60個交易日投信無買超且今日首度買超」之個股</p>
+                  <p className="py-8 text-center text-xs text-slate-400">當日無「過去60個交易日投信無買賣超且今日首度買超」之個股</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
