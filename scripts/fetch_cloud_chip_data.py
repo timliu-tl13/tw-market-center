@@ -85,7 +85,6 @@ def load_existing_json():
 def fetch_official_it_holding_pct():
     """從證交所與櫃買中心官方 OpenAPI 取得全市場真實「投信持股比率%」"""
     hold_pct_map = {}
-    # 1. 上市投信持股比率 (TWSE OpenAPI)
     twse_data = get_json("https://openapi.twse.com.tw/v1/fund/TWT44U")
     if isinstance(twse_data, list):
         for r in twse_data:
@@ -94,7 +93,6 @@ def fetch_official_it_holding_pct():
             if len(code) == 4 and pct > 0:
                 hold_pct_map[code] = round(pct, 2)
 
-    # 2. 上櫃投信持股比率 (TPEx OpenAPI)
     tpex_data = get_json("https://www.tpex.org.tw/openapi/v1/tpex_sitc_holding")
     if isinstance(tpex_data, list):
         for r in tpex_data:
@@ -107,7 +105,7 @@ def fetch_official_it_holding_pct():
 
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（全面修復投信持股/量比/細產業月報/券資比）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含權值股快搜與全市場報價速查）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -133,7 +131,7 @@ def main():
     market_summary = existing_data.get("market_summary", {})
     market_summary["trade_date"] = latest_date
 
-    # 1. 上市櫃基本資料與總發行股數（供推算投本比/持股比率備援）
+    # 1. 上市櫃基本資料
     info_df = fetch_finmind("TaiwanStockInfo")
     name_map = {}
     mkt_map = {}
@@ -287,7 +285,7 @@ def main():
         market_summary["dealer_net"] = round(d_net, 2)
         market_summary["inst_total"] = round(f_net + t_net + d_net, 2)
 
-    # 7. 取得近 5 日成交量與當沖比（同時計算真實 5 日量比 vr5_map）
+    # 7. 近 5 日成交量與當沖比
     dt_map = {}
     vr5_map = {}
     p_5d_df = fetch_finmind("TaiwanStockPrice", start_date=recent_5_days[0], end_date=latest_date)
@@ -324,7 +322,7 @@ def main():
                 dt_avg5 = round(sum(ratios) / len(ratios), 2) if ratios else dt_today
                 dt_map[code] = {"dt1": dt_today, "dt5": dt_avg5}
 
-    # 8. 取得官方真實「投信持股比率%」
+    # 8. 官方真實「投信持股比率%」
     hold_map = fetch_official_it_holding_pct()
     old_hold_map = {str(x.get("c", "")).strip(): sfloat(x.get("hold")) for x in existing_data.get("it_streak", []) if sfloat(x.get("hold")) > 0}
     print(f"📊 載入官方投信持股比率資料: {len(hold_map)} 檔")
@@ -372,7 +370,7 @@ def main():
         inst_top["trust_buy"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1], reverse=True)[:10], sorted(tpex_t_amt, key=lambda x: x[1], reverse=True)[:10])
         inst_top["trust_sell"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1])[:10], sorted(tpex_t_amt, key=lambda x: x[1])[:10])
 
-    # 10. 投信連買認養清單 & 投信剛買（嚴格要求：近 60 個交易日無買超「也無賣超」，完全無進出後今日首度買進）
+    # 10. 投信連買認養清單 & 投信剛買（近60日無買賣超）
     fresh_candidates = []
     streak_candidates = []
 
@@ -387,7 +385,6 @@ def main():
         t_hist["net_lots"] = (t_hist["buy"] - t_hist["sell"]) / 1000.0
         daily_t = t_hist.groupby("date")["net_lots"].sum().sort_index()
 
-        # 過去 59 個交易日是否有任何買超「或賣超」（abs > 0.5 張）
         past_s = daily_t[daily_t.index < latest_date]
         past_any_trade = bool((past_s.abs() >= 0.5).any()) if not past_s.empty else False
 
@@ -418,7 +415,6 @@ def main():
         key=lambda x: (x["days"], x["hold"], x["chg"]),
         reverse=True
     )[:30] if streak_candidates else existing_data.get("it_streak", [])
-    print(f"🏦 投信策略統計：連買認養 {len(it_streak)} 檔 ｜ 近60日完全無進出首度買進 {len(it_fresh)} 檔")
 
     # 11. 近 5 日全市場投信淨買賣超金額
     trust_5d_amt_map = {}
@@ -433,7 +429,7 @@ def main():
                 lots_d = float((grp["buy"] - grp["sell"]).sum()) / 1000.0
                 trust_5d_amt_map[code] = trust_5d_amt_map.get(code, 0) + int(round(lots_d * stocks_map[code]["p"]))
 
-    # 12. 融資融券與高券資比軋空潛力（> 30%）即時重算
+    # 12. 融資融券與高券資比軋空潛力（> 30%）
     margin_map = {}
     sd_short_live = []
     mg_5d_df = fetch_finmind("TaiwanStockMarginPurchaseShortSale", start_date=recent_5_days[0], end_date=latest_date)
@@ -458,7 +454,6 @@ def main():
             m5 = round(sum(ur_list) / len(ur_list), 2) if ur_list else m1
             margin_map[code] = {"m1": m1, "m5": m5, "mc": sint(curr_b - prev_b)}
 
-            # 券資比 > 30%（融資餘額 >= 500 張避免極端分母雜訊）
             if curr_b >= 500 and short_b > 0 and code in stocks_map:
                 sr_ratio = round(short_b / curr_b * 100, 1)
                 if sr_ratio > 30.0:
@@ -538,14 +533,12 @@ def main():
                 m_top_liq = sorted(gainers, key=lambda x: x["m_curr"], reverse=True)[:25]
                 m_bot_liq = sorted(losers, key=lambda x: x["m_curr"])[:25]
 
-    # 14. 主力分點深度掃描
-    heavy_exclude = {"2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904", "6505", "1301", "1303", "2002", "1216"}
+    # 14. 主力分點深度掃描（開放 2330/2317/2454 等權值股一併掃描，供首頁快搜診斷，前端榜單會自動過濾）
     candidate_list = sorted(
         [
             s for s in stocks_map.values()
             if s["v"] > 1000 and s["amt_yi"] >= 0.5
             and not s["c"].startswith("28") and not s["c"].startswith("58")
-            and s["c"] not in heavy_exclude
         ],
         key=lambda x: x["v"],
         reverse=True
@@ -669,7 +662,7 @@ def main():
                 "sc": sc, "adv": adv
             })
 
-    # 15. 107 個自訂細產業類股強弱輪動（完整計算：日報酬 d、週報酬 w、月報酬 m）
+    # 15. 107 個自訂細產業類股強弱輪動
     sectors = existing_data.get("sectors", [])
     rev_name_map = {v["n"]: k for k, v in stocks_map.items()}
     if os.path.exists(SECTOR_MAP_PATH):
@@ -720,11 +713,18 @@ def main():
         for x in active_v7 if x.get("vin") == 1 and x.get("chg", 0) > 3.0
     ][:25] or existing_data.get("sd_vol_red", [])
 
+    # 16. 輸出全市場所有個股精簡行情速查表（供前端快搜冷門股/金控股也能即時查到現價與漲跌幅）
+    all_quotes = {
+        k: {"n": v["n"], "p": v["p"], "chg": v["chg"], "v": v["v"], "vr5": vr5_map.get(k, 1.0)}
+        for k, v in stocks_map.items()
+    }
+
     payload = {
         "updated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
         "trade_date": latest_date,
         "v7_trade_date": v7_trade_date,
         "market_summary": market_summary,
+        "all_quotes": all_quotes,
         "v7_stocks": active_v7,
         "m_top_all": m_top_liq,
         "m_top_liq": m_top_liq,
