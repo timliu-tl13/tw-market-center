@@ -703,15 +703,23 @@ def main():
     active_v7 = v7_stocks if len(v7_stocks) > 0 else existing_data.get("v7_stocks", [])
     v7_trade_date = actual_chip_date if len(v7_stocks) > 0 else existing_data.get("v7_trade_date", latest_date)
 
-    sd_breakout = [
-        {"c": x["c"], "n": x["n"], "vol_chg": round((x["vr5"] - 1) * 100, 1), "p": x["p"], "ma5": x["p"], "amt_k": int(x["v"] * x["p"]), "ma20": x["p"]}
-        for x in active_v7 if x.get("pin") == 1
-    ][:25] or existing_data.get("sd_breakout", [])
+    sd_breakout = sorted(
+        [
+            {"c": x["c"], "n": x["n"], "vol_chg": round((x["vr5"] - 1) * 100, 1), "p": x["p"], "ma5": x["p"], "amt_k": int(x["v"] * x["p"]), "ma20": x["p"]}
+            for x in active_v7 if x.get("pin") == 1 and x.get("vr5", 1.0) > 1.5
+        ],
+        key=lambda item: item["vol_chg"],
+        reverse=True
+    )[:25] or existing_data.get("sd_breakout", [])
 
-    sd_vol_red = [
-        {"c": x["c"], "n": x["n"], "v": x["v"], "vol_chg": round((x["vr5"] - 1) * 100, 1), "open": x["p"], "p": x["p"], "amt_k": int(x["v"] * x["p"])}
-        for x in active_v7 if x.get("vin") == 1 and x.get("chg", 0) > 3.0
-    ][:25] or existing_data.get("sd_vol_red", [])
+    sd_vol_red = sorted(
+        [
+            {"c": x["c"], "n": x["n"], "v": x["v"], "vol_chg": round((x["vr5"] - 1) * 100, 1), "open": x["p"], "p": x["p"], "amt_k": int(x["v"] * x["p"])}
+            for x in active_v7 if x.get("vin") == 1 and x.get("chg", 0) > 3.0
+        ],
+        key=lambda item: item["vol_chg"],
+        reverse=True
+    )[:25] or existing_data.get("sd_vol_red", [])
 
     # 16. 輸出全市場所有個股精簡行情速查表（供前端快搜冷門股/金控股也能即時查到現價與漲跌幅）
     all_quotes = {
