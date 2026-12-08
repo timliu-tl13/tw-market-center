@@ -156,7 +156,6 @@ export default function App() {
     const kw = diagQuery.trim().toLowerCase();
     if (!kw || !data) return null;
 
-    // 1. 先查深度掃描池（含 2330/2317/2454）
     const target =
       evaluatedAllV7.find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw) ||
       evaluatedAllV7.find((s) => String(s.c).toLowerCase().includes(kw) || String(s.n).toLowerCase().includes(kw));
@@ -167,7 +166,6 @@ export default function App() {
     const streakHit = sortedItStreak.find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
     const freshHit = (data.it_fresh || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
 
-    // 2. 若不在前 480 大成交量掃描池，退回查詢全市場行情速查表 (all_quotes)
     let quoteEntry = null;
     if (!target && data.all_quotes) {
       if (data.all_quotes[kw]) {
@@ -1228,12 +1226,12 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: 技術突破 */}
+        {/* TAB 5: 技術突破（量增 > 50% 並依量增%由高到低排序） */}
         {activeTab === 'sector' && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               <div className="bg-slate-900/90 border border-rose-500/25 rounded-xl p-4">
-                <h3 className="text-sm font-bold text-rose-400 mb-2">🏆 帶量突破多均線（量增 &gt; 100%）</h3>
+                <h3 className="text-sm font-bold text-rose-400 mb-2">🏆 帶量突破多均線（量增 &gt; 50%）</h3>
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="text-slate-400 border-b border-slate-800">
@@ -1244,14 +1242,17 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
-                    {(data.sd_breakout || []).map((s) => (
-                      <tr key={s.c}>
-                        <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
-                        <td className="py-1.5 text-right font-mono">{fmtNum(s.p)}</td>
-                        <td className="py-1.5 text-right font-mono text-rose-400">+{fmtNum(s.vol_chg, 0)}%</td>
-                        <td className="py-1.5 text-right font-mono text-slate-300">{fmtInt(s.amt_k / 10)}</td>
-                      </tr>
-                    ))}
+                    {[...(data.sd_breakout || [])]
+                      .filter((s) => Number(s.vol_chg) > 50)
+                      .sort((a, b) => Number(b.vol_chg) - Number(a.vol_chg))
+                      .map((s) => (
+                        <tr key={s.c}>
+                          <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
+                          <td className="py-1.5 text-right font-mono">{fmtNum(s.p)}</td>
+                          <td className="py-1.5 text-right font-mono text-rose-400 font-semibold">+{fmtNum(s.vol_chg, 0)}%</td>
+                          <td className="py-1.5 text-right font-mono text-slate-300">{fmtInt(s.amt_k / 10)}</td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
@@ -1268,14 +1269,16 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
-                    {(data.sd_vol_red || []).map((s) => (
-                      <tr key={s.c}>
-                        <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
-                        <td className="py-1.5 text-right font-mono">{fmtNum(s.p)}</td>
-                        <td className="py-1.5 text-right font-mono text-amber-400">+{fmtNum(s.vol_chg, 0)}%</td>
-                        <td className="py-1.5 text-right font-mono text-slate-300">{fmtInt(s.v)}</td>
-                      </tr>
-                    ))}
+                    {[...(data.sd_vol_red || [])]
+                      .sort((a, b) => Number(b.vol_chg) - Number(a.vol_chg))
+                      .map((s) => (
+                        <tr key={s.c}>
+                          <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
+                          <td className="py-1.5 text-right font-mono">{fmtNum(s.p)}</td>
+                          <td className="py-1.5 text-right font-mono text-amber-400 font-semibold">+{fmtNum(s.vol_chg, 0)}%</td>
+                          <td className="py-1.5 text-right font-mono text-slate-300">{fmtInt(s.v)}</td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
               </div>
