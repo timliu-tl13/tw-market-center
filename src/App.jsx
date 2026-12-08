@@ -32,7 +32,6 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [searchQuery, setSearchQuery] = useState('');
-  const [diagQuery, setDiagQuery] = useState('');
 
   const [dispThresh, setDispThresh] = useState(20);
   const [dtThresh, setDtThresh] = useState(40);
@@ -53,7 +52,7 @@ export default function App() {
       .catch(() => setLoading(false));
   }, []);
 
-  // 計算全部掃描個股（含 2330/2317/2454 等權值股，供首頁快搜體檢）
+  // 計算全部掃描個股（含 2330/2317/2454 等權值股，供全域體檢快搜）
   const evaluatedAllV7 = useMemo(() => {
     if (!data?.v7_stocks) return [];
     return data.v7_stocks.map((s) => {
@@ -96,7 +95,6 @@ export default function App() {
     });
   }, [data, dispThresh, dtThresh, marginThresh, itMinAmt]);
 
-  // 策略榜單專用池（排除大型權值與金融股，維持清單純淨度）
   const evaluatedV7 = useMemo(
     () => evaluatedAllV7.filter((s) => !isExcludedMegaCap(s.c)),
     [evaluatedAllV7]
@@ -151,9 +149,9 @@ export default function App() {
     });
   }, [data]);
 
-  // 首頁「個股多空與技術快搜診斷」即時計算（支援全市場含台積電、金控與冷門股）
+  // 共用右上角 searchQuery 的即時個股體檢診斷
   const diagResult = useMemo(() => {
-    const kw = diagQuery.trim().toLowerCase();
+    const kw = searchQuery.trim().toLowerCase();
     if (!kw || !data) return null;
 
     const target =
@@ -246,7 +244,7 @@ export default function App() {
       quoteEntry,
       badges
     };
-  }, [diagQuery, data, evaluatedAllV7, sortedItStreak]);
+  }, [searchQuery, data, evaluatedAllV7, sortedItStreak]);
 
   if (loading) {
     return (
@@ -322,16 +320,26 @@ export default function App() {
             </div>
           </div>
 
+          {/* 唯一全域搜尋框：同時負責首頁個股體檢診斷 ＋ 各分頁列表過濾 */}
           <div className="flex items-center gap-2 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-56">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <div className="relative flex-1 sm:w-72">
+              <Search className="w-4 h-4 text-sky-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="篩選列表代號或股名..."
-                className="w-full bg-slate-900 border border-slate-700/80 rounded-lg pl-9 pr-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+                placeholder="輸入股號/股名體檢，或篩選產業..."
+                className="w-full bg-slate-900 border border-sky-500/40 rounded-lg pl-9 pr-8 py-1.5 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400"
               />
+              {searchQuery && (
+                <button
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                  title="清除搜尋"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -362,47 +370,24 @@ export default function App() {
         {/* TAB 1: 首頁大盤總覽 */}
         {activeTab === 'home' && (
           <>
-            {/* 個股籌碼與技術線型快搜診斷列 */}
-            <div className="bg-slate-900/95 border border-sky-500/30 rounded-xl p-3.5 shadow-lg shadow-sky-950/20">
+            {/* 精簡版個股體檢快報列（直接連動右上角搜尋框） */}
+            <div className="bg-slate-900/95 border border-sky-500/30 rounded-xl px-4 py-3 shadow-lg shadow-sky-950/20">
               <div className="flex flex-col lg:flex-row lg:items-center gap-3">
                 <div className="flex items-center gap-2 shrink-0">
-                  <div className="w-8 h-8 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center">
+                  <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center">
                     <Crosshair className="w-4 h-4 text-sky-400" />
                   </div>
-                  <div>
-                    <div className="text-xs font-bold text-white">個股多空體檢快搜</div>
-                    <div className="text-[11px] text-slate-400">支援全市場個股即時診斷</div>
-                  </div>
+                  <span className="text-xs font-bold text-white">個股多空體檢：</span>
                 </div>
 
-                <div className="relative w-full lg:w-64 shrink-0">
-                  <Search className="w-4 h-4 text-sky-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={diagQuery}
-                    onChange={(e) => setDiagQuery(e.target.value)}
-                    placeholder="輸入如：2330 或 3661..."
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-8 py-1.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-sky-400"
-                  />
-                  {diagQuery && (
-                    <button
-                      onClick={() => setDiagQuery('')}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                      title="清除"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex-1 min-h-[36px] flex items-center">
+                <div className="flex-1 min-h-[32px] flex items-center">
                   {!diagResult ? (
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                      <span>快速點擊測試：</span>
+                      <span>請在右上角搜尋框輸入代號/股名，或直接點選測試：</span>
                       {['2330', '3661', '3029', '2313'].map((sample) => (
                         <button
                           key={sample}
-                          onClick={() => setDiagQuery(sample)}
+                          onClick={() => setSearchQuery(sample)}
                           className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-mono text-[11px] border border-slate-700 transition"
                         >
                           {sample}
@@ -411,7 +396,7 @@ export default function App() {
                     </div>
                   ) : diagResult.notFound ? (
                     <span className="text-xs text-amber-300">
-                      找不到「{diagResult.kw}」，請確認代號或股名是否正確
+                      找不到「{diagResult.kw}」（若輸入的是產業名稱，請切換至「技術突破」分頁查看）
                     </span>
                   ) : (
                     <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2">
@@ -621,8 +606,8 @@ export default function App() {
                   <h3 className="text-sm font-bold text-rose-300">★ 今日波段首選 ＆ 籌碼轉佳精選</h3>
                   <button onClick={() => setActiveTab('v7')} className="text-xs text-sky-400 hover:underline">查看完整籌碼篩選 →</button>
                 </div>
-                {v7Stats.pureGoodList.length === 0 ? (
-                  <p className="py-8 text-center text-xs text-slate-400">當日無符合嚴格波段首選或主力吸籌之標的</p>
+                {filterStock(v7Stats.pureGoodList).length === 0 ? (
+                  <p className="py-8 text-center text-xs text-slate-400">當日無符合條件之標的</p>
                 ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
@@ -635,7 +620,7 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
-                        {v7Stats.pureGoodList.slice(0, 8).map((s) => (
+                        {filterStock(v7Stats.pureGoodList).slice(0, 8).map((s) => (
                           <tr key={s.c} className="hover:bg-slate-800/40">
                             <td className="py-2">
                               <div className="font-mono text-[11px] text-slate-400">{s.c}</div>
@@ -1226,7 +1211,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 5: 技術突破（量增 > 50% 並依量增%由高到低排序） */}
+        {/* TAB 5: 技術突破（量增 > 50% 並依量增%由高到低排序，同步支援右上角搜尋過濾） */}
         {activeTab === 'sector' && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1242,7 +1227,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
-                    {[...(data.sd_breakout || [])]
+                    {filterStock([...(data.sd_breakout || [])])
                       .filter((s) => Number(s.vol_chg) > 50)
                       .sort((a, b) => Number(b.vol_chg) - Number(a.vol_chg))
                       .map((s) => (
@@ -1269,7 +1254,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
-                    {[...(data.sd_vol_red || [])]
+                    {filterStock([...(data.sd_vol_red || [])])
                       .sort((a, b) => Number(b.vol_chg) - Number(a.vol_chg))
                       .map((s) => (
                         <tr key={s.c}>
@@ -1295,7 +1280,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
-                    {(data.sd_short || []).filter((s) => /^\d+$/.test(String(s.c || '').trim())).map((s) => (
+                    {filterStock((data.sd_short || []).filter((s) => /^\d+$/.test(String(s.c || '').trim()))).map((s) => (
                       <tr key={s.c}>
                         <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
                         <td className="py-1.5 text-right font-mono text-purple-300 font-bold">{fmtNum(s.ratio, 1)}%</td>
