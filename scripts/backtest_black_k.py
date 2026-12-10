@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import html
 from datetime import datetime, timedelta
 import requests
 import pandas as pd
@@ -41,20 +42,33 @@ def fetch_finmind(dataset: str, start_date: str, end_date: str, data_id: str = "
         return pd.DataFrame()
 
 def notify_tg(msg: str):
+    print("====== 回測報告輸出 ======")
     print(msg)
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        print("⚠️ 缺少 TG_BOT_TOKEN 或 TG_CHAT_ID")
         return
     try:
-        requests.post(
+        resp = requests.post(
             f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage",
             json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML"},
             timeout=15
         )
+        if resp.status_code != 200:
+            print(f"❌ TG API 回傳錯誤 ({resp.status_code}): {resp.text}")
+            # 退回純文字模式再發送一次，確保一定收得到
+            plain_msg = msg.replace("<b>", "").replace("</b>", "")
+            requests.post(
+                f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage",
+                json={"chat_id": TG_CHAT_ID, "text": plain_msg},
+                timeout=15
+            )
+        else:
+            print("✅ Telegram 報告推播成功！")
     except Exception as e:
-        print(f"TG 推播失敗: {e}")
+        print(f"TG 推播例外錯誤: {e}")
 
 def get_target_stocks() -> list:
-    """取出全市場成交值前 100 大的非權值熱門股作為 2 年回測樣本池"""
+    """取出全市場成交值前 70 大的非權值熱門股作為 2 年回測樣本池"""
     stocks = []
     if os.path.exists("public/market_dashboard_data.json"):
         try:
@@ -67,7 +81,7 @@ def get_target_stocks() -> list:
                     amt = float(info.get("v", 0)) * float(info.get("p", 0))
                     ranked.append((amt, code))
             ranked.sort(reverse=True)
-            stocks = [c for _, c in ranked[:100]]
+            stocks = [c for _, c in ranked[:70]]
         except Exception as e:
             print(f"讀取 all_quotes 失敗: {e}")
 
@@ -95,7 +109,7 @@ def run_backtest():
         return
 
     end_dt = datetime.now()
-    start_dt = end_dt - timedelta(days=730)  # 拉長為完整 2 年 (730天)
+    start_dt = end_dt - timedelta(days=730)
     start_str = start_dt.strftime("%Y-%m-%d")
     end_str = end_dt.strftime("%Y-%m-%d")
 
@@ -119,12 +133,10 @@ def run_backtest():
         df_p["vol_ma5"] = df_p["Trading_Volume"].rolling(5).mean()
         df_p["amt_k"] = df_p["Trading_Volume"] * df_p["close"] / 1000.0
 
-        # 上影線佔整根 K 棒比例
         k_range = (df_p["max"] - df_p["min"]).replace(0, np.nan)
         upper_shadow = df_p["max"] - np.maximum(df_p["open"], df_p["close"])
         df_p["upper_shadow_ratio"] = upper_shadow / k_range
 
-        # 隔日交易表現（T+1）
         df_p["next_open"] = df_p["open"].shift(-1)
         df_p["next_close"] = df_p["close"].shift(-1)
         df_p["next_max"] = df_p["max"].shift(-1)
@@ -132,7 +144,6 @@ def run_backtest():
         df_p["next_gap_pct"] = (df_p["next_open"] - df_p["close"]) / df_p["close"] * 100
         df_p["next_vol_ratio"] = df_p["next_vol"] / df_p["Trading_Volume"].replace(0, np.nan)
 
-        # 合併投信5日買賣超（張數）
         if not df_i.empty and "name" in df_i.columns:
             trust = df_i[df_i["name"] == "Investment_Trust"].copy()
             if not trust.empty:
@@ -143,7 +154,6 @@ def run_backtest():
         if "trust_5d_lots" not in df_p.columns:
             df_p["trust_5d_lots"] = 0.0
 
-        # 合併融資增減（張數）
         if not df_m.empty and "MarginPurchaseTodayBalance" in df_m.columns:
             df_m = df_m.sort_values("date").copy()
             df_m["margin_chg"] = df_m["MarginPurchaseTodayBalance"] - df_m["MarginPurchaseYesterdayBalance"]
@@ -154,7 +164,7 @@ def run_backtest():
         all_dfs.append(df_p)
         if idx % 20 == 0:
             print(f"已完成 {idx}/{len(target_stocks)} 檔...")
-        time.sleep(0.22)
+        time.sleep(0.15)
 
     if not all_dfs:
         notify_tg("❌ 無法取得歷史資料，請檢查 FINMIND_TOKEN。")
@@ -162,7 +172,6 @@ def run_backtest():
 
     df_all = pd.concat(all_dfs, ignore_index=True)
 
-    # 現行黃金基準：籌碼惡化 + chg >= -2.0% + 隔日開平高 (0%~+6%)
     df_all["is_chip_weak"] = (
         (df_all["amt_k"] >= 50000) &
         (df_all["Trading_Volume"] > df_all["vol_ma5"] * 1.1) &
@@ -183,12 +192,12 @@ def run_backtest():
     base["is_black_k"] = base["next_close"] < base["next_open"]
 
     scenarios = [
-        ("1. 基準組 (現行 chg>=-2%)", base),
-        ("2. 前日量增1倍以上 (>=2.0x)", base[base["vol_ratio_prev"] >= 2.0]),
-        ("3. 隔日預估量暴增 (>=1.2x)", base[base["next_vol_ratio"] >= 1.2]),
-        ("4. 隔日預估量急縮 (<=0.75x)", base[base["next_vol_ratio"] <= 0.75]),
-        ("5. 當日長上影線 (>=50%)", base[base["upper_shadow_ratio"] >= 0.50]),
-        ("6. 逆勢大漲誘多 (chg>=+1.5%)", base[base["chg_pct"] >= 1.5]),
+        ("1. 基準組 (現行漲跌 -2% 以上)", base),
+        ("2. 前日量增 1 倍以上 (2.0x)", base[base["vol_ratio_prev"] >= 2.0]),
+        ("3. 隔日預估量暴增 (1.2x 以上)", base[base["next_vol_ratio"] >= 1.2]),
+        ("4. 隔日預估量急縮 (0.75x 以下)", base[base["next_vol_ratio"] <= 0.75]),
+        ("5. 當日長上影線 (佔比 50% 以上)", base[base["upper_shadow_ratio"] >= 0.50]),
+        ("6. 逆勢大漲誘多 (漲幅 +1.5% 以上)", base[base["chg_pct"] >= 1.5]),
     ]
 
     lines = [
@@ -200,7 +209,7 @@ def run_backtest():
     for name, sub in scenarios:
         cnt = len(sub)
         if cnt == 0:
-            lines.append(f"• <b>{name}</b>：無樣本")
+            lines.append(f"• <b>{html.escape(name)}</b>：無樣本")
             continue
         bk_rate = sub["is_black_k"].mean() * 100
         win35 = (sub["ret_sl35"] > 0).mean() * 100
@@ -208,7 +217,7 @@ def run_backtest():
         sum35 = sub["ret_sl35"].sum()
         avg22 = sub["ret_sl22"].mean()
         lines.append(
-            f"• <b>{name}</b>（{cnt}筆）\n"
+            f"• <b>{html.escape(name)}</b>（{cnt}筆）\n"
             f"  收黑K率：<b>{bk_rate:.1f}%</b>｜3.5%停損勝率：<b>{win35:.1f}%</b>\n"
             f"  均報酬(3.5%停損)：<b>{avg35:+.2f}%</b>（累計 {sum35:+.1f}%）\n"
             f"  均報酬(2.2%窄停損)：<b>{avg22:+.2f}%</b>"
