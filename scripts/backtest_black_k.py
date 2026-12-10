@@ -54,7 +54,7 @@ def notify_tg(msg: str):
         print(f"TG 推播失敗: {e}")
 
 def get_target_stocks() -> list:
-    """從現有 dashboard 資料取出全市場成交值前 120 大的非權值熱門股作為回測樣本池"""
+    """取出全市場成交值前 100 大的非權值熱門股作為 2 年回測樣本池"""
     stocks = []
     if os.path.exists("public/market_dashboard_data.json"):
         try:
@@ -67,7 +67,7 @@ def get_target_stocks() -> list:
                     amt = float(info.get("v", 0)) * float(info.get("p", 0))
                     ranked.append((amt, code))
             ranked.sort(reverse=True)
-            stocks = [c for _, c in ranked[:120]]
+            stocks = [c for _, c in ranked[:100]]
         except Exception as e:
             print(f"讀取 all_quotes 失敗: {e}")
 
@@ -80,23 +80,32 @@ def get_target_stocks() -> list:
         ]
     return stocks
 
+def calc_short_ret(row, stop_pct: float) -> float:
+    entry = row["next_open"]
+    stop_price = entry * (1.0 + stop_pct)
+    if row["next_max"] >= stop_price:
+        raw_ret = -stop_pct
+    else:
+        raw_ret = (entry - row["next_close"]) / entry
+    return (raw_ret - FRICTION_COST) * 100
+
 def run_backtest():
     if not FINMIND_TOKEN:
         print("❌ 缺少 FINMIND_TOKEN 環境變數")
         return
 
     end_dt = datetime.now()
-    start_dt = end_dt - timedelta(days=200)
+    start_dt = end_dt - timedelta(days=730)  # 拉長為完整 2 年 (730天)
     start_str = start_dt.strftime("%Y-%m-%d")
     end_str = end_dt.strftime("%Y-%m-%d")
 
     target_stocks = get_target_stocks()
-    print(f"📥 開始逐檔抓取 {len(target_stocks)} 檔熱門股 ({start_str} ~ {end_str})...")
+    print(f"📥 開始抓取 2 年歷史資料 ({start_str} ~ {end_str})，共 {len(target_stocks)} 檔...")
 
     all_dfs = []
     for idx, code in enumerate(target_stocks, 1):
         df_p = fetch_finmind("TaiwanStockPrice", start_str, end_str, data_id=code)
-        if df_p.empty or len(df_p) < 30:
+        if df_p.empty or len(df_p) < 60:
             continue
 
         df_i = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", start_str, end_str, data_id=code)
@@ -104,20 +113,24 @@ def run_backtest():
 
         df_p = df_p.sort_values("date").copy()
         df_p["prev_close"] = df_p["close"].shift(1)
+        df_p["prev_vol"] = df_p["Trading_Volume"].shift(1)
         df_p["chg_pct"] = (df_p["close"] - df_p["prev_close"]) / df_p["prev_close"] * 100
-        df_p["tr"] = np.maximum(
-            df_p["max"] - df_p["min"],
-            np.maximum(abs(df_p["max"] - df_p["prev_close"]), abs(df_p["min"] - df_p["prev_close"]))
-        )
-        df_p["atr14_pct"] = (df_p["tr"].rolling(14).mean() / df_p["close"]) * 100
+        df_p["vol_ratio_prev"] = df_p["Trading_Volume"] / df_p["prev_vol"].replace(0, np.nan)
         df_p["vol_ma5"] = df_p["Trading_Volume"].rolling(5).mean()
         df_p["amt_k"] = df_p["Trading_Volume"] * df_p["close"] / 1000.0
 
-        # 隔日交易表現（T+1 開盤空 -> 收盤補）
+        # 上影線佔整根 K 棒比例
+        k_range = (df_p["max"] - df_p["min"]).replace(0, np.nan)
+        upper_shadow = df_p["max"] - np.maximum(df_p["open"], df_p["close"])
+        df_p["upper_shadow_ratio"] = upper_shadow / k_range
+
+        # 隔日交易表現（T+1）
         df_p["next_open"] = df_p["open"].shift(-1)
         df_p["next_close"] = df_p["close"].shift(-1)
         df_p["next_max"] = df_p["max"].shift(-1)
+        df_p["next_vol"] = df_p["Trading_Volume"].shift(-1)
         df_p["next_gap_pct"] = (df_p["next_open"] - df_p["close"]) / df_p["close"] * 100
+        df_p["next_vol_ratio"] = df_p["next_vol"] / df_p["Trading_Volume"].replace(0, np.nan)
 
         # 合併投信5日買賣超（張數）
         if not df_i.empty and "name" in df_i.columns:
@@ -141,57 +154,47 @@ def run_backtest():
         all_dfs.append(df_p)
         if idx % 20 == 0:
             print(f"已完成 {idx}/{len(target_stocks)} 檔...")
-        time.sleep(0.15)  # 避免觸發 API 頻率限制
+        time.sleep(0.22)
 
     if not all_dfs:
-        notify_tg("❌ 無法取得任何個股歷史資料，請檢查 FINMIND_TOKEN 額度。")
+        notify_tg("❌ 無法取得歷史資料，請檢查 FINMIND_TOKEN。")
         return
 
     df_all = pd.concat(all_dfs, ignore_index=True)
 
-    # 籌碼惡化特徵（日成交值 > 5000萬 + 爆量 + (投信5日賣超 或 融資增加)）
+    # 現行黃金基準：籌碼惡化 + chg >= -2.0% + 隔日開平高 (0%~+6%)
     df_all["is_chip_weak"] = (
         (df_all["amt_k"] >= 50000) &
         (df_all["Trading_Volume"] > df_all["vol_ma5"] * 1.1) &
         ((df_all["trust_5d_lots"].fillna(0) < -100) | (df_all["margin_chg"].fillna(0) > 100))
     )
 
-    chip_weak_cnt = int(df_all["is_chip_weak"].sum())
-
-    # 過濾隔日開平高（0% ~ +6%）進場放空
     base = df_all[
         df_all["is_chip_weak"] &
+        (df_all["chg_pct"] >= -2.0) &
         df_all["next_open"].notna() &
         df_all["next_close"].notna() &
         (df_all["next_gap_pct"] >= 0.0) &
         (df_all["next_gap_pct"] <= 6.0)
     ].copy()
 
-    def calc_short_ret(row):
-        entry = row["next_open"]
-        stop_price = entry * 1.035  # 盤中漲破進場價 +3.5% 硬停損
-        if row["next_max"] >= stop_price:
-            raw_ret = -0.035
-        else:
-            raw_ret = (entry - row["next_close"]) / entry
-        return (raw_ret - FRICTION_COST) * 100
-
-    if not base.empty:
-        base["short_ret_pct"] = base.apply(calc_short_ret, axis=1)
-        base["is_black_k"] = base["next_close"] < base["next_open"]
+    base["ret_sl35"] = base.apply(lambda r: calc_short_ret(r, 0.035), axis=1)
+    base["ret_sl22"] = base.apply(lambda r: calc_short_ret(r, 0.022), axis=1)
+    base["is_black_k"] = base["next_close"] < base["next_open"]
 
     scenarios = [
-        ("A. 現行規則 (chg >= -2.0%)", base[base["chg_pct"] >= -2.0] if not base.empty else base),
-        ("B. 適度放寬 (chg >= -4.5%)", base[base["chg_pct"] >= -4.5] if not base.empty else base),
-        ("C. 剛破線大跌 (-5.5% ~ -2.0%)", base[(base["chg_pct"] >= -5.5) & (base["chg_pct"] < -2.0)] if not base.empty else base),
-        ("D. ATR動態 (chg >= -0.8*ATR%)", base[base["chg_pct"] >= -0.8 * base["atr14_pct"]] if not base.empty else base)
+        ("1. 基準組 (現行 chg>=-2%)", base),
+        ("2. 前日量增1倍以上 (>=2.0x)", base[base["vol_ratio_prev"] >= 2.0]),
+        ("3. 隔日預估量暴增 (>=1.2x)", base[base["next_vol_ratio"] >= 1.2]),
+        ("4. 隔日預估量急縮 (<=0.75x)", base[base["next_vol_ratio"] <= 0.75]),
+        ("5. 當日長上影線 (>=50%)", base[base["upper_shadow_ratio"] >= 0.50]),
+        ("6. 逆勢大漲誘多 (chg>=+1.5%)", base[base["chg_pct"] >= 1.5]),
     ]
 
     lines = [
-        f"📊 <b>【打黑K門檻歷史回測報告】</b>",
-        f"期間：{start_str} ~ {end_str}（熱門 {len(all_dfs)} 檔）",
-        f"籌碼惡化總次數：{chip_weak_cnt} 次｜隔日開平高可空：{len(base)} 筆",
-        f"交易規則：隔日開盤空＋3.5%停損＋尾盤回補（已扣0.25%成本）\n"
+        f"📊 <b>【打黑K 2年期多維度濾網回測】</b>",
+        f"區間：{start_str} ~ {end_str}（熱門 {len(all_dfs)} 檔）",
+        f"交易：隔日開盤空＋尾盤補（已扣0.25%成本）\n"
     ]
 
     for name, sub in scenarios:
@@ -199,18 +202,19 @@ def run_backtest():
         if cnt == 0:
             lines.append(f"• <b>{name}</b>：無樣本")
             continue
-        win_rate = (sub["short_ret_pct"] > 0).mean() * 100
-        black_k_rate = sub["is_black_k"].mean() * 100
-        avg_ret = sub["short_ret_pct"].mean()
-        total_ret = sub["short_ret_pct"].sum()
+        bk_rate = sub["is_black_k"].mean() * 100
+        win35 = (sub["ret_sl35"] > 0).mean() * 100
+        avg35 = sub["ret_sl35"].mean()
+        sum35 = sub["ret_sl35"].sum()
+        avg22 = sub["ret_sl22"].mean()
         lines.append(
-            f"• <b>{name}</b>\n"
-            f"  樣本數：<b>{cnt} 筆</b>｜收黑K率：<b>{black_k_rate:.1f}%</b>\n"
-            f"  扣成本勝率：<b>{win_rate:.1f}%</b>｜單筆均報酬：<b>{avg_ret:+.2f}%</b>｜累計：<b>{total_ret:+.1f}%</b>"
+            f"• <b>{name}</b>（{cnt}筆）\n"
+            f"  收黑K率：<b>{bk_rate:.1f}%</b>｜3.5%停損勝率：<b>{win35:.1f}%</b>\n"
+            f"  均報酬(3.5%停損)：<b>{avg35:+.2f}%</b>（累計 {sum35:+.1f}%）\n"
+            f"  均報酬(2.2%窄停損)：<b>{avg22:+.2f}%</b>"
         )
 
-    report = "\n".join(lines)
-    notify_tg(report)
+    notify_tg("\n".join(lines))
 
 if __name__ == "__main__":
     run_backtest()
