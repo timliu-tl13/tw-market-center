@@ -52,7 +52,7 @@ export default function App() {
       .catch(() => setLoading(false));
   }, []);
 
-  // 計算全部掃描個股（含 2330/2317/2454 等權值股，供首頁體檢快搜）
+  // 計算全部掃描個股（導入 2 年期實證回測優化之打黑 K 規則：剔除 5 分軋空陷阱、聚焦 1~3 分、爆量 >= 1.5x 優先）
   const evaluatedAllV7 = useMemo(() => {
     if (!data?.v7_stocks) return [];
     return data.v7_stocks.map((s) => {
@@ -69,8 +69,26 @@ export default function App() {
       const sg = isChipCleanAndFocused && s.mf5 > 3 && s.d1 < -15 && (s.sg === 1 || s.dd < -10) && s.dt1 >= 15 && s.dt1 <= dtThresh ? 1 : 0;
       const isWavePrime = isChipCleanAndFocused && sms === 1;
 
-      const hasIntradayVolatility = (s.dt1 || 0) >= 18 || (s.chg || 0) >= 1.0;
-      const isBlackKPrime = s.chg >= -2.0 && (bs >= 3 || (bs >= 2 && hasIntradayVolatility));
+      const volRatio = Number(s.vr1 ?? s.vr5 ?? 1.0);
+      const isSurgeVolWeak = s.chg >= -2.0 && (bs === 1 || bs === 2) && volRatio >= 1.5;
+      const isEarlyCrack = s.chg >= -2.0 && bs === 1 && ((s.chg || 0) >= 1.0 || (s.dt1 || 0) >= 18);
+      // 嚴守 chg >= -2.0%、排除 5 分極端惡化（防軋空陷阱）、鎖定 1~3 分
+      const isBlackKPrime = s.chg >= -2.0 && bs >= 1 && bs <= 4 && (
+        isSurgeVolWeak ||
+        bs === 2 ||
+        bs === 3 ||
+        isEarlyCrack
+      );
+
+      // 依 2 年回測勝率計算打黑 K 優先權重：爆量 1~2 分 > 標準 2~3 分 > 1 分誘多
+      let blackKPriority = 0;
+      if (isSurgeVolWeak) {
+        blackKPriority = 100 + volRatio * 10;
+      } else if (bs === 2 || bs === 3) {
+        blackKPriority = 60 + (4 - bs) * 5 + ((s.chg || 0) >= 1.0 ? 10 : 0);
+      } else if (isEarlyCrack) {
+        blackKPriority = 40 + (s.chg || 0);
+      }
 
       let dynamicAdv = s.adv || '－中性觀望';
       if (isWavePrime && sit_buy === 1) {
@@ -81,17 +99,25 @@ export default function App() {
         dynamicAdv = '🏦投信真金認養：機構連買且分點集中（沿月線操作）';
       } else if (sg === 1) {
         dynamicAdv = '▲主力吸籌集中：分點籌碼高度集中（觀察突破）';
-      } else if (isBlackKPrime) {
-        dynamicAdv = bs >= 3 ? '▼極度惡化(≥3分)：打黑K首選 / 波段避開' : '▼高檔籌碼惡化：打黑K首選 / 波段改尾盤';
+      } else if (bs >= 5) {
+        dynamicAdv = '⚠️極端惡化(5分防軋空)：禁空警戒 / 波段避開';
+      } else if (isSurgeVolWeak) {
+        dynamicAdv = '🔥爆量轉弱(量縮空首選)：隔日預估量≤0.75x狙擊';
+      } else if (isBlackKPrime && (bs === 2 || bs === 3)) {
+        dynamicAdv = '▼高檔籌碼惡化：打黑K首選 / 隔日量縮才空';
+      } else if (isEarlyCrack) {
+        dynamicAdv = '⚡初期裂痕(量縮觀察)：1分轉弱＋誘多波動';
       } else if (bs >= 2 && s.chg < -2.0) {
         dynamicAdv = '▽籌碼惡化(已跌)：波段避開 / 勿追低空';
-      } else if (bs >= 2) {
-        dynamicAdv = '▽籌碼惡化(波動低)：日內振幅較小僅供避開';
-      } else if (s.chg >= 3 && bs >= 1) {
-        dynamicAdv = '⚡次級打黑K觀察：逆勢大漲＋單項籌碼過熱';
+      } else if (bs === 1) {
+        dynamicAdv = '△籌碼微幅轉差：波段延後尾盤觀察';
       }
 
-      return { ...s, sd, sdt, sm, smf, sit, bs, sg, sit_buy, sms, isWavePrime, isBlackKPrime, dynamicAdv };
+      return {
+        ...s,
+        sd, sdt, sm, smf, sit, bs, sg, sit_buy, sms,
+        volRatio, isWavePrime, isBlackKPrime, isSurgeVolWeak, blackKPriority, dynamicAdv
+      };
     });
   }, [data, dispThresh, dtThresh, marginThresh, itMinAmt]);
 
@@ -117,7 +143,7 @@ export default function App() {
     const pureBadList = evaluatedV7
       .filter((s) => s.isBlackKPrime)
       .sort((a, b) => {
-        if (b.bs !== a.bs) return b.bs - a.bs;
+        if (b.blackKPriority !== a.blackKPriority) return b.blackKPriority - a.blackKPriority;
         return (a.sc || 0) - (b.sc || 0);
       })
       .slice(0, 30);
@@ -217,10 +243,14 @@ export default function App() {
       badges.push({ label: `⚡高券資比 ${fmtNum(shortHit.ratio, 1)}%`, tone: 'purple' });
     }
 
-    if (target?.isBlackKPrime) {
-      badges.push({ label: `▼打黑K首選 (${target.bs}分)`, tone: 'emerald' });
+    if ((target?.bs || 0) >= 5) {
+      badges.push({ label: '⚠️極端惡化(5分防軋空)', tone: 'amber' });
+    } else if (target?.isSurgeVolWeak) {
+      badges.push({ label: `🔥爆量轉弱(${target.bs}分・量縮空首選)`, tone: 'rose' });
+    } else if (target?.isBlackKPrime) {
+      badges.push({ label: `▼打黑K首選 (${target.bs}分・量縮空)`, tone: 'emerald' });
     } else if ((target?.bs || 0) >= 2) {
-      badges.push({ label: `▽籌碼惡化 (${target.bs}分)`, tone: 'emerald' });
+      badges.push({ label: `▽籌碼惡化 (${target.bs}分・已跌不追空)`, tone: 'emerald' });
     }
     if (target?.sd === 1) badges.push({ label: '籌碼發散', tone: 'emerald' });
     if (target?.sdt === 1) badges.push({ label: '當沖過熱', tone: 'emerald' });
@@ -343,7 +373,7 @@ export default function App() {
         {/* TAB 1: 首頁大盤總覽 */}
         {activeTab === 'home' && (
           <>
-            {/* 個股多空體檢快搜列（位於首頁目錄列下方、加權/櫃買卡片上方） */}
+            {/* 個股多空體檢快搜列 */}
             <div className="bg-slate-900/95 border border-sky-500/30 rounded-xl p-3.5 shadow-lg shadow-sky-950/20">
               <div className="flex flex-col lg:flex-row lg:items-center gap-3">
                 <div className="flex items-center gap-2 shrink-0">
@@ -423,13 +453,13 @@ export default function App() {
                       {diagResult.target ? (
                         <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono border-t sm:border-t-0 pt-1.5 sm:pt-0 border-slate-800 shrink-0">
                           <span>均線 <strong className="text-slate-200">{diagResult.target.ma_cnt ?? '-'}/3</strong></span>
-                          <span>量比 <strong className="text-amber-300">{fmtNum(diagResult.target.vr5, 2)}x</strong></span>
+                          <span>日量比 <strong className="text-amber-300">{fmtNum(diagResult.target.volRatio, 2)}x</strong></span>
                           <span>分散 <strong className={diagResult.target.d1 < 0 ? 'text-rose-300' : 'text-emerald-300'}>{fmtNum(diagResult.target.d1, 1)}%</strong></span>
                           <span>5日主力 <strong className={pctColor(diagResult.target.mf5)}>{pctSign(diagResult.target.mf5)}</strong></span>
                         </div>
                       ) : diagResult.quoteEntry ? (
                         <div className="flex items-center gap-3 text-[11px] text-slate-400 font-mono border-t sm:border-t-0 pt-1.5 sm:pt-0 border-slate-800 shrink-0">
-                          <span>量比 <strong className="text-amber-300">{fmtNum(diagResult.quoteEntry.vr5, 2)}x</strong></span>
+                          <span>日量比 <strong className="text-amber-300">{fmtNum(diagResult.quoteEntry.vr1 ?? diagResult.quoteEntry.vr5, 2)}x</strong></span>
                         </div>
                       ) : null}
                     </div>
@@ -579,10 +609,10 @@ export default function App() {
 
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 hover:border-emerald-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選（高檔惡化 TOP 30）</span>
+                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選（1~3分高檔轉弱 TOP 30）</span>
                       <span className="text-xl font-bold font-mono text-emerald-400">{v7Stats.pureBadList.length} 檔</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">3分惡化必列，已濾除已跌股與低波動防禦股</p>
+                    <p className="text-[11px] text-slate-400 mt-1">爆量1~2分置頂・已剔除5分軋空陷阱・隔日量縮才空</p>
                   </button>
 
                   <button onClick={() => setActiveTab('sector')} className="text-left p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/30 hover:border-sky-400 transition">
@@ -771,17 +801,17 @@ export default function App() {
                 )}
               </div>
 
-              {/* 空方榜單 */}
+              {/* 空方榜單（2年期回測優化版：1~3分高檔轉弱 + 爆量優先 + 隔日量縮才空） */}
               <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
-                    <TrendingDown className="w-4 h-4" /> 打黑K首選（高檔惡化 TOP {v7Stats.pureBadList.length}）
+                    <TrendingDown className="w-4 h-4" /> 打黑K首選（1~3分轉弱 TOP {v7Stats.pureBadList.length}）
                   </h2>
-                  <span className="text-[11px] text-slate-400">3分必列・上限30檔</span>
+                  <span className="text-[11px] text-amber-300">隔日09:15預估量 ≤ 0.75x 才空</span>
                 </div>
                 {v7Stats.pureBadList.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    當日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的
+                    當日全市場籌碼面正面，無符合高檔轉弱打黑K條件之標的
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
@@ -790,7 +820,7 @@ export default function App() {
                         <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
                           <th className="py-2 text-left">個股</th>
                           <th className="py-2 text-right">收盤/漲跌</th>
-                          <th className="py-2 text-center">惡化</th>
+                          <th className="py-2 text-center">惡化/量比</th>
                           <th className="py-2 text-right">分散</th>
                           <th className="py-2 text-left pl-2">操作建議與警訊</th>
                         </tr>
@@ -807,14 +837,16 @@ export default function App() {
                               <div className={`text-[11px] leading-tight mt-0.5 ${pctColor(s.chg)}`}>{pctSign(s.chg)}</div>
                             </td>
                             <td className="py-2.5 text-center whitespace-nowrap">
-                              <span className={`px-1.5 py-0.5 rounded font-mono font-bold ${s.bs >= 3 ? 'bg-rose-500/25 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
+                              <span className={`px-1.5 py-0.5 rounded font-mono font-bold ${s.isSurgeVolWeak ? 'bg-rose-500/25 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
                                 {s.bs}分
                               </span>
+                              <div className="text-[10px] font-mono text-amber-300 mt-0.5">{fmtNum(s.volRatio, 2)}x</div>
                             </td>
                             <td className="py-2.5 text-right font-mono text-emerald-300 whitespace-nowrap">{fmtNum(s.d1, 1)}%</td>
                             <td className="py-2.5 pl-2 min-w-[130px]">
                               <div className="text-[11px] text-slate-200 whitespace-nowrap">{s.dynamicAdv.split('：')[0]}</div>
                               <div className="flex flex-wrap gap-1 mt-1">
+                                {s.isSurgeVolWeak && <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-semibold whitespace-nowrap">爆量≥1.5x</span>}
                                 {s.sd === 1 && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] whitespace-nowrap">發散</span>}
                                 {s.sdt === 1 && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] whitespace-nowrap">當沖熱</span>}
                                 {s.sm === 1 && <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px] whitespace-nowrap">融資增</span>}
