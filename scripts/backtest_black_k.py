@@ -88,7 +88,7 @@ def get_target_stocks() -> list:
         ]
     return stocks
 
-def calc_short_ret(row, stop_pct: float) -> float:
+def calc_short_ret(row, stop_pct: float = 0.035) -> float:
     entry = row["next_open"]
     stop_price = entry * (1.0 + stop_pct)
     if row["next_max"] >= stop_price:
@@ -96,6 +96,23 @@ def calc_short_ret(row, stop_pct: float) -> float:
     else:
         raw_ret = (entry - row["next_close"]) / entry
     return (raw_ret - FRICTION_COST) * 100
+
+def format_score_lines(df_sub: pd.DataFrame) -> list:
+    out = []
+    for sc in [5, 4, 3, 2, 1]:
+        sub = df_sub[df_sub["weak_score"] == sc]
+        cnt = len(sub)
+        if cnt == 0:
+            out.append(f"• <b>{sc} 分</b>：0 筆")
+            continue
+        bk = sub["is_black_k"].mean() * 100
+        win = (sub["ret_sl35"] > 0).mean() * 100
+        avg = sub["ret_sl35"].mean()
+        tot = sub["ret_sl35"].sum()
+        out.append(
+            f"• <b>{sc} 分</b>（{cnt}筆）｜黑K率：<b>{bk:.1f}%</b>｜勝率：<b>{win:.1f}%</b>｜均報：<b>{avg:+.2f}%</b>（累計 {tot:+.0f}%）"
+        )
+    return out
 
 def run_backtest():
     if not FINMIND_TOKEN:
@@ -107,18 +124,8 @@ def run_backtest():
     start_str = start_dt.strftime("%Y-%m-%d")
     end_str = end_dt.strftime("%Y-%m-%d")
 
-    # 1. 抓取加權指數 TAIEX 判斷大盤月線多空環境
-    df_taiex = fetch_finmind("TaiwanStockPrice", start_str, end_str, data_id="TAIEX")
-    taiex_bear_dates = set()
-    taiex_bull_dates = set()
-    if not df_taiex.empty and "close" in df_taiex.columns:
-        df_taiex = df_taiex.sort_values("date").copy()
-        df_taiex["ma20"] = df_taiex["close"].rolling(20).mean()
-        taiex_bear_dates = set(df_taiex[df_taiex["close"] < df_taiex["ma20"]]["date"])
-        taiex_bull_dates = set(df_taiex[df_taiex["close"] >= df_taiex["ma20"]]["date"])
-
     target_stocks = get_target_stocks()
-    print(f"📥 開始執行量縮黑K進階回測 ({start_str} ~ {end_str})，共 {len(target_stocks)} 檔...")
+    print(f"📥 開始執行黑K分數(5~1分) 2年期驗證 ({start_str} ~ {end_str})...")
 
     all_dfs = []
     for idx, code in enumerate(target_stocks, 1):
@@ -131,10 +138,11 @@ def run_backtest():
 
         df_p = df_p.sort_values("date").copy()
         df_p["prev_close"] = df_p["close"].shift(1)
-        df_p["prev_vol"] = df_p["Trading_Volume"].shift(1)
         df_p["chg_pct"] = (df_p["close"] - df_p["prev_close"]) / df_p["prev_close"] * 100
-        df_p["vol_ratio_prev"] = df_p["Trading_Volume"] / df_p["prev_vol"].replace(0, np.nan)
         df_p["vol_ma5"] = df_p["Trading_Volume"].rolling(5).mean()
+        df_p["ma5"] = df_p["close"].rolling(5).mean()
+        df_p["ma10"] = df_p["close"].rolling(10).mean()
+        df_p["ma20"] = df_p["close"].rolling(20).mean()
         df_p["amt_k"] = df_p["Trading_Volume"] * df_p["close"] / 1000.0
 
         # 隔日交易表現（T+1）
@@ -145,22 +153,30 @@ def run_backtest():
         df_p["next_gap_pct"] = (df_p["next_open"] - df_p["close"]) / df_p["close"] * 100
         df_p["next_vol_ratio"] = df_p["next_vol"] / df_p["Trading_Volume"].replace(0, np.nan)
 
+        # 三大法人（外資、投信、自營商 5日與當日買賣超）
         if not df_i.empty and "name" in df_i.columns:
-            trust = df_i[df_i["name"] == "Investment_Trust"].copy()
-            if not trust.empty:
-                trust["trust_net_lots"] = (trust["buy"] - trust["sell"]) / 1000.0
-                trust_daily = trust.groupby("date", as_index=False)["trust_net_lots"].sum().sort_values("date")
-                trust_daily["trust_5d_lots"] = trust_daily["trust_net_lots"].rolling(5, min_periods=1).sum()
-                df_p = df_p.merge(trust_daily[["date", "trust_5d_lots"]], on="date", how="left")
-        if "trust_5d_lots" not in df_p.columns:
-            df_p["trust_5d_lots"] = 0.0
+            df_i["net_lots"] = (df_i["buy"] - df_i["sell"]) / 1000.0
+            piv = df_i.pivot_table(index="date", columns="name", values="net_lots", aggfunc="sum").fillna(0).sort_index()
+            piv["trust_5d"] = piv.get("Investment_Trust", pd.Series(0, index=piv.index)).rolling(5, min_periods=1).sum()
+            piv["total_inst_1d"] = piv.sum(axis=1)
+            piv["total_inst_5d"] = piv["total_inst_1d"].rolling(5, min_periods=1).sum()
+            piv = piv.reset_index()[["date", "trust_5d", "total_inst_1d", "total_inst_5d"]]
+            df_p = df_p.merge(piv, on="date", how="left")
 
+        for col in ["trust_5d", "total_inst_1d", "total_inst_5d"]:
+            if col not in df_p.columns:
+                df_p[col] = 0.0
+
+        # 融資增減與券資比
         if not df_m.empty and "MarginPurchaseTodayBalance" in df_m.columns:
             df_m = df_m.sort_values("date").copy()
             df_m["margin_chg"] = df_m["MarginPurchaseTodayBalance"] - df_m["MarginPurchaseYesterdayBalance"]
-            df_p = df_p.merge(df_m[["date", "margin_chg"]], on="date", how="left")
-        if "margin_chg" not in df_p.columns:
-            df_p["margin_chg"] = 0.0
+            df_m["margin_3d"] = df_m["margin_chg"].rolling(3, min_periods=1).sum()
+            df_p = df_p.merge(df_m[["date", "margin_chg", "margin_3d"]], on="date", how="left")
+
+        for col in ["margin_chg", "margin_3d"]:
+            if col not in df_p.columns:
+                df_p[col] = 0.0
 
         all_dfs.append(df_p)
         time.sleep(0.15)
@@ -171,55 +187,52 @@ def run_backtest():
 
     df_all = pd.concat(all_dfs, ignore_index=True)
 
-    df_all["is_chip_weak"] = (
-        (df_all["amt_k"] >= 50000) &
-        (df_all["Trading_Volume"] > df_all["vol_ma5"] * 1.1) &
-        ((df_all["trust_5d_lots"].fillna(0) < -100) | (df_all["margin_chg"].fillna(0) > 100))
+    # ================= 還原戰情室 5 大籌碼惡化評分項目 (滿分 5 分) =================
+    # 1. 主力倒貨：三大法人當日大賣或近5日累計賣超
+    c1_inst_sell = (df_all["total_inst_1d"].fillna(0) < -300) & (df_all["total_inst_5d"].fillna(0) < -500)
+    # 2. 投信倒貨：投信近5日連續減碼
+    c2_trust_sell = df_all["trust_5d"].fillna(0) < -150
+    # 3. 融資暴增（散戶接刀）：當日融資大增且近3日融資增加
+    c3_margin_up = (df_all["margin_chg"].fillna(0) > 150) & (df_all["margin_3d"].fillna(0) > 200)
+    # 4. 高檔爆量出貨：成交量大於5日均量1.2倍，且當日收黑K（收盤 < 開盤）
+    c4_vol_distrib = (df_all["Trading_Volume"] > df_all["vol_ma5"] * 1.2) & (df_all["close"] < df_all["open"])
+    # 5. 技術面轉弱破短均：收盤跌破 5日線 或 10日線
+    c5_break_ma = (df_all["close"] < df_all["ma5"]) | (df_all["close"] < df_all["ma10"])
+
+    df_all["weak_score"] = (
+        c1_inst_sell.astype(int) +
+        c2_trust_sell.astype(int) +
+        c3_margin_up.astype(int) +
+        c4_vol_distrib.astype(int) +
+        c5_break_ma.astype(int)
     )
 
-    # 鎖定「量縮打黑K」基礎池：籌碼惡化 + 漲跌>=-2% + 隔日開平高(0~6%) + 隔日量縮(<=0.75x)
-    shrink_base = df_all[
-        df_all["is_chip_weak"] &
+    # 篩選流動性充足、漲跌幅 >= -2.0%、隔日開平高 (0% ~ +6%)
+    base = df_all[
+        (df_all["amt_k"] >= 50000) &
         (df_all["chg_pct"] >= -2.0) &
         df_all["next_open"].notna() &
         df_all["next_close"].notna() &
         (df_all["next_gap_pct"] >= 0.0) &
-        (df_all["next_gap_pct"] <= 6.0) &
-        (df_all["next_vol_ratio"] <= 0.75)
+        (df_all["next_gap_pct"] <= 6.0)
     ].copy()
 
-    shrink_base["ret_sl35"] = shrink_base.apply(lambda r: calc_short_ret(r, 0.035), axis=1)
-    shrink_base["is_black_k"] = shrink_base["next_close"] < shrink_base["next_open"]
+    base["ret_sl35"] = base.apply(lambda r: calc_short_ret(r, 0.035), axis=1)
+    base["is_black_k"] = base["next_close"] < base["next_open"]
 
-    scenarios = [
-        ("1. 量縮基準組 (隔日量 0.75x 以下)", shrink_base),
-        ("2. 極致量縮組 (隔日量 0.55x 以下)", shrink_base[shrink_base["next_vol_ratio"] <= 0.55]),
-        ("3. 前日爆量1.8x + 隔日量縮", shrink_base[shrink_base["vol_ratio_prev"] >= 1.8]),
-        ("4. 無量開高 +1%~+4.5% 誘多", shrink_base[(shrink_base["next_gap_pct"] >= 1.0) & (shrink_base["next_gap_pct"] <= 4.5)]),
-        ("5. 大盤月線下(偏空環境) + 量縮", shrink_base[shrink_base["date"].isin(taiex_bear_dates)]),
-        ("6. 大盤月線上(偏多環境) + 量縮", shrink_base[shrink_base["date"].isin(taiex_bull_dates)]),
-    ]
+    # 子集：疊加「隔日預估量急縮 (<= 0.75x)」黃金濾網
+    shrink = base[base["next_vol_ratio"] <= 0.75].copy()
 
     lines = [
-        f"📊 <b>【量縮打黑K 2年期進階疊加回測】</b>",
+        f"📊 <b>【黑K惡化分數 5~1分 2年期驗證報告】</b>",
         f"區間：{start_str} ~ {end_str}（熱門 {len(all_dfs)} 檔）",
-        f"規則：籌碼惡化＋開平高空＋3.5%停損＋尾盤補（扣0.25%）\n"
+        f"交易：隔日開平高空＋3.5%停損＋尾盤補（扣0.25%）\n",
+        f"<b>【一、全樣本分級表現（不限隔日量能）】</b>"
     ]
+    lines.extend(format_score_lines(base))
 
-    for name, sub in scenarios:
-        cnt = len(sub)
-        if cnt == 0:
-            lines.append(f"• <b>{html.escape(name)}</b>：無樣本")
-            continue
-        bk_rate = sub["is_black_k"].mean() * 100
-        win35 = (sub["ret_sl35"] > 0).mean() * 100
-        avg35 = sub["ret_sl35"].mean()
-        sum35 = sub["ret_sl35"].sum()
-        lines.append(
-            f"• <b>{html.escape(name)}</b>（{cnt}筆）\n"
-            f"  收黑K率：<b>{bk_rate:.1f}%</b>｜扣成本勝率：<b>{win35:.1f}%</b>\n"
-            f"  單筆均報酬：<b>{avg35:+.2f}%</b>｜2年累計：<b>{sum35:+.1f}%</b>"
-        )
+    lines.append(f"\n<b>【二、疊加「隔日預估量急縮 0.75x以下」分級表現】</b>")
+    lines.extend(format_score_lines(shrink))
 
     notify_tg("\n".join(lines))
 
