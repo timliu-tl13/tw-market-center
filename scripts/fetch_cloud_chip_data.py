@@ -105,7 +105,7 @@ def fetch_official_it_holding_pct():
 
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含權值股快搜與全市場報價速查）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含2年期回測優化版打黑K篩選）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -125,7 +125,7 @@ def main():
 
     dt_latest = datetime.strptime(latest_date, "%Y-%m-%d")
     d60_start = (dt_latest - timedelta(days=115)).strftime("%Y-%m-%d")
-    print(f"📅 最新交易日: {latest_date}（週基準: {week_ago_date}｜月基準: {month_ago_date}）")
+    print(f"📅 最新交易日: {latest_date}（前交易日: {prev_trade_date}｜週基準: {week_ago_date}｜月基準: {month_ago_date}）")
 
     existing_data = load_existing_json()
     market_summary = existing_data.get("market_summary", {})
@@ -285,9 +285,10 @@ def main():
         market_summary["dealer_net"] = round(d_net, 2)
         market_summary["inst_total"] = round(f_net + t_net + d_net, 2)
 
-    # 7. 近 5 日成交量與當沖比
+    # 7. 近 5 日成交量（含單日量比 vr1 與 5日均量比 vr5）與當沖比
     dt_map = {}
     vr5_map = {}
+    vr1_map = {}
     p_5d_df = fetch_finmind("TaiwanStockPrice", start_date=recent_5_days[0], end_date=latest_date)
     dt_5d_df = fetch_finmind("TaiwanStockDayTrading", start_date=recent_5_days[0], end_date=latest_date)
     if not p_5d_df.empty:
@@ -296,10 +297,15 @@ def main():
             code = str(code).strip()
             if code not in stocks_map:
                 continue
+            grp = grp.sort_values("date")
             vols_lots = [sfloat(v) / 1000.0 for v in grp["Trading_Volume"].tolist() if sfloat(v) > 0]
             if vols_lots:
                 avg_v5 = sum(vols_lots) / len(vols_lots)
                 vr5_map[code] = round(stocks_map[code]["v"] / avg_v5, 2) if avg_v5 > 0 else 1.0
+                if len(vols_lots) >= 2 and vols_lots[-2] > 0:
+                    vr1_map[code] = round(vols_lots[-1] / vols_lots[-2], 2)
+                else:
+                    vr1_map[code] = 1.0
             for _, r in grp.iterrows():
                 vol_lookup[(code, str(r.get("date", "")))] = sfloat(r.get("Trading_Volume"))
 
@@ -533,7 +539,7 @@ def main():
                 m_top_liq = sorted(gainers, key=lambda x: x["m_curr"], reverse=True)[:25]
                 m_bot_liq = sorted(losers, key=lambda x: x["m_curr"])[:25]
 
-    # 14. 主力分點深度掃描（開放 2330/2317/2454 等權值股一併掃描，供首頁快搜診斷，前端榜單會自動過濾）
+    # 14. 主力分點深度掃描（導入2年期回測優化版打黑K規則：排除5分軋空陷阱、聚焦1~3分、爆量>=1.5x優先）
     candidate_list = sorted(
         [
             s for s in stocks_map.values()
@@ -563,7 +569,7 @@ def main():
         for st in scan_targets:
             code, vol, close_p, open_p, chg_pct = st["c"], st["v"], st["p"], st["o"], st["chg"]
             p_hist = fetch_finmind("TaiwanStockPrice", data_id=code, start_date=d60_start, end_date=actual_chip_date)
-            ma20, high60, vr5, ma_cnt = close_p, close_p, vr5_map.get(code, 1.0), 1
+            ma20, high60, vr5, vr1, ma_cnt = close_p, close_p, vr5_map.get(code, 1.0), vr1_map.get(code, 1.0), 1
             if not p_hist.empty and len(p_hist) >= 5:
                 p_hist = p_hist.sort_values("date")
                 ma5 = float(p_hist["close"].tail(5).mean())
@@ -572,6 +578,9 @@ def main():
                 high60 = float(p_hist["close"].tail(60).max())
                 v5_avg = float(p_hist["Trading_Volume"].tail(5).mean()) / 1000.0
                 vr5 = round(vol / v5_avg, 2) if v5_avg > 0 else 1.0
+                if len(p_hist) >= 2:
+                    prev_v_lots = float(p_hist["Trading_Volume"].iloc[-2]) / 1000.0
+                    vr1 = round(vol / prev_v_lots, 2) if prev_v_lots > 0 else 1.0
                 ma_cnt = int(close_p > ma5) + int(close_p > ma20) + int(close_p > ma60)
 
             d60 = round((close_p - high60) / high60 * 100, 2) if high60 > 0 else 0.0
@@ -629,18 +638,23 @@ def main():
             sms = 1 if (mc < 0 and close_p >= ma20) else 0
             sc = round(mf1 * 1.5 + mf5 * 2.0 - d1 * 0.5 - dd * 0.5 + (it5_amt / 50000.0), 2)
 
+            # 依據 2 年期回測優化之策略判讀（剔除5分軋空陷阱、聚焦1~3分、爆量>=1.5x優先）
             if (sg == 1 or sit_buy == 1) and sms == 1:
                 adv = "★波段首選：主力/投信轉佳+資減價穩（開盤打大）"
             elif sit_buy == 1:
                 adv = "🏦投信真金認養：機構連買守成本（開盤可進場）"
             elif sg == 1:
                 adv = "▲主力吸籌集中：分點籌碼轉佳（開盤可進場）"
-            elif bs >= 2 and chg_pct >= -2.0:
-                adv = "▼高檔籌碼惡化：打黑K首選 / 波段改尾盤"
-            elif bs >= 2:
+            elif bs >= 5:
+                adv = "⚠️極端惡化(5分防軋空)：禁空警戒 / 波段避開"
+            elif chg_pct >= -2.0 and bs in (1, 2) and vr1 >= 1.5:
+                adv = "🔥爆量轉弱(量縮空首選)：隔日預估量≤0.75x狙擊"
+            elif chg_pct >= -2.0 and bs in (2, 3):
+                adv = "▼高檔籌碼惡化：打黑K首選 / 隔日量縮才空"
+            elif chg_pct >= -2.0 and bs == 1 and (chg_pct >= 1.0 or dt1 >= 18.0):
+                adv = "⚡初期裂痕(量縮觀察)：1分轉弱＋誘多波動"
+            elif bs >= 2 and chg_pct < -2.0:
                 adv = "▽籌碼惡化(已跌)：波段避開 / 勿追低空"
-            elif chg_pct >= 3.0 and bs >= 1:
-                adv = "⚡次級打黑K觀察：逆勢大漲＋單項籌碼過熱"
             elif bs == 1:
                 adv = "△籌碼微幅轉差：波段延後尾盤觀察"
             elif sms == 1:
@@ -650,7 +664,7 @@ def main():
 
             v7_stocks.append({
                 "c": code, "n": st["n"], "p": close_p, "chg": chg_pct, "v": vol,
-                "vr5": vr5, "vin": vin, "vtag": "🔥爆量點火" if vin else "－",
+                "vr1": vr1, "vr5": vr5, "vin": vin, "vtag": "🔥爆量點火" if vin else "－",
                 "pin": pin, "ptag": "🏆帶量創高" if pin else "－",
                 "ma_cnt": ma_cnt, "d60": d60,
                 "bd": bd, "d1": d1, "d5": d5, "dd": dd, "sd": sd,
@@ -721,9 +735,9 @@ def main():
         reverse=True
     )[:25] or existing_data.get("sd_vol_red", [])
 
-    # 16. 輸出全市場所有個股精簡行情速查表（供前端快搜冷門股/金控股也能即時查到現價與漲跌幅）
+    # 16. 輸出全市場所有個股精簡行情速查表
     all_quotes = {
-        k: {"n": v["n"], "p": v["p"], "chg": v["chg"], "v": v["v"], "vr5": vr5_map.get(k, 1.0)}
+        k: {"n": v["n"], "p": v["p"], "chg": v["chg"], "v": v["v"], "vr1": vr1_map.get(k, 1.0), "vr5": vr5_map.get(k, 1.0)}
         for k, v in stocks_map.items()
     }
 
