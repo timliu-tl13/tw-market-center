@@ -105,7 +105,7 @@ def fetch_official_it_holding_pct():
 
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含2年期回測優化版打黑K篩選）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含2年期回測優化版＋排除分點集中濾網）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -539,7 +539,7 @@ def main():
                 m_top_liq = sorted(gainers, key=lambda x: x["m_curr"], reverse=True)[:25]
                 m_bot_liq = sorted(losers, key=lambda x: x["m_curr"])[:25]
 
-    # 14. 主力分點深度掃描（導入2年期回測優化版打黑K規則：排除5分軋空陷阱、聚焦1~3分、爆量>=1.5x優先）
+    # 14. 主力分點深度掃描（導入2年期回測優化版＋排除分點高度集中 d1 <= -15% 軋空防護）
     candidate_list = sorted(
         [
             s for s in stocks_map.values()
@@ -638,7 +638,9 @@ def main():
             sms = 1 if (mc < 0 and close_p >= ma20) else 0
             sc = round(mf1 * 1.5 + mf5 * 2.0 - d1 * 0.5 - dd * 0.5 + (it5_amt / 50000.0), 2)
 
-            # 依據 2 年期回測優化之策略判讀（剔除5分軋空陷阱、聚焦1~3分、爆量>=1.5x優先）
+            # 嚴防單一主力軋空：排除分點高度集中 (d1 <= -15%) 標的進打黑K首選
+            not_concentrated = d1 > -15.0
+
             if (sg == 1 or sit_buy == 1) and sms == 1:
                 adv = "★波段首選：主力/投信轉佳+資減價穩（開盤打大）"
             elif sit_buy == 1:
@@ -647,12 +649,14 @@ def main():
                 adv = "▲主力吸籌集中：分點籌碼轉佳（開盤可進場）"
             elif bs >= 5:
                 adv = "⚠️極端惡化(5分防軋空)：禁空警戒 / 波段避開"
-            elif chg_pct >= -2.0 and bs in (1, 2) and vr1 >= 1.5:
+            elif not_concentrated and chg_pct >= -2.0 and bs in (1, 2) and vr1 >= 1.5:
                 adv = "🔥爆量轉弱(量縮空首選)：隔日預估量≤0.75x狙擊"
-            elif chg_pct >= -2.0 and bs in (2, 3):
+            elif not_concentrated and chg_pct >= -2.0 and bs in (2, 3):
                 adv = "▼高檔籌碼惡化：打黑K首選 / 隔日量縮才空"
-            elif chg_pct >= -2.0 and bs == 1 and (chg_pct >= 1.0 or dt1 >= 18.0):
+            elif not_concentrated and chg_pct >= -2.0 and bs == 1 and (chg_pct >= 1.0 or dt1 >= 18.0):
                 adv = "⚡初期裂痕(量縮觀察)：1分轉弱＋誘多波動"
+            elif bs >= 1 and not not_concentrated:
+                adv = "🛡️分點高度集中(防主力軋空)：不列入打黑K首選"
             elif bs >= 2 and chg_pct < -2.0:
                 adv = "▽籌碼惡化(已跌)：波段避開 / 勿追低空"
             elif bs == 1:
