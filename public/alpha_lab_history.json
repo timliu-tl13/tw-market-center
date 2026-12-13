@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-13 13:08",
+  "updated_at": "2026-12-13 13:26",
   "experiments": [
     {
       "type": "stock",
@@ -31,6 +31,48 @@
       "total_pts": 16447,
       "passed": true,
       "lesson": "雙法人籌碼合流且站穩月線，展現高勝率與大波段獲利的順勢操作優勢。",
+      "date": "2026-12-13"
+    },
+    {
+      "type": "stock",
+      "years": 5,
+      "name": "高檔爆量長影主力倒貨空",
+      "direction": "放空",
+      "hold_days": 3,
+      "hypothesis": "股價高檔正乖離爆量留長上影且外資調節，追價動能衰竭易引發多殺多踩踏。",
+      "condition_desc": "距20日高點3%內、月乖離逾8%、倍量長上影且外資大賣，隔日開小高或小低盤進場放空。",
+      "pandas_expr": "(dist_high20 >= -3.0) & (bias_ma20 > 8.0) & (vr1 >= 2.0) & (upper_shadow_pct >= 3.0) & (foreign_lots < -800) & (next_gap_pct > -3.0) & (next_gap_pct <= 1.5)",
+      "trades": 31,
+      "win_rate": 61.3,
+      "avg_ret": 1.52,
+      "total_ret": 39.9,
+      "max_dd": 13.9,
+      "worst_trade": -5.0,
+      "profit_factor": 2.01,
+      "sharpe": 0.74,
+      "passed": false,
+      "lesson": "高檔爆量留長影且外資出貨時，追價動能見頂，放空多殺多行情勝率較高。",
+      "date": "2026-12-13"
+    },
+    {
+      "type": "futures",
+      "years": 5,
+      "name": "外資提款破均順勢放空策略",
+      "direction": "放空",
+      "hold_days": 1,
+      "hypothesis": "外資大額提款且失守短均線，隔日市場慣性續殺機率高，順勢放空獲利佳。",
+      "condition_desc": "外資賣超逾百億且當日跌幅逾0.5%，失守五日線但未過度負乖離，量能正常時放空。",
+      "pandas_expr": "(foreign_yi < -100) & (ret_1d < -0.5) & (bias_ma5 < 0) & (bias_ma20 > -3.0) & (vr1 >= 0.9)",
+      "trades": 137,
+      "win_rate": 39.4,
+      "avg_pts": -6.6,
+      "total_pts": -908,
+      "max_dd": 2330,
+      "worst_trade": -250,
+      "profit_factor": 0.91,
+      "sharpe": -0.17,
+      "passed": false,
+      "lesson": "外資大賣破線續殺慣性失靈，盲目追空期望值為負且回撤風險極高。",
       "date": "2026-12-13"
     }
   ]
