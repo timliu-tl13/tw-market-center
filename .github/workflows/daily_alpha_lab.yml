@@ -7,6 +7,17 @@ on:
     # 2. 每週六台灣時間早上 09:00 自動發送「本週建議上架觀察精選週報」（UTC 01:00）
     - cron: '0 1 * * 6'
   workflow_dispatch:
+    inputs:
+      task_mode:
+        description: '執行模式 (daily=每日三策略實驗 / sync_vault=匯入演進樹與日內1分K回測 / retest=重測歷史策略 / weekly=週報)'
+        required: true
+        default: 'daily'
+        type: choice
+        options:
+          - daily
+          - sync_vault
+          - retest
+          - weekly
 
 permissions:
   contents: write
@@ -29,7 +40,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install requests pandas numpy pyarrow fastparquet cryptography
 
-      - name: Run Daily Lab or Weekly Digest
+      - name: Run Alpha Lab Task
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -39,6 +50,12 @@ jobs:
         run: |
           if [ "${{ github.event.schedule }}" = "0 1 * * 6" ]; then
             python scripts/daily_alpha_lab.py weekly
+          elif [ "${{ github.event.inputs.task_mode }}" = "sync_vault" ]; then
+            python scripts/sync_strategy_vault.py
+          elif [ "${{ github.event.inputs.task_mode }}" = "retest" ]; then
+            python scripts/daily_alpha_lab.py retest
+          elif [ "${{ github.event.inputs.task_mode }}" = "weekly" ]; then
+            python scripts/daily_alpha_lab.py weekly
           else
             python scripts/daily_alpha_lab.py daily
           fi
@@ -47,6 +64,6 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add data/alpha_lab_history.json public/alpha_lab_vault.json
+          git add data/alpha_lab_history.json public/alpha_lab_vault.json data/tx_1m_5y.parquet 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault" && git pull --rebase origin main && git push origin main)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & evolution tree" && git pull --rebase origin main && git push origin main)
