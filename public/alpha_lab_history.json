@@ -1,0 +1,37 @@
+{
+  "updated_at": "2026-12-13 13:08",
+  "experiments": [
+    {
+      "type": "stock",
+      "name": "投信點火起漲突破策略",
+      "direction": "做多",
+      "hold_days": 3,
+      "hypothesis": "投信連續集中買盤突破20日整理平台，起漲點追隨具顯著動能延續性。",
+      "condition_desc": "投信連3日大買且逼近20日高點，量增實體紅K且月線乖離小於7%時進場。",
+      "pandas_expr": "(trust_lots > 300) & (trust_3d_lots > 800) & (dist_high20 >= -2.0) & (bias_ma20 > 1.0) & (bias_ma20 < 7.0) & (vr5 >= 1.3) & (body_pct > 2.0)",
+      "trades": 19,
+      "win_rate": 31.6,
+      "avg_ret": -0.61,
+      "total_ret": -11.6,
+      "passed": false,
+      "lesson": "投信平台突破易現假訊號，追高動能難延續，盲從法人點火勝率偏低。",
+      "date": "2026-12-13"
+    },
+    {
+      "type": "futures",
+      "name": "法人雙作多起漲策略",
+      "direction": "做多",
+      "hold_days": 3,
+      "hypothesis": "外資與投信同步買超且站穩月線，籌碼集中易形成中期波段推升。",
+      "condition_desc": "外資買超>40億、投信買超>5億、漲幅>0.1%且月線乖離介於0%至3%。",
+      "pandas_expr": "(foreign_yi > 40) & (trust_yi > 5) & (ret_1d > 0.1) & (bias_ma20 >= 0) & (bias_ma20 <= 3.0)",
+      "trades": 41,
+      "win_rate": 65.9,
+      "avg_pts": 401.1,
+      "total_pts": 16447,
+      "passed": true,
+      "lesson": "雙法人籌碼合流且站穩月線，展現高勝率與大波段獲利的順勢操作優勢。",
+      "date": "2026-12-13"
+    }
+  ]
+}
