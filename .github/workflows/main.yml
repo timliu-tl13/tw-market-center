@@ -9,7 +9,7 @@ on:
     - cron: '15 13 * * 1-5'
     # 3. 晚間 22:45 (UTC 14:45)：更新籌碼並推播明日「打黑K首選」名單到 Telegram
     - cron: '45 14 * * 1-5'
-    # 4. 隔日早盤 08:00 (UTC 00:00)：最後一次核對補抓
+    # 4. 隔日早盤 08:00 (UTC 00:00)：最後一次核對補抓（僅更新資料，不重複發送通知）
     - cron: '0 0 * * 1-5'
   workflow_dispatch:
 
@@ -36,6 +36,7 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR_UTC=$(date -u +%H)
           if [ "$HOUR_UTC" = "08" ] || [ "$HOUR_UTC" = "09" ] || [ "$HOUR_UTC" = "10" ]; then
@@ -47,14 +48,15 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: python -u scripts/fetch_cloud_chip_data.py
 
-      - name: Night Picks Notification (22:45-01:59 TW Time or Manual)
+      - name: Night Picks Notification (22:45-23:59 TW Time or Manual)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR_UTC=$(date -u +%H)
-          if [ "$HOUR_UTC" = "14" ] || [ "$HOUR_UTC" = "15" ] || [ "$HOUR_UTC" = "16" ] || [ "$HOUR_UTC" = "17" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$HOUR_UTC" = "14" ] || [ "$HOUR_UTC" = "15" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python -u scripts/telegram_notify.py night
           fi
 
@@ -62,7 +64,7 @@ jobs:
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add public/market_dashboard_data.json public/black_k_history.json || true
-          git commit -m "Auto-update market data & history " || exit 0
+          git add public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json || true
+          git commit -m "Auto-update market data & history" || exit 0
           git pull --rebase origin main || true
           git push origin main
