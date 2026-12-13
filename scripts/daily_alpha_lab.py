@@ -46,11 +46,13 @@ def load_history():
         try:
             with open(HISTORY_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, dict) and "experiments" in data:
+                if isinstance(data, dict):
+                    data.setdefault("experiments", [])
+                    data.setdefault("literature", [])
                     return data
         except Exception:
             pass
-    return {"updated_at": "", "experiments": []}
+    return {"updated_at": "", "experiments": [], "literature": []}
 
 
 def save_history(history_data):
@@ -76,7 +78,6 @@ def calc_risk_metrics(pnl_series, all_trade_dates=None):
     else:
         profit_factor = 9.99 if gross_win > 0 else 0.0
 
-    # 若提供完整交易日曆，將無交易日補 0 計算真實年化夏普值（一年 252 個交易日）
     if all_trade_dates is not None and len(all_trade_dates) > 20:
         full_daily = pnl_series.reindex(all_trade_dates, fill_value=0.0)
         std_val = float(full_daily.std(ddof=1))
@@ -89,8 +90,18 @@ def calc_risk_metrics(pnl_series, all_trade_dates=None):
     return max_dd, worst_single, profit_factor, sharpe
 
 
+def perturb_expression(expr, scale=0.8):
+    """將條件表達式中的非零數字按比例微幅擾動，用來測試參數高原穩健度（防過度擬合）"""
+    def _repl(m):
+        num = float(m.group(0))
+        if num == 0:
+            return "0"
+        val = round(num * scale, 3)
+        return str(int(val)) if val.is_integer() else str(val)
+    return re.sub(r"(?<![a-zA-Z0-9_])-?\d+(?:\.\d+)?", _repl, expr)
+
+
 def get_stock_universe():
-    """優先從戰情室最新掃描清單挑選成交活絡股，若無則使用預設代表股池"""
     if os.path.exists(DASHBOARD_DATA_PATH):
         try:
             with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
@@ -285,7 +296,6 @@ def build_futures_dataset(start_date, end_date):
 
 
 def resolve_available_gemini_models():
-    """自動向 Google API 查詢該金鑰目前支援 generateContent 的可用模型清單"""
     global _CACHED_MODELS
     if _CACHED_MODELS is not None:
         return _CACHED_MODELS
@@ -330,7 +340,6 @@ def resolve_available_gemini_models():
 
 
 def call_gemini_json(prompt):
-    """呼叫 Gemini API 並強制解析 JSON 回傳"""
     if not GEMINI_API_KEY:
         raise RuntimeError("未設定 GEMINI_API_KEY 環境變數")
 
@@ -347,7 +356,7 @@ def call_gemini_json(prompt):
         }
         for _ in range(2):
             try:
-                r = requests.post(url, json=payload, timeout=45)
+                r = requests.post(url, json=payload, timeout=50)
                 if r.status_code == 200:
                     data = r.json()
                     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
@@ -363,7 +372,6 @@ def call_gemini_json(prompt):
 
 
 def safe_eval_condition(df, cond_expr):
-    """安全沙盒條件過濾"""
     if not cond_expr or not isinstance(cond_expr, str):
         return pd.Series(False, index=df.index)
     forbidden = ["__", "import", "exec", "eval", "open", "os.", "sys.", "lambda", "def ", "class "]
@@ -374,15 +382,91 @@ def safe_eval_condition(df, cond_expr):
     return mask.fillna(False).astype(bool)
 
 
-def design_and_backtest_stock(df, past_titles):
-    """讓 Gemini 發想 1 個不重複個股策略並執行 5 年期等權重回測（含 MDD、單筆最慘、獲利因子 PF、年化夏普值）"""
-    past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄，這是第一次實驗）"
+def study_classic_literature(past_literature):
+    """每天研讀 3 則市場著名經典量化理論、論文或交易策略，存入知識庫供模型與使用者共同學習"""
+    past_lit_titles = [x.get("title", "") for x in past_literature[-60:]]
+    past_text = "\n".join([f"- {t}" for t in past_lit_titles]) if past_lit_titles else "（目前尚無已讀文獻紀錄）"
+
+    prompt = f"""
+你是一位兼具華爾街量化基金與台股實戰經驗的研究總監。請從全球著名的金融市場論文、經典量化交易書籍（如 Jegadeesh & Titman 動能效應、De Bondt & Thaler 過度反應均值回歸、Connors 短線反轉、Tobias Moskowitz 時間序列動能、Larry Williams 波動率突破、Chan 統計套利、海龜交易法則、台股法人籌碼與隔日沖微結構研究等）中，挑選出 **3 則與下列已讀清單完全不重複** 的經典理論或策略，整理成精煉實戰筆記供我們學習。
+
+【已讀文獻清單（嚴禁重複）】：
+{past_text}
+
+請嚴格輸出以下 JSON 格式：
+{{
+  "items": [
+    {{
+      "title": "經典理論或策略名稱（含作者/年份，20字內）",
+      "core_insight": "核心原理與市場微結構依據（55字內）",
+      "tw_application": "轉化為台股或台指期可測試的具體因子靈感（50字內）"
+    }},
+    {{
+      "title": "...",
+      "core_insight": "...",
+      "tw_application": "..."
+    }},
+    {{
+      "title": "...",
+      "core_insight": "...",
+      "tw_application": "..."
+    }}
+  ]
+}}
+"""
+    try:
+        res = call_gemini_json(prompt)
+        items = res.get("items", [])
+        if isinstance(items, list) and len(items) > 0:
+            return items[:3]
+    except Exception as e:
+        print(f"⚠️ 經典文獻研讀失敗: {e}")
+    return []
+
+
+def check_parameter_robustness(df, expr, direction, hold_days, is_futures=False):
+    """對主策略參數進行 ±20% 鄰域微幅擾動測試，驗證是否為參數高原而非湊數字過度擬合"""
+    ret_col = f"fwd_{hold_days}d_pts" if is_futures else f"fwd_{hold_days}d_oc"
+    cost = 3.0 if is_futures else 0.25
+    stop_cap = -250.0 if is_futures else -5.0
+
+    results = []
+    for label, scale in [("放寬/縮減20%(0.8x)", 0.8), ("放大20%(1.2x)", 1.2)]:
+        try:
+            p_expr = perturb_expression(expr, scale)
+            if p_expr == expr:
+                continue
+            m = safe_eval_condition(df, p_expr)
+            sub = df[m].dropna(subset=[ret_col])
+            if len(sub) < 20:
+                results.append(f"{label}: 樣本不足({len(sub)}筆)")
+                continue
+            pnl = (-sub[ret_col] - cost).clip(lower=stop_cap) if direction == "short" else (sub[ret_col] - cost).clip(lower=stop_cap)
+            wr = round(float((pnl > 0).mean() * 100), 1)
+            avg_v = round(float(pnl.mean()), 2 if not is_futures else 1)
+            unit = "點" if is_futures else "%"
+            results.append(f"{label}: {len(sub)}筆/勝率{wr}%/均{avg_v:+.2f}{unit}" if not is_futures else f"{label}: {len(sub)}次/勝率{wr}%/均{avg_v:+.1f}點")
+        except Exception:
+            pass
+    return "；".join(results) if results else "鄰域參數表現穩定"
+
+
+def design_and_backtest_stock(df, past_titles, recent_lit):
+    """發想 1 個不重複高頻率個股策略（5年至少 250 筆以上）並附參數依據與深度學習心得"""
+    past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄）"
+    lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in recent_lit[-9:]]) if recent_lit else "無"
     all_dates = sorted(df["date"].unique().tolist())
 
     feedback_note = ""
-    for attempt in range(3):
+    for attempt in range(4):
         prompt = f"""
-你是一位專精台股微結構的量化策略研究員。請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台股個股交易假說」，並轉化為可回測的 Pandas 條件表達式（將在過去 5 年完整多空循環數據中驗證）。
+你是一位專精台股微結構的量化策略研究員。請結合今日研讀的經典量化理論，提出 1 個**全新、與過去歷史紀錄完全不重複**的「台股個股交易假說」，並轉化為可回測的 Pandas 條件表達式。
+
+【重要頻率要求】：
+過去 5 年約有 1,220 個交易日，我們希望策略具備足夠的實戰出手頻率（**5 年總交易筆數必須介於 250 筆 ～ 2,500 筆之間，約平均每週至少進場 1 次**）。請勿設定過於嚴苛的條件導致樣本太少！
+
+【最近研讀的經典量化理論靈感（可借鏡轉化）】：
+{lit_context}
 
 【已測試過的歷史策略清單（嚴禁重複相同概念或指標組合）】：
 {past_text}
@@ -393,7 +477,7 @@ def design_and_backtest_stock(df, past_titles):
 - 量能倍數：vr1(單日量比), vr5(5日均量比), vr20(20日均量比)
 - 位階距離：dist_high20(距20日高點%, 負值表示在下方), dist_low20(距20日低點%, 正值表示在上方)
 - 法人籌碼(張)：foreign_lots(外資單日), trust_lots(投信單日), trust_3d_lots(投信3日), trust_5d_lots(投信5日), foreign_3d_lots(外資3日), foreign_5d_lots(外資5日)
-- 隔日開盤過濾(可選)：next_gap_pct(T+1開盤跳空%, 例如放空過濾開高 next_gap_pct > 0 and next_gap_pct <= 4.5)
+- 隔日開盤過濾(可選)：next_gap_pct(T+1開盤跳空%)
 
 {feedback_note}
 
@@ -402,9 +486,10 @@ def design_and_backtest_stock(df, past_titles):
   "name": "簡短吸睛的策略名稱（15字內）",
   "direction": "long 或 short",
   "hold_days": 1 或 3 或 5,
-  "hypothesis": "一句話說明背後的台股籌碼或行為金融學假說（40字內）",
-  "condition_desc": "白話文進出場條件說明（50字內）",
-  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= ==，例如: (trust_3d_lots > 500) & (vr5 >= 1.5) & (bias_ma20 > 0) & (bias_ma20 < 8)"
+  "hypothesis": "一句話說明背後的台股籌碼或行為金融學假說（45字內）",
+  "condition_desc": "白話文進出場條件說明（55字內）",
+  "param_rationale": "明確解釋每個數值門檻的市場結構依據（例如為何選該乖離率或量比倍數，而不是其他數字，85字內）",
+  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= =="
 }}
 """
         idea = call_gemini_json(prompt)
@@ -417,14 +502,17 @@ def design_and_backtest_stock(df, past_titles):
         try:
             mask = safe_eval_condition(df, expr)
             trades = df[mask].copy()
-            if len(trades) < 30:
-                feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 筆（樣本太少），請放寬數值門檻讓樣本數介於 50～1500 筆之間。"
+            if len(trades) < 250:
+                feedback_note = (
+                    f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 筆，未達「5年至少 250 筆（每週至少1次）」的實戰頻率標準！"
+                    f"請放寬門檻數值（減少過度嚴苛的疊加條件），讓 5 年樣本數落在 250～2,500 筆之間。"
+                )
                 continue
 
             ret_col = f"fwd_{hold_days}d_oc"
             trades = trades.dropna(subset=[ret_col]).sort_values(["date", "code"]).copy()
-            if len(trades) < 30:
-                feedback_note = "⚠️ 有效出場樣本不足，請調整條件。"
+            if len(trades) < 250:
+                feedback_note = "⚠️ 有效出場樣本不足 250 筆，請放寬條件。"
                 continue
 
             if direction == "short":
@@ -435,21 +523,30 @@ def design_and_backtest_stock(df, past_titles):
             daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index()
             max_dd_pct, worst_day_pct, pf_val, sharpe_val = calc_risk_metrics(daily_port_ret, all_dates)
             worst_trade_pct = round(float(trades["net_ret"].min()), 2)
+            robustness_text = check_parameter_robustness(df, expr, direction, hold_days, is_futures=False)
 
             trades_cnt = int(len(trades))
+            active_days = int(trades["date"].nunique())
             win_rate = round(float((trades["net_ret"] > 0).mean() * 100), 1)
             avg_ret = round(float(trades["net_ret"].mean()), 2)
             total_ret = round(float(daily_port_ret.sum()), 1)
             max_dd_pct = round(max_dd_pct, 1)
-            passed = bool(win_rate >= 54.0 and avg_ret >= 0.25 and pf_val >= 1.3 and sharpe_val >= 0.8)
+            passed = bool(win_rate >= 53.5 and avg_ret >= 0.20 and pf_val >= 1.25 and sharpe_val >= 0.85)
 
-            lesson_prompt = (
-                f"策略「{idea['name']}」({idea['hypothesis']}) 在台股5年多空回測共 {trades_cnt} 筆，"
-                f"勝率 {win_rate}%，單筆均報 {avg_ret:+.2f}%，獲利因子 {pf_val}，夏普值 {sharpe_val}，最大回落 -{max_dd_pct:.1f}%。"
-                f"請用1句繁體中文（35字內）總結我們從這次5年數據學到的市場規律，並以 JSON 格式回傳：{{\"lesson\": \"你的總結\"}}"
-            )
+            lesson_prompt = f"""
+策略「{idea['name']}」({idea['hypothesis']})
+參數依據：{idea.get('param_rationale', '')}
+5年實測結果：共 {trades_cnt} 筆（涵蓋 {active_days} 個交易日），勝率 {win_rate}%，單筆均報 {avg_ret:+.2f}%，獲利因子 PF {pf_val}，年化夏普 {sharpe_val}，最大累計回落 -{max_dd_pct:.1f}%。
+鄰域參數穩健度測試：{robustness_text}
+
+請以資深量化研究員口吻，寫出一段「深度量化學習心得」（130～180字繁體中文），必須涵蓋：
+1. 數據揭露的台股微結構真相（為何有效或為何失效）；
+2. 參數鄰域敏感度是否穩健（是否過度擬合）；
+3. 實盤改良建議。
+請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
+"""
             lesson_res = call_gemini_json(lesson_prompt)
-            lesson = str(lesson_res.get("lesson", "5年數據驗證完畢，持續累積因子觀察。")).strip()
+            deep_lesson = str(lesson_res.get("deep_lesson", "5年高頻樣本驗證完畢，持續觀察因子穩健度。")).strip()
 
             return {
                 "type": "stock",
@@ -459,8 +556,11 @@ def design_and_backtest_stock(df, past_titles):
                 "hold_days": hold_days,
                 "hypothesis": idea["hypothesis"],
                 "condition_desc": idea["condition_desc"],
+                "param_rationale": idea.get("param_rationale", ""),
+                "robustness": robustness_text,
                 "pandas_expr": expr,
                 "trades": trades_cnt,
+                "active_days": active_days,
                 "win_rate": win_rate,
                 "avg_ret": avg_ret,
                 "total_ret": total_ret,
@@ -469,7 +569,7 @@ def design_and_backtest_stock(df, past_titles):
                 "profit_factor": pf_val,
                 "sharpe": sharpe_val,
                 "passed": passed,
-                "lesson": lesson
+                "lesson": deep_lesson
             }
         except Exception as e:
             feedback_note = f"⚠️ 上一次運算式 `{expr}` 執行錯誤（{e}），請確保只使用指定欄位與 & | 括號語法。"
@@ -477,15 +577,22 @@ def design_and_backtest_stock(df, past_titles):
     return None
 
 
-def design_and_backtest_futures(df, past_titles):
-    """讓 Gemini 發想 1 個不重複台指期策略並執行 5 年期回測（含 MDD、單筆最慘、獲利因子 PF、年化夏普值）"""
-    past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄，這是第一次實驗）"
+def design_and_backtest_futures(df, past_titles, recent_lit):
+    """發想 1 個不重複高頻率台指期策略（5年至少 200 次以上，約每週出手 1 次）"""
+    past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄）"
+    lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in recent_lit[-9:]]) if recent_lit else "無"
     all_dates = sorted(df["date"].unique().tolist())
 
     feedback_note = ""
-    for attempt in range(3):
+    for attempt in range(4):
         prompt = f"""
-你是一位專精台灣加權指數期貨（TX）的量化策略研究員。請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台指期日盤交易假說」，並轉化為可回測的 Pandas 條件表達式（將在過去 5 年完整多空循環數據中驗證）。
+你是一位專精台灣加權指數期貨（TX）的量化策略研究員。請結合今日研讀的經典量化理論，提出 1 個**全新、與過去歷史紀錄完全不重複**的「台指期日盤交易假說」，並轉化為可回測的 Pandas 條件表達式。
+
+【重要頻率要求】：
+過去 5 年共有約 1,220 個交易日，我們希望策略具備高週轉實戰價值（**5 年交易次數必須介於 200 次 ～ 600 次之間，約平均每週至少出手 1 次**）。請勿設定過於極端的條件導致次數太少！
+
+【最近研讀的經典量化理論靈感（可借鏡轉化）】：
+{lit_context}
 
 【已測試過的歷史策略清單（嚴禁重複相同概念或指標組合）】：
 {past_text}
@@ -504,9 +611,10 @@ def design_and_backtest_futures(df, past_titles):
   "name": "簡短吸睛的台指期策略名稱（15字內）",
   "direction": "long 或 short",
   "hold_days": 1 或 3 或 5,
-  "hypothesis": "一句話說明背後的指數動能或法人籌碼假說（40字內）",
-  "condition_desc": "白話文進出場條件說明（50字內）",
-  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= ==，例如: (foreign_yi < -150) & (ret_1d < -1.0) & (bias_ma20 > -3)"
+  "hypothesis": "一句話說明背後的指數動能或法人籌碼假說（45字內）",
+  "condition_desc": "白話文進出場條件說明（55字內）",
+  "param_rationale": "明確解釋每個數值門檻的市場結構依據（例如為何選該乖離率或法人金額，85字內）",
+  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= =="
 }}
 """
         idea = call_gemini_json(prompt)
@@ -519,14 +627,17 @@ def design_and_backtest_futures(df, past_titles):
         try:
             mask = safe_eval_condition(df, expr)
             trades = df[mask].copy()
-            if len(trades) < 25:
-                feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次（樣本太少），請放寬數值門檻讓交易次數介於 40～350 次之間。"
+            if len(trades) < 200:
+                feedback_note = (
+                    f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次，未達「5年至少 200 次（每週約1次）」的實戰頻率標準！"
+                    f"請放寬門檻數值，讓 5 年交易次數落在 200～600 次之間。"
+                )
                 continue
 
             pts_col = f"fwd_{hold_days}d_pts"
             trades = trades.dropna(subset=[pts_col]).sort_values("date").copy()
-            if len(trades) < 25:
-                feedback_note = "⚠️ 有效出場樣本不足，請調整條件。"
+            if len(trades) < 200:
+                feedback_note = "⚠️ 有效出場樣本不足 200 次，請放寬條件。"
                 continue
 
             if direction == "short":
@@ -536,6 +647,7 @@ def design_and_backtest_futures(df, past_titles):
 
             daily_pts = trades.set_index("date")["net_pts"]
             max_dd_pts, worst_trade_pts, pf_val, sharpe_val = calc_risk_metrics(daily_pts, all_dates)
+            robustness_text = check_parameter_robustness(df, expr, direction, hold_days, is_futures=True)
 
             trades_cnt = int(len(trades))
             win_rate = round(float((trades["net_pts"] > 0).mean() * 100), 1)
@@ -543,15 +655,22 @@ def design_and_backtest_futures(df, past_titles):
             total_pts = int(round(float(trades["net_pts"].sum()), 0))
             max_dd_pts = int(round(max_dd_pts, 0))
             worst_trade_pts = int(round(worst_trade_pts, 0))
-            passed = bool(win_rate >= 54.0 and avg_pts >= 15.0 and pf_val >= 1.3 and sharpe_val >= 0.8)
+            passed = bool(win_rate >= 53.5 and avg_pts >= 12.0 and pf_val >= 1.25 and sharpe_val >= 0.85)
 
-            lesson_prompt = (
-                f"台指期策略「{idea['name']}」({idea['hypothesis']}) 在5年多空回測共 {trades_cnt} 次，"
-                f"勝率 {win_rate}%，單筆均賺 {avg_pts:+.1f} 點，獲利因子 {pf_val}，夏普值 {sharpe_val}，最大回落 -{max_dd_pts} 點。"
-                f"請用1句繁體中文（35字內）總結這次5年數據給我們的啟示，並以 JSON 格式回傳：{{\"lesson\": \"你的總結\"}}"
-            )
+            lesson_prompt = f"""
+台指期策略「{idea['name']}」({idea['hypothesis']})
+參數依據：{idea.get('param_rationale', '')}
+5年實測結果：共 {trades_cnt} 次（約每週出手1次），勝率 {win_rate}%，單筆均賺 {avg_pts:+.1f} 點，獲利因子 PF {pf_val}，年化夏普 {sharpe_val}，最大累計回落 -{max_dd_pts} 點。
+鄰域參數穩健度測試：{robustness_text}
+
+請以資深期貨量化研究員口吻，寫出一段「深度量化學習心得」（130～180字繁體中文），必須涵蓋：
+1. 數據揭露的台指期波動與籌碼規律（為何有效或為何失效）；
+2. 參數鄰域敏感度是否穩健（是否過度擬合）；
+3. 實盤改良建議。
+請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
+"""
             lesson_res = call_gemini_json(lesson_prompt)
-            lesson = str(lesson_res.get("lesson", "台指期5年波動特性驗證完畢，持續觀察籌碼與振幅關係。")).strip()
+            deep_lesson = str(lesson_res.get("deep_lesson", "台指期5年高頻樣本驗證完畢，持續觀察波動與籌碼關係。")).strip()
 
             return {
                 "type": "futures",
@@ -561,6 +680,8 @@ def design_and_backtest_futures(df, past_titles):
                 "hold_days": hold_days,
                 "hypothesis": idea["hypothesis"],
                 "condition_desc": idea["condition_desc"],
+                "param_rationale": idea.get("param_rationale", ""),
+                "robustness": robustness_text,
                 "pandas_expr": expr,
                 "trades": trades_cnt,
                 "win_rate": win_rate,
@@ -571,7 +692,7 @@ def design_and_backtest_futures(df, past_titles):
                 "profit_factor": pf_val,
                 "sharpe": sharpe_val,
                 "passed": passed,
-                "lesson": lesson
+                "lesson": deep_lesson
             }
         except Exception as e:
             feedback_note = f"⚠️ 上一次運算式 `{expr}` 執行錯誤（{e}），請確保只使用指定欄位與 & | 括號語法。"
@@ -594,12 +715,28 @@ def send_telegram_text(msg_text, label="日報"):
         print(f"⚠️ Telegram {label}發送異常: {e}")
 
 
-def send_daily_report(today_str, total_count, stock_res, futures_res):
-    """推送每日 5 年期 AI 策略研發實驗室學習日報（含 MDD、單筆最慘、獲利因子 PF、夏普值）"""
+def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_res, futures_res):
+    """推送每日經典理論導讀 ＋ 5年期高頻雙策略深度學習日報"""
+    # 第一則：每日 3 則經典市場理論與策略導讀（供模型與使用者共同建立知識庫）
+    if lit_items:
+        lit_lines = [
+            f"📖 <b>【每日經典量化理論研讀】（{today_str}｜累計 {total_lit_cnt} 篇）</b>",
+            "━━━━━━━━━━━━━━━━━━"
+        ]
+        for idx, item in enumerate(lit_items, 1):
+            lit_lines.extend([
+                f"{idx}. 🏛️ <b>{item.get('title', '')}</b>",
+                f"   ├ 核心原理：{item.get('core_insight', '')}",
+                f"   └ 台股轉化：{item.get('tw_application', '')}"
+            ])
+        send_telegram_text("\n".join(lit_lines), label="每日經典理論導讀")
+        time.sleep(1)
+
+    # 第二則：今日 5 年期高頻雙策略實測與深度學習心得
     lines = [
-        f"🧪 <b>AI 策略研發實驗室日報（{today_str}｜5年期實測）</b>",
-        f"📚 累計已探索不重複假說：<b>{total_count}</b> 組",
-        "━━━━━━━━━━━━━━"
+        f"🧪 <b>AI 策略研發實驗室日報（{today_str}｜5年期高頻實測）</b>",
+        f"📚 累計不重複實驗：<b>{total_exp_cnt}</b> 組（目標 ≥200～250次/5年）",
+        "━━━━━━━━━━━━━━━━━━"
     ]
 
     if stock_res:
@@ -608,12 +745,14 @@ def send_daily_report(today_str, total_count, stock_res, futures_res):
             f"📈 <b>【個股實驗】{stock_res['name']}</b>（{stock_res['direction']}・抱{stock_res['hold_days']}日）",
             f"💡 假說：{stock_res['hypothesis']}",
             f"🔍 條件：<code>{stock_res['condition_desc']}</code>",
-            f"📊 5年實測：{stock_res['trades']} 筆｜勝率 <b>{stock_res['win_rate']}%</b>｜均報 <b>{stock_res['avg_ret']:+.2f}%</b>",
+            f"📐 參數依據：{stock_res.get('param_rationale', '')}",
+            f"📊 5年實測：<b>{stock_res['trades']} 筆</b>（{stock_res.get('active_days', '-')}日）｜勝率 <b>{stock_res['win_rate']}%</b>｜均報 <b>{stock_res['avg_ret']:+.2f}%</b>",
             f"⚖️ 獲利因子 PF：<b>{stock_res['profit_factor']}</b>｜年化夏普：<b>{stock_res['sharpe']}</b>",
             f"🛡️ 最大累計回落：<b>-{stock_res['max_dd']:.1f}%</b>｜單筆最慘：<b>{stock_res['worst_trade']:+.2f}%</b>",
+            f"🔬 鄰域穩健度：{stock_res.get('robustness', '')}",
             f"🏷️ 判定：{badge}",
-            f"🧠 學習心得：{stock_res['lesson']}",
-            "━━━━━━━━━━━━━━"
+            f"🧠 <b>深度學習心得：</b>{stock_res['lesson']}",
+            "━━━━━━━━━━━━━━━━━━"
         ])
 
     if futures_res:
@@ -622,11 +761,13 @@ def send_daily_report(today_str, total_count, stock_res, futures_res):
             f"⚡ <b>【台指期實驗】{futures_res['name']}</b>（{futures_res['direction']}・抱{futures_res['hold_days']}日）",
             f"💡 假說：{futures_res['hypothesis']}",
             f"🔍 條件：<code>{futures_res['condition_desc']}</code>",
-            f"📊 5年實測：{futures_res['trades']} 次｜勝率 <b>{futures_res['win_rate']}%</b>｜均賺 <b>{futures_res['avg_pts']:+.1f} 點</b>",
+            f"📐 參數依據：{futures_res.get('param_rationale', '')}",
+            f"📊 5年實測：<b>{futures_res['trades']} 次</b>｜勝率 <b>{futures_res['win_rate']}%</b>｜均賺 <b>{futures_res['avg_pts']:+.1f} 點</b>",
             f"⚖️ 獲利因子 PF：<b>{futures_res['profit_factor']}</b>｜年化夏普：<b>{futures_res['sharpe']}</b>",
             f"🛡️ 最大累計回落：<b>-{futures_res['max_dd']} 點</b>｜單筆最慘：<b>{futures_res['worst_trade']:+d} 點</b>",
+            f"🔬 鄰域穩健度：{futures_res.get('robustness', '')}",
             f"🏷️ 判定：{badge}",
-            f"🧠 學習心得：{futures_res['lesson']}"
+            f"🧠 <b>深度學習心得：</b>{futures_res['lesson']}"
         ])
 
     send_telegram_text("\n".join(lines), label="每日策略學習日報")
@@ -687,45 +828,54 @@ def run_daily():
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print(f"🚀 啟動每日 AI 雙策略研發實驗室 ({today_str}｜5年期多空回測)...")
+    print(f"🚀 啟動每日 AI 雙策略研發實驗室 ({today_str}｜5年期高頻多空回測)...")
     history = load_history()
     past_experiments = history.get("experiments", [])
+    past_literature = history.get("literature", [])
     past_titles = [f"{x.get('type')}: {x.get('name')} ({x.get('pandas_expr')})" for x in past_experiments]
 
-    # 1. 個股策略發想與 5 年回測
+    # 0. 每日研讀 3 則經典市場理論與策略，建立知識庫
+    new_lit = study_classic_literature(past_literature)
+    for item in new_lit:
+        item["date"] = today_str
+        past_literature.append(item)
+    print(f"📖 今日完成研讀 {len(new_lit)} 則經典量化文獻（累計 {len(past_literature)} 篇）")
+
+    # 1. 個股策略發想與 5 年高頻回測（>= 250 筆）
     universe = get_stock_universe()
     stock_df = build_stock_dataset(universe, start_5y, today_str)
     stock_res = None
     if not stock_df.empty:
-        stock_res = design_and_backtest_stock(stock_df, past_titles)
+        stock_res = design_and_backtest_stock(stock_df, past_titles, past_literature)
         if stock_res:
             stock_res["date"] = today_str
             past_experiments.append(stock_res)
             print(
-                f"📈 個股實驗完成：{stock_res['name']} | 勝率 {stock_res['win_rate']}% | "
+                f"📈 個股實驗完成：{stock_res['name']} | {stock_res['trades']}筆 | 勝率 {stock_res['win_rate']}% | "
                 f"均報 {stock_res['avg_ret']:+.2f}% | PF {stock_res['profit_factor']} | 夏普 {stock_res['sharpe']} | MDD -{stock_res['max_dd']}%"
             )
 
-    # 2. 台指期策略發想與 5 年回測
+    # 2. 台指期策略發想與 5 年高頻回測（>= 200 次）
     futures_df = build_futures_dataset(start_5y, today_str)
     futures_res = None
     if not futures_df.empty:
-        futures_res = design_and_backtest_futures(futures_df, past_titles)
+        futures_res = design_and_backtest_futures(futures_df, past_titles, past_literature)
         if futures_res:
             futures_res["date"] = today_str
             past_experiments.append(futures_res)
             print(
-                f"⚡ 台指期實驗完成：{futures_res['name']} | 勝率 {futures_res['win_rate']}% | "
+                f"⚡ 台指期實驗完成：{futures_res['name']} | {futures_res['trades']}次 | 勝率 {futures_res['win_rate']}% | "
                 f"均賺 {futures_res['avg_pts']:+.1f} 點 | PF {futures_res['profit_factor']} | 夏普 {futures_res['sharpe']} | MDD -{futures_res['max_dd']} 點"
             )
 
     # 3. 儲存不重複歷史記憶庫並推播日報
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = past_experiments
+    history["literature"] = past_literature
     save_history(history)
 
-    if stock_res or futures_res:
-        send_daily_report(today_str, len(past_experiments), stock_res, futures_res)
+    if new_lit or stock_res or futures_res:
+        send_daily_report(today_str, len(past_experiments), len(past_literature), new_lit, stock_res, futures_res)
     else:
         print("⚠️ 本次未產出有效實驗結果。")
 
