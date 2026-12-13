@@ -40,10 +40,11 @@ def save_notify_state(state):
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
-def make_list_signature(chip_date, prime_list):
-    """計算基準日與推播名單指紋，確保同日同內容不重複推播"""
+def make_list_signature(chip_date, prime_list, sniper_list):
+    """計算基準日、打黑K名單與事件狙擊名單指紋，確保同日同內容不重複推播"""
     items = [(str(s.get("c", "")), int(s.get("bs", 0)), round(float(s.get("p", 0)), 2)) for s in prime_list]
-    raw = json.dumps({"date": chip_date, "items": items}, ensure_ascii=False, sort_keys=True)
+    snipers = [str(s.get("c", "")) for s in sniper_list]
+    raw = json.dumps({"date": chip_date, "items": items, "snipers": snipers}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -180,8 +181,25 @@ def get_finmind_today_market_and_ohlc():
     return latest_date, prices, idx_info
 
 
+def format_sniper_block(sniper_list):
+    """格式化事件狙擊雷達警報區塊（僅當日有觸發標的時才附加顯示）"""
+    if not sniper_list:
+        return []
+    block = [
+        "──────────────────",
+        f"🎯 <b>【事件狙擊雷達警報｜3日波段空】</b>（今日觸發 {len(sniper_list)} 檔）",
+        "📌 策略：高檔爆量長影主力倒貨空（5年勝率 61.3% / 均報 +1.52% / PF 2.01）"
+    ]
+    for idx, item in enumerate(sniper_list[:8], 1):
+        block.append(
+            f"{idx}. 🚨 <b>{item['c']} {item['n']}</b>｜收 {item['p']} ({item['chg']:+.2f}%)\n"
+            f"   └ 月乖離 <b>+{item['bias_ma20']:.1f}%</b>｜量比 <b>{item['vr5']:.2f}x</b>｜上影 <b>{item['upper_shadow_pct']:.1f}%</b>｜外資 <b>{item['foreign_lots']:,}張</b>"
+        )
+    return block
+
+
 def run_night_picks():
-    """晚間推播明日打黑K首選名單（同步2年期回測優化規則＋防同日同內容重複推播）"""
+    """晚間推播明日打黑K首選名單（含防重複鎖＋事件狙擊雷達警報）"""
     if not os.path.exists(DATA_PATH):
         print("⚠️ 找不到 market_dashboard_data.json，無法產生推播名單。")
         return
@@ -190,6 +208,7 @@ def run_night_picks():
 
     chip_date = str(data.get("v7_trade_date", data.get("trade_date", ""))).strip()
     v7 = data.get("v7_stocks", [])
+    sniper_list = [x for x in data.get("event_sniper_picks", []) if not is_excluded(x.get("c", ""))]
 
     candidates = []
     for s in v7:
@@ -201,7 +220,6 @@ def run_night_picks():
         d1 = float(s.get("d1", 0))
         vol_ratio = float(s.get("vr1") if s.get("vr1") is not None else s.get("vr5", 1.0))
 
-        # 排除分點高度集中 (d1 <= -15%) 軋空股與極端 5 分股
         is_concentrated = d1 <= -15.0
         is_surge_weak = (not is_concentrated) and chg >= -2.0 and bs in (1, 2) and vol_ratio >= 1.5
         is_early_crack = (not is_concentrated) and chg >= -2.0 and bs == 1 and (chg >= 1.0 or dt1 >= 18.0)
@@ -227,7 +245,6 @@ def run_night_picks():
         key=lambda x: (-x.get("_priority", 0), x.get("sc", 0))
     )[:30]
 
-    # 更新盤後驗收歷史檔
     history = {}
     if os.path.exists(HISTORY_PATH):
         try:
@@ -242,10 +259,9 @@ def run_night_picks():
     with open(HISTORY_PATH, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
-    # 檢查是否已針對該籌碼基準日推播過完全相同的內容（若是手動 workflow_dispatch 仍允許補發）
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     state = load_notify_state()
-    curr_sig = make_list_signature(chip_date, prime_list)
+    curr_sig = make_list_signature(chip_date, prime_list, sniper_list)
 
     if (
         event_name != "workflow_dispatch"
@@ -255,13 +271,16 @@ def run_night_picks():
         print(f"⏭️ 籌碼基準日 {chip_date} 已推播過相同名單（指紋 {curr_sig}），本次自動跳過不重複發送。")
         return
 
+    sniper_lines = format_sniper_block(sniper_list)
+
     if not prime_list:
-        msg = (
-            f"🌙 <b>【台股戰情室｜明日打黑K首選】</b>\n"
-            f"📅 籌碼基準日：<code>{chip_date}</code>\n\n"
-            f"🟢 今日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的（明日不建議硬打黑K）。"
-        )
-        if send_telegram(msg):
+        msg_lines = [
+            "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
+            f"📅 籌碼基準日：<code>{chip_date}</code>\n",
+            "🟢 今日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的（明日不建議硬打黑K）。",
+            *sniper_lines
+        ]
+        if send_telegram("\n".join(msg_lines)):
             state["last_night_chip_date"] = chip_date
             state["last_night_signature"] = curr_sig
             state["last_night_sent_at"] = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
@@ -296,6 +315,7 @@ def run_night_picks():
             f"   └ 惡化 <b>{s['bs']}分</b>｜分散 {s.get('d1', 0):.1f}% [{tag_str}]"
         )
 
+    lines.extend(sniper_lines)
     lines.append("──────────────────")
     lines.append("💡 明日下午 16:15 將自動統計本批標的收黑K成功率")
     if send_telegram("\n".join(lines)):
