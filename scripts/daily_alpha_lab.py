@@ -66,7 +66,6 @@ def load_researcher_profile():
 
 
 def load_history():
-    """優先從後端私密路徑讀取，若無則從舊版 public 路徑無縫遷移"""
     for path in [INTERNAL_HISTORY_PATH, LEGACY_PUBLIC_HISTORY_PATH]:
         if os.path.exists(path):
             try:
@@ -391,10 +390,12 @@ def build_futures_dataset(start_date, end_date):
 
 
 def resolve_available_gemini_models():
+    """自動探索可用純文字推理模型，嚴格排除 tts / audio / image / embedding 等專用模型"""
     global _CACHED_MODELS
     if _CACHED_MODELS is not None:
         return _CACHED_MODELS
 
+    excluded_keywords = ("tts", "audio", "image", "vision", "embedding", "robotics", "computer-use", "aqa")
     discovered = []
     try:
         list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
@@ -403,7 +404,12 @@ def resolve_available_gemini_models():
             for m in r.json().get("models", []):
                 methods = m.get("supportedGenerationMethods", [])
                 name = str(m.get("name", "")).replace("models/", "")
-                if "generateContent" in methods and "gemini" in name.lower() and "embedding" not in name.lower():
+                low_name = name.lower()
+                if (
+                    "generateContent" in methods
+                    and "gemini" in low_name
+                    and not any(bad in low_name for bad in excluded_keywords)
+                ):
                     discovered.append(name)
     except Exception:
         pass
@@ -413,7 +419,9 @@ def resolve_available_gemini_models():
         "gemini-3.5-flash",
         "gemini-3.0-flash",
         "gemini-2.5-flash",
-        "gemini-flash-latest"
+        "gemini-flash-latest",
+        "gemini-2.5-pro",
+        "gemini-pro-latest"
     ]
     ordered = []
     for p in priority_candidates:
@@ -427,9 +435,9 @@ def resolve_available_gemini_models():
             ordered.append(d)
 
     if not ordered:
-        ordered = priority_candidates
+        ordered = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-latest"]
 
-    print(f"🤖 偵測到可用 Gemini 模型順序: {ordered[:4]}")
+    print(f"🤖 偵測到可用純文字 Gemini 模型順序: {ordered[:4]}")
     _CACHED_MODELS = ordered[:5]
     return _CACHED_MODELS
 
@@ -449,9 +457,9 @@ def call_gemini_json(prompt):
                 "responseMimeType": "application/json"
             }
         }
-        for _ in range(2):
+        for attempt in range(3):
             try:
-                r = requests.post(url, json=payload, timeout=50)
+                r = requests.post(url, json=payload, timeout=60)
                 if r.status_code == 200:
                     data = r.json()
                     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
@@ -460,6 +468,9 @@ def call_gemini_json(prompt):
                 last_err = f"[{model_name}] HTTP {r.status_code}: {r.text[:250]}"
                 if r.status_code == 404:
                     break
+                if r.status_code in (429, 500, 502, 503, 504):
+                    time.sleep(4 * (attempt + 1))
+                    continue
             except Exception as e:
                 last_err = f"[{model_name}] {str(e)}"
             time.sleep(2)
