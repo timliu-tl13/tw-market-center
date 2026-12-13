@@ -16,7 +16,6 @@ FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 HISTORY_PATH = "public/alpha_lab_history.json"
 DASHBOARD_DATA_PATH = "public/market_dashboard_data.json"
 
-# 代表性流動性個股池（涵蓋半導體、AI伺服器、電子零組件、重電、航運、傳產中大型股）
 DEFAULT_STOCK_UNIVERSE = [
     "2330", "2317", "2454", "2382", "2308", "3231", "2357", "3017", "3324", "2376",
     "2356", "2301", "2324", "3037", "3034", "3711", "2345", "2379", "3443", "3661",
@@ -25,6 +24,8 @@ DEFAULT_STOCK_UNIVERSE = [
     "2002", "1101", "1301", "1303", "2327", "2492", "3035", "3529", "6415", "8069",
     "3105", "4968", "6239", "6176", "5347", "5483", "6488", "8299", "3264", "6147"
 ]
+
+_CACHED_MODELS = None
 
 
 def sfloat(val, default=0.0):
@@ -121,7 +122,6 @@ def build_stock_dataset(codes, start_date, end_date):
         if len(p_df) < 120:
             continue
 
-        # 抓取個股三大法人買賣超
         inst_df = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", data_id=code, start_date=start_date, end_date=end_date)
         if not inst_df.empty:
             inst_df["net_lots"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1000.0
@@ -170,7 +170,6 @@ def build_stock_dataset(codes, start_date, end_date):
         df["foreign_3d_lots"] = df["foreign_lots"].rolling(3).sum()
         df["foreign_5d_lots"] = df["foreign_lots"].rolling(5).sum()
 
-        # 未來報酬標籤（以隔日開盤價進場，避免未來函數偷看收盤價）
         df["next_open"] = df["open"].shift(-1)
         df["next_close"] = df["close"].shift(-1)
         df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
@@ -205,11 +204,9 @@ def build_futures_dataset(start_date, end_date):
             tx_df[col] = tx_df[col].apply(sfloat)
 
     tx_df = tx_df[tx_df["close"] > 0].copy()
-    # 每日保留成交量最大的近月主力合約
     tx_df = tx_df.sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date", keep="first")
     tx_df = tx_df.sort_values("date").reset_index(drop=True)
 
-    # 併入大盤三大法人現貨買賣超（億元）與大盤融資增減
     inst_df = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=start_date, end_date=end_date)
     if not inst_df.empty:
         inst_df["diff_yi"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1e8
@@ -244,7 +241,6 @@ def build_futures_dataset(start_date, end_date):
     df["atr5_pct"] = df["range_pct"].rolling(5).mean()
     df["foreign_3d_yi"] = df["foreign_yi"].rolling(3).sum()
 
-    # 隔日開盤進場之點數報酬（避免未來函數）
     df["next_open"] = df["open"].shift(-1)
     df["next_close"] = df["close"].shift(-1)
     df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
@@ -257,12 +253,58 @@ def build_futures_dataset(start_date, end_date):
     return df
 
 
+def resolve_available_gemini_models():
+    """自動向 Google API 查詢該金鑰目前支援 generateContent 的可用模型清單"""
+    global _CACHED_MODELS
+    if _CACHED_MODELS is not None:
+        return _CACHED_MODELS
+
+    discovered = []
+    try:
+        list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
+        r = requests.get(list_url, timeout=20)
+        if r.status_code == 200:
+            for m in r.json().get("models", []):
+                methods = m.get("supportedGenerationMethods", [])
+                name = str(m.get("name", "")).replace("models/", "")
+                if "generateContent" in methods and "gemini" in name.lower() and "embedding" not in name.lower():
+                    discovered.append(name)
+    except Exception:
+        pass
+
+    # 優先排序 flash 系列快速推理模型
+    priority_candidates = [
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3.0-flash",
+        "gemini-2.5-flash",
+        "gemini-flash-latest"
+    ]
+    ordered = []
+    for p in priority_candidates:
+        if p in discovered and p not in ordered:
+            ordered.append(p)
+    for d in discovered:
+        if "flash" in d.lower() and d not in ordered:
+            ordered.append(d)
+    for d in discovered:
+        if d not in ordered:
+            ordered.append(d)
+
+    if not ordered:
+        ordered = priority_candidates
+
+    print(f"🤖 偵測到可用 Gemini 模型順序: {ordered[:4]}")
+    _CACHED_MODELS = ordered[:5]
+    return _CACHED_MODELS
+
+
 def call_gemini_json(prompt):
     """呼叫 Gemini API 並強制解析 JSON 回傳"""
     if not GEMINI_API_KEY:
         raise RuntimeError("未設定 GEMINI_API_KEY 環境變數")
 
-    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    models = resolve_available_gemini_models()
     last_err = ""
     for model_name in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
@@ -281,9 +323,11 @@ def call_gemini_json(prompt):
                     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
                     cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip())
                     return json.loads(cleaned)
-                last_err = f"HTTP {r.status_code}: {r.text[:200]}"
+                last_err = f"[{model_name}] HTTP {r.status_code}: {r.text[:250]}"
+                if r.status_code == 404:
+                    break
             except Exception as e:
-                last_err = str(e)
+                last_err = f"[{model_name}] {str(e)}"
             time.sleep(2)
     raise RuntimeError(f"Gemini API 呼叫失敗: {last_err}")
 
@@ -302,13 +346,6 @@ def safe_eval_condition(df, cond_expr):
 
 def design_and_backtest_stock(df, past_titles):
     """讓 Gemini 發想 1 個不重複個股策略並執行 2 年期等權重回測"""
-    available_cols = [
-        "ret_1d", "ret_3d", "ret_5d", "gap_pct", "body_pct", "range_pct",
-        "upper_shadow_pct", "lower_shadow_pct", "bias_ma5", "bias_ma20", "bias_ma60",
-        "vr1", "vr5", "vr20", "dist_high20", "dist_low20",
-        "foreign_lots", "trust_lots", "trust_3d_lots", "trust_5d_lots",
-        "foreign_3d_lots", "foreign_5d_lots", "next_gap_pct"
-    ]
     past_text = "\n".join([f"- {t}" for t in past_titles[-40:]]) if past_titles else "（目前尚無歷史紀錄，這是第一次實驗）"
 
     feedback_note = ""
@@ -359,7 +396,6 @@ def design_and_backtest_stock(df, past_titles):
                 feedback_note = "⚠️ 有效出場樣本不足，請調整條件。"
                 continue
 
-            # 扣除台股交易稅與手續費 0.25%，並加上單筆 5% 硬停損保護
             if direction == "short":
                 net_ret = (-raw_ret - 0.25).clip(lower=-5.0)
             else:
@@ -371,8 +407,12 @@ def design_and_backtest_stock(df, past_titles):
             total_ret = round(float(net_ret.sum()), 1)
             passed = bool(win_rate >= 54.0 and avg_ret >= 0.25)
 
-            lesson_prompt = f"策略「{idea['name']}」({idea['hypothesis']}) 在台股2年回測共 {trades_cnt} 筆，勝率 {win_rate}%，單筆均報酬 {avg_ret:+.2f}%（扣0.25%成本）。請用1句繁體中文（35字內）總結我們從這次數據學到的市場規律："
-            lesson_res = call_gemini_json(f'{{"lesson": "請回覆 JSON 格式，欄位名稱為 lesson：{lesson_prompt}"}}')
+            lesson_prompt = (
+                f"策略「{idea['name']}」({idea['hypothesis']}) 在台股2年回測共 {trades_cnt} 筆，"
+                f"勝率 {win_rate}%，單筆均報酬 {avg_ret:+.2f}%（扣0.25%成本）。"
+                f"請用1句繁體中文（35字內）總結我們從這次數據學到的市場規律，並以 JSON 格式回傳：{{\"lesson\": \"你的總結\"}}"
+            )
+            lesson_res = call_gemini_json(lesson_prompt)
             lesson = str(lesson_res.get("lesson", "數據驗證完畢，持續累積因子觀察。")).strip()
 
             return {
@@ -447,7 +487,6 @@ def design_and_backtest_futures(df, past_titles):
                 feedback_note = "⚠️ 有效出場樣本不足，請調整條件。"
                 continue
 
-            # 扣除來回手續費、期交稅與滑價共 3 點，並設單筆 250 點硬停損
             if direction == "short":
                 net_pts = (-raw_pts - 3.0).clip(lower=-250.0)
             else:
@@ -459,8 +498,12 @@ def design_and_backtest_futures(df, past_titles):
             total_pts = round(float(net_pts.sum()), 0)
             passed = bool(win_rate >= 54.0 and avg_pts >= 15.0)
 
-            lesson_prompt = f"台指期策略「{idea['name']}」({idea['hypothesis']}) 在2年回測共 {trades_cnt} 次，勝率 {win_rate}%，單筆均賺 {avg_pts:+.1f} 點（已扣3點成本）。請用1句繁體中文（35字內）總結這次數據給我們的啟示："
-            lesson_res = call_gemini_json(f'{{"lesson": "請回覆 JSON 格式，欄位名稱為 lesson：{lesson_prompt}"}}')
+            lesson_prompt = (
+                f"台指期策略「{idea['name']}」({idea['hypothesis']}) 在2年回測共 {trades_cnt} 次，"
+                f"勝率 {win_rate}%，單筆均賺 {avg_pts:+.1f} 點（已扣3點成本）。"
+                f"請用1句繁體中文（35字內）總結這次數據給我們的啟示，並以 JSON 格式回傳：{{\"lesson\": \"你的總結\"}}"
+            )
+            lesson_res = call_gemini_json(lesson_prompt)
             lesson = str(lesson_res.get("lesson", "台指期波動特性驗證完畢，持續觀察籌碼與振幅關係。")).strip()
 
             return {
