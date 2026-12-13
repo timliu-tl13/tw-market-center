@@ -354,24 +354,30 @@ export default function App() {
     };
   }, [diagQuery, data, evaluatedAllV7, sortedItStreak]);
 
-  // 解密後的實驗室篩選與排序
+  // 解密後的實驗室篩選與排序（含核心策略演進樹）
   const filteredLabExps = useMemo(() => {
     if (!unlockedLabData?.experiments) return [];
     const kw = labSearch.trim().toLowerCase();
     return [...unlockedLabData.experiments]
       .filter((item) => {
+        if (labCategory === 'EVOLUTION' && !item.family_id) return false;
         if (labCategory === 'PASSED' && !item.passed) return false;
         if (labCategory === 'STOCK' && item.type !== 'stock') return false;
         if (labCategory === 'FUT_SWING' && !(item.type === 'futures' && item.subtype === '台指期波段')) return false;
         if (labCategory === 'FUT_SHORT' && !(item.type === 'futures' && item.subtype !== '台指期波段')) return false;
         if (labDirection !== 'ALL' && item.direction !== labDirection) return false;
         if (kw) {
-          const blob = `${item.name} ${item.hypothesis} ${item.condition_desc} ${item.lesson} ${item.pandas_expr}`.toLowerCase();
+          const blob = `${item.name} ${item.family_name || ''} ${item.version || ''} ${item.hypothesis} ${item.condition_desc} ${item.lesson} ${item.pandas_expr}`.toLowerCase();
           if (!blob.includes(kw)) return false;
         }
         return true;
       })
       .sort((a, b) => {
+        if (labCategory === 'EVOLUTION') {
+          const famCmp = String(a.family_id || '').localeCompare(String(b.family_id || ''));
+          if (famCmp !== 0) return famCmp;
+          return String(b.version || '').localeCompare(String(a.version || ''));
+        }
         if (labSort === 'sharpe') return Number(b.sharpe ?? -99) - Number(a.sharpe ?? -99);
         if (labSort === 'pf') return Number(b.profit_factor ?? -99) - Number(a.profit_factor ?? -99);
         if (labSort === 'win_rate') return Number(b.win_rate ?? 0) - Number(a.win_rate ?? 0);
@@ -743,7 +749,7 @@ export default function App() {
                       <span className="text-xs font-semibold text-purple-300">🔐 私人 AI 量化策略實驗室</span>
                       <span className="text-sm font-bold font-mono text-purple-300">{unlockedLabData ? '已解鎖' : 'AES-256 加密'}</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">每日三策略5年回測資料庫與經典論文筆記（需密碼）</p>
+                    <p className="text-[11px] text-slate-400 mt-1">核心策略演進樹・三策略5年回測資料庫（需密碼）</p>
                   </button>
                 </div>
               </div>
@@ -1838,6 +1844,7 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     {[
                       { id: 'ALL', label: '全部策略' },
+                      { id: 'EVOLUTION', label: '🧬 核心策略演進樹' },
                       { id: 'PASSED', label: '✅ 建議上架觀察' },
                       { id: 'STOCK', label: '📈 個股短線/籌碼' },
                       { id: 'FUT_SWING', label: '🌊 台指期波段' },
@@ -1865,7 +1872,7 @@ export default function App() {
                         type="text"
                         value={labSearch}
                         onChange={(e) => setLabSearch(e.target.value)}
-                        placeholder="搜尋假說關鍵字（如 爆量、乖離、外資）..."
+                        placeholder="搜尋假說關鍵字（如 爆量、乖離、外資、ORB）..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
                       />
                     </div>
@@ -1880,6 +1887,7 @@ export default function App() {
                           <option value="ALL">多空方向：全部</option>
                           <option value="做多">僅看做多</option>
                           <option value="放空">僅看放空</option>
+                          <option value="多空雙向">僅看多空雙向</option>
                         </select>
 
                         <select
@@ -1940,16 +1948,25 @@ export default function App() {
                               onClick={() => toggleCardExpand(idx)}
                               className="cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-3"
                             >
-                              <div className="space-y-1">
+                              <div className="space-y-1.5">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="text-xs font-mono text-slate-400">{item.date}</span>
+                                  {item.version && (
+                                    <span className="px-2 py-0.5 rounded bg-purple-500/25 text-purple-200 border border-purple-400/40 text-[11px] font-mono font-bold">
+                                      {item.version}
+                                    </span>
+                                  )}
                                   <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
                                     isStock ? 'bg-sky-500/20 text-sky-300' : 'bg-amber-500/20 text-amber-300'
                                   }`}>
                                     {item.subtype || (isStock ? '個股策略' : '台指期策略')}
                                   </span>
                                   <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                                    item.direction === '做多' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                                    item.direction === '做多'
+                                      ? 'bg-rose-500/20 text-rose-300'
+                                      : item.direction === '放空'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-indigo-500/20 text-indigo-300'
                                   }`}>
                                     {item.direction}・{hLabel}
                                   </span>
@@ -1965,6 +1982,11 @@ export default function App() {
                                 </div>
                                 <h3 className="text-base font-bold text-white">{item.name}</h3>
                                 <p className="text-xs text-slate-300">{item.hypothesis}</p>
+                                {item.delta_note && (
+                                  <div className="inline-block px-2.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-[11px] text-emerald-300 font-medium">
+                                    📈 演進改善：{item.delta_note}
+                                  </div>
+                                )}
                               </div>
 
                               <div className="flex flex-wrap items-center gap-4 font-mono text-xs shrink-0 bg-slate-950/70 border border-slate-800/80 rounded-lg px-3.5 py-2.5">
