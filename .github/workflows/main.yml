@@ -29,7 +29,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install requests pandas urllib3
+        run: pip install requests pandas urllib3 pyarrow fastparquet
 
       - name: Afternoon Verify (16:00-18:59 TW Time)
         env:
@@ -64,7 +64,7 @@ jobs:
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json || true
+          git add public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json data/monthly_revenue_5y.parquet || true
           git commit -m "Auto-update market data & history" || exit 0
           git pull --rebase origin main || true
           git push origin main
