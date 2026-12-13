@@ -1,0 +1,577 @@
+import os
+import json
+import time
+import re
+from datetime import datetime, timedelta
+import requests
+import numpy as np
+import pandas as pd
+
+FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
+TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+
+FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+HISTORY_PATH = "public/alpha_lab_history.json"
+DASHBOARD_DATA_PATH = "public/market_dashboard_data.json"
+
+# 代表性流動性個股池（涵蓋半導體、AI伺服器、電子零組件、重電、航運、傳產中大型股）
+DEFAULT_STOCK_UNIVERSE = [
+    "2330", "2317", "2454", "2382", "2308", "3231", "2357", "3017", "3324", "2376",
+    "2356", "2301", "2324", "3037", "3034", "3711", "2345", "2379", "3443", "3661",
+    "3533", "3044", "2383", "6274", "2313", "2368", "3008", "3406", "2409", "3481",
+    "2603", "2609", "2615", "2618", "2610", "1513", "1519", "1503", "1504", "1605",
+    "2002", "1101", "1301", "1303", "2327", "2492", "3035", "3529", "6415", "8069",
+    "3105", "4968", "6239", "6176", "5347", "5483", "6488", "8299", "3264", "6147"
+]
+
+
+def sfloat(val, default=0.0):
+    if val is None:
+        return default
+    s = str(val).replace(",", "").replace("+", "").replace("%", "").strip()
+    if s in ["", "-", "--", "---", "N/A", "nan", "None", "X"]:
+        return default
+    try:
+        return float(s)
+    except Exception:
+        return default
+
+
+def load_history():
+    if os.path.exists(HISTORY_PATH):
+        try:
+            with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict) and "experiments" in data:
+                    return data
+        except Exception:
+            pass
+    return {"updated_at": "", "experiments": []}
+
+
+def save_history(history_data):
+    os.makedirs(os.path.dirname(HISTORY_PATH), exist_ok=True)
+    with open(HISTORY_PATH, "w", encoding="utf-8") as f:
+        json.dump(history_data, f, ensure_ascii=False, indent=2)
+
+
+def get_stock_universe():
+    """優先從戰情室最新掃描清單挑選成交活絡股，若無則使用預設代表股池"""
+    if os.path.exists(DASHBOARD_DATA_PATH):
+        try:
+            with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
+                d = json.load(f)
+                v7 = d.get("v7_stocks", [])
+                codes = [
+                    str(x.get("c")).strip()
+                    for x in v7
+                    if len(str(x.get("c", "")).strip()) == 4
+                    and not str(x.get("c")).startswith(("28", "58", "60", "00"))
+                ]
+                if len(codes) >= 30:
+                    return codes[:55]
+        except Exception:
+            pass
+    return DEFAULT_STOCK_UNIVERSE
+
+
+def fetch_finmind(dataset, data_id="", start_date="", end_date=""):
+    params = {"dataset": dataset, "start_date": start_date}
+    if data_id:
+        params["data_id"] = data_id
+    if end_date:
+        params["end_date"] = end_date
+    if FINMIND_TOKEN:
+        params["token"] = FINMIND_TOKEN
+
+    for _ in range(3):
+        try:
+            resp = requests.get(FINMIND_URL, params=params, timeout=30)
+            res_json = resp.json()
+            if res_json.get("msg") == "success":
+                return pd.DataFrame(res_json.get("data", []))
+            msg = str(res_json.get("msg", ""))
+            if "limit" in msg.lower():
+                print("⚠️ FinMind 達到每小時請求上限，暫停 60 秒...")
+                time.sleep(60)
+            else:
+                return pd.DataFrame()
+        except Exception:
+            time.sleep(2)
+    return pd.DataFrame()
+
+
+def build_stock_dataset(codes, start_date, end_date):
+    """建立個股 2 年期多因子特徵表（供安全沙盒回測使用）"""
+    print(f"📥 正在下載 {len(codes)} 檔代表性個股近 2 年歷史日K與三大法人數據...")
+    all_frames = []
+
+    for code in codes:
+        p_df = fetch_finmind("TaiwanStockPrice", data_id=code, start_date=start_date, end_date=end_date)
+        if p_df.empty or len(p_df) < 120:
+            continue
+
+        p_df = p_df.sort_values("date").reset_index(drop=True)
+        for col in ["open", "max", "min", "close", "Trading_Volume", "Trading_money"]:
+            p_df[col] = p_df[col].apply(sfloat)
+
+        p_df = p_df[p_df["close"] > 0].copy()
+        if len(p_df) < 120:
+            continue
+
+        # 抓取個股三大法人買賣超
+        inst_df = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", data_id=code, start_date=start_date, end_date=end_date)
+        if not inst_df.empty:
+            inst_df["net_lots"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1000.0
+            f_daily = inst_df[inst_df["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["net_lots"].sum()
+            t_daily = inst_df[inst_df["name"] == "Investment_Trust"].groupby("date")["net_lots"].sum()
+            p_df["foreign_lots"] = p_df["date"].map(f_daily).fillna(0.0)
+            p_df["trust_lots"] = p_df["date"].map(t_daily).fillna(0.0)
+        else:
+            p_df["foreign_lots"] = 0.0
+            p_df["trust_lots"] = 0.0
+
+        df = p_df.copy()
+        df["code"] = code
+        df["vol_lots"] = df["Trading_Volume"] / 1000.0
+        df["prev_close"] = df["close"].shift(1)
+        df["ret_1d"] = (df["close"] - df["prev_close"]) / df["prev_close"] * 100.0
+        df["ret_3d"] = (df["close"] - df["close"].shift(3)) / df["close"].shift(3) * 100.0
+        df["ret_5d"] = (df["close"] - df["close"].shift(5)) / df["close"].shift(5) * 100.0
+        df["gap_pct"] = (df["open"] - df["prev_close"]) / df["prev_close"] * 100.0
+        df["body_pct"] = (df["close"] - df["open"]) / df["open"] * 100.0
+        df["range_pct"] = (df["max"] - df["min"]) / df["prev_close"] * 100.0
+        df["upper_shadow_pct"] = (df["max"] - df[["open", "close"]].max(axis=1)) / df["prev_close"] * 100.0
+        df["lower_shadow_pct"] = (df[["open", "close"]].min(axis=1) - df["min"]) / df["prev_close"] * 100.0
+
+        df["ma5"] = df["close"].rolling(5).mean()
+        df["ma10"] = df["close"].rolling(10).mean()
+        df["ma20"] = df["close"].rolling(20).mean()
+        df["ma60"] = df["close"].rolling(60).mean()
+        df["bias_ma5"] = (df["close"] - df["ma5"]) / df["ma5"] * 100.0
+        df["bias_ma20"] = (df["close"] - df["ma20"]) / df["ma20"] * 100.0
+        df["bias_ma60"] = (df["close"] - df["ma60"]) / df["ma60"] * 100.0
+
+        df["vol_ma5"] = df["vol_lots"].rolling(5).mean()
+        df["vol_ma20"] = df["vol_lots"].rolling(20).mean()
+        df["vr1"] = df["vol_lots"] / df["vol_lots"].shift(1).replace(0, np.nan)
+        df["vr5"] = df["vol_lots"] / df["vol_ma5"].replace(0, np.nan)
+        df["vr20"] = df["vol_lots"] / df["vol_ma20"].replace(0, np.nan)
+
+        df["high_20d"] = df["max"].rolling(20).max().shift(1)
+        df["low_20d"] = df["min"].rolling(20).min().shift(1)
+        df["dist_high20"] = (df["close"] - df["high_20d"]) / df["high_20d"] * 100.0
+        df["dist_low20"] = (df["close"] - df["low_20d"]) / df["low_20d"] * 100.0
+
+        df["trust_3d_lots"] = df["trust_lots"].rolling(3).sum()
+        df["trust_5d_lots"] = df["trust_lots"].rolling(5).sum()
+        df["foreign_3d_lots"] = df["foreign_lots"].rolling(3).sum()
+        df["foreign_5d_lots"] = df["foreign_lots"].rolling(5).sum()
+
+        # 未來報酬標籤（以隔日開盤價進場，避免未來函數偷看收盤價）
+        df["next_open"] = df["open"].shift(-1)
+        df["next_close"] = df["close"].shift(-1)
+        df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
+        df["fwd_1d_oc"] = (df["next_close"] - df["next_open"]) / df["next_open"] * 100.0
+        df["fwd_3d_oc"] = (df["close"].shift(-3) - df["next_open"]) / df["next_open"] * 100.0
+        df["fwd_5d_oc"] = (df["close"].shift(-5) - df["next_open"]) / df["next_open"] * 100.0
+
+        df = df.dropna(subset=["ma60", "next_open", "fwd_1d_oc"]).copy()
+        all_frames.append(df)
+
+    if not all_frames:
+        return pd.DataFrame()
+    combined = pd.concat(all_frames, ignore_index=True)
+    print(f"✅ 個股特徵資料庫建立完成：共 {len(combined):,} 筆交易日樣本")
+    return combined
+
+
+def build_futures_dataset(start_date, end_date):
+    """建立台指期（TX 日盤）2 年期多因子特徵表"""
+    print("📥 正在下載台指期（TX）近 2 年歷史日盤數據...")
+    tx_df = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_date, end_date=end_date)
+    if tx_df.empty:
+        return pd.DataFrame()
+
+    if "trading_session" in tx_df.columns:
+        reg = tx_df[tx_df["trading_session"] == "position"]
+        if not reg.empty:
+            tx_df = reg.copy()
+
+    for col in ["open", "max", "min", "close", "volume"]:
+        if col in tx_df.columns:
+            tx_df[col] = tx_df[col].apply(sfloat)
+
+    tx_df = tx_df[tx_df["close"] > 0].copy()
+    # 每日保留成交量最大的近月主力合約
+    tx_df = tx_df.sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date", keep="first")
+    tx_df = tx_df.sort_values("date").reset_index(drop=True)
+
+    # 併入大盤三大法人現貨買賣超（億元）與大盤融資增減
+    inst_df = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=start_date, end_date=end_date)
+    if not inst_df.empty:
+        inst_df["diff_yi"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1e8
+        f_map = inst_df[inst_df["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum()
+        t_map = inst_df[inst_df["name"] == "Investment_Trust"].groupby("date")["diff_yi"].sum()
+        tx_df["foreign_yi"] = tx_df["date"].map(f_map).fillna(0.0)
+        tx_df["trust_yi"] = tx_df["date"].map(t_map).fillna(0.0)
+    else:
+        tx_df["foreign_yi"] = 0.0
+        tx_df["trust_yi"] = 0.0
+
+    df = tx_df.copy()
+    df["prev_close"] = df["close"].shift(1)
+    df["ret_1d"] = (df["close"] - df["prev_close"]) / df["prev_close"] * 100.0
+    df["ret_3d"] = (df["close"] - df["close"].shift(3)) / df["close"].shift(3) * 100.0
+    df["gap_pct"] = (df["open"] - df["prev_close"]) / df["prev_close"] * 100.0
+    df["body_pts"] = df["close"] - df["open"]
+    df["body_pct"] = (df["close"] - df["open"]) / df["open"] * 100.0
+    df["range_pts"] = df["max"] - df["min"]
+    df["range_pct"] = (df["max"] - df["min"]) / df["prev_close"] * 100.0
+
+    df["ma5"] = df["close"].rolling(5).mean()
+    df["ma10"] = df["close"].rolling(10).mean()
+    df["ma20"] = df["close"].rolling(20).mean()
+    df["ma60"] = df["close"].rolling(60).mean()
+    df["bias_ma5"] = (df["close"] - df["ma5"]) / df["ma5"] * 100.0
+    df["bias_ma20"] = (df["close"] - df["ma20"]) / df["ma20"] * 100.0
+
+    df["vol_ma5"] = df["volume"].rolling(5).mean()
+    df["vr1"] = df["volume"] / df["volume"].shift(1).replace(0, np.nan)
+    df["vr5"] = df["volume"] / df["vol_ma5"].replace(0, np.nan)
+    df["atr5_pct"] = df["range_pct"].rolling(5).mean()
+    df["foreign_3d_yi"] = df["foreign_yi"].rolling(3).sum()
+
+    # 隔日開盤進場之點數報酬（避免未來函數）
+    df["next_open"] = df["open"].shift(-1)
+    df["next_close"] = df["close"].shift(-1)
+    df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
+    df["fwd_1d_pts"] = df["next_close"] - df["next_open"]
+    df["fwd_3d_pts"] = df["close"].shift(-3) - df["next_open"]
+    df["fwd_5d_pts"] = df["close"].shift(-5) - df["next_open"]
+
+    df = df.dropna(subset=["ma20", "next_open", "fwd_1d_pts"]).copy()
+    print(f"✅ 台指期特徵資料庫建立完成：共 {len(df):,} 個交易日")
+    return df
+
+
+def call_gemini_json(prompt):
+    """呼叫 Gemini API 並強制解析 JSON 回傳"""
+    if not GEMINI_API_KEY:
+        raise RuntimeError("未設定 GEMINI_API_KEY 環境變數")
+
+    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    last_err = ""
+    for model_name in models:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "temperature": 0.85,
+                "responseMimeType": "application/json"
+            }
+        }
+        for _ in range(2):
+            try:
+                r = requests.post(url, json=payload, timeout=45)
+                if r.status_code == 200:
+                    data = r.json()
+                    raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+                    cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip())
+                    return json.loads(cleaned)
+                last_err = f"HTTP {r.status_code}: {r.text[:200]}"
+            except Exception as e:
+                last_err = str(e)
+            time.sleep(2)
+    raise RuntimeError(f"Gemini API 呼叫失敗: {last_err}")
+
+
+def safe_eval_condition(df, cond_expr):
+    """安全沙盒條件過濾（僅允許欄位比較與邏輯運算，禁止函數呼叫與屬性存取）"""
+    if not cond_expr or not isinstance(cond_expr, str):
+        return pd.Series(False, index=df.index)
+    forbidden = ["__", "import", "exec", "eval", "open", "os.", "sys.", "lambda", "def ", "class "]
+    low = cond_expr.lower()
+    if any(tok in low for tok in forbidden):
+        raise ValueError(f"不安全的條件表達式: {cond_expr}")
+    mask = df.eval(cond_expr, engine="python")
+    return mask.fillna(False).astype(bool)
+
+
+def design_and_backtest_stock(df, past_titles):
+    """讓 Gemini 發想 1 個不重複個股策略並執行 2 年期等權重回測"""
+    available_cols = [
+        "ret_1d", "ret_3d", "ret_5d", "gap_pct", "body_pct", "range_pct",
+        "upper_shadow_pct", "lower_shadow_pct", "bias_ma5", "bias_ma20", "bias_ma60",
+        "vr1", "vr5", "vr20", "dist_high20", "dist_low20",
+        "foreign_lots", "trust_lots", "trust_3d_lots", "trust_5d_lots",
+        "foreign_3d_lots", "foreign_5d_lots", "next_gap_pct"
+    ]
+    past_text = "\n".join([f"- {t}" for t in past_titles[-40:]]) if past_titles else "（目前尚無歷史紀錄，這是第一次實驗）"
+
+    feedback_note = ""
+    for attempt in range(3):
+        prompt = f"""
+你是一位專精台股微結構的量化策略研究員。請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台股個股交易假說」，並轉化為可回測的 Pandas 條件表達式。
+
+【已測試過的歷史策略清單（嚴禁重複相同概念或指標組合）】：
+{past_text}
+
+【可用特徵欄位（T 日收盤資料，隔日 T+1 開盤進場，絕無未來函數）】：
+- 價格漲跌：ret_1d(當日漲跌幅%), ret_3d(3日累計%), ret_5d(5日累計%), gap_pct(當日跳空%), body_pct(實體K棒%), range_pct(振幅%), upper_shadow_pct(上影線%), lower_shadow_pct(下影線%)
+- 均線乖離：bias_ma5(5日乖離%), bias_ma20(月線乖離%), bias_ma60(季線乖離%)
+- 量能倍數：vr1(單日量比), vr5(5日均量比), vr20(20日均量比)
+- 位階距離：dist_high20(距20日高點%, 負值表示在下方), dist_low20(距20日低點%, 正值表示在上方)
+- 法人籌碼(張)：foreign_lots(外資單日), trust_lots(投信單日), trust_3d_lots(投信3日), trust_5d_lots(投信5日), foreign_3d_lots(外資3日), foreign_5d_lots(外資5日)
+- 隔日開盤過濾(可選)：next_gap_pct(T+1開盤跳空%, 例如放空過濾開高 next_gap_pct > 0 and next_gap_pct <= 4.5)
+
+{feedback_note}
+
+請嚴格輸出以下 JSON 格式（不要有多餘文字）：
+{{
+  "name": "簡短吸睛的策略名稱（15字內）",
+  "direction": "long 或 short",
+  "hold_days": 1 或 3 或 5,
+  "hypothesis": "一句話說明背後的台股籌碼或行為金融學假說（40字內）",
+  "condition_desc": "白話文進出場條件說明（50字內）",
+  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= ==，例如: (trust_3d_lots > 500) & (vr5 >= 1.5) & (bias_ma20 > 0) & (bias_ma20 < 8)"
+}}
+"""
+        idea = call_gemini_json(prompt)
+        expr = str(idea.get("pandas_expr", "")).strip()
+        direction = str(idea.get("direction", "long")).lower().strip()
+        hold_days = int(idea.get("hold_days", 1))
+        if hold_days not in (1, 3, 5):
+            hold_days = 1
+
+        try:
+            mask = safe_eval_condition(df, expr)
+            trades = df[mask].copy()
+            if len(trades) < 15:
+                feedback_note = f"⚠️ 上一次條件 `{expr}` 2年僅觸發 {len(trades)} 筆（樣本太少），請放寬數值門檻讓樣本數介於 30～800 筆之間。"
+                continue
+
+            ret_col = f"fwd_{hold_days}d_oc"
+            raw_ret = trades[ret_col].dropna()
+            if len(raw_ret) < 15:
+                feedback_note = "⚠️ 有效出場樣本不足，請調整條件。"
+                continue
+
+            # 扣除台股交易稅與手續費 0.25%，並加上單筆 5% 硬停損保護
+            if direction == "short":
+                net_ret = (-raw_ret - 0.25).clip(lower=-5.0)
+            else:
+                net_ret = (raw_ret - 0.25).clip(lower=-5.0)
+
+            trades_cnt = int(len(net_ret))
+            win_rate = round(float((net_ret > 0).mean() * 100), 1)
+            avg_ret = round(float(net_ret.mean()), 2)
+            total_ret = round(float(net_ret.sum()), 1)
+            passed = bool(win_rate >= 54.0 and avg_ret >= 0.25)
+
+            lesson_prompt = f"策略「{idea['name']}」({idea['hypothesis']}) 在台股2年回測共 {trades_cnt} 筆，勝率 {win_rate}%，單筆均報酬 {avg_ret:+.2f}%（扣0.25%成本）。請用1句繁體中文（35字內）總結我們從這次數據學到的市場規律："
+            lesson_res = call_gemini_json(f'{{"lesson": "請回覆 JSON 格式，欄位名稱為 lesson：{lesson_prompt}"}}')
+            lesson = str(lesson_res.get("lesson", "數據驗證完畢，持續累積因子觀察。")).strip()
+
+            return {
+                "type": "stock",
+                "name": idea["name"],
+                "direction": "做多" if direction == "long" else "放空",
+                "hold_days": hold_days,
+                "hypothesis": idea["hypothesis"],
+                "condition_desc": idea["condition_desc"],
+                "pandas_expr": expr,
+                "trades": trades_cnt,
+                "win_rate": win_rate,
+                "avg_ret": avg_ret,
+                "total_ret": total_ret,
+                "passed": passed,
+                "lesson": lesson
+            }
+        except Exception as e:
+            feedback_note = f"⚠️ 上一次運算式 `{expr}` 執行錯誤（{e}），請確保只使用指定欄位與 & | 括號語法。"
+
+    return None
+
+
+def design_and_backtest_futures(df, past_titles):
+    """讓 Gemini 發想 1 個不重複台指期策略並執行 2 年期回測"""
+    past_text = "\n".join([f"- {t}" for t in past_titles[-40:]]) if past_titles else "（目前尚無歷史紀錄，這是第一次實驗）"
+
+    feedback_note = ""
+    for attempt in range(3):
+        prompt = f"""
+你是一位專精台灣加權指數期貨（TX）的量化策略研究員。請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台指期日盤交易假說」，並轉化為可回測的 Pandas 條件表達式。
+
+【已測試過的歷史策略清單（嚴禁重複相同概念或指標組合）】：
+{past_text}
+
+【可用特徵欄位（T 日收盤資料，隔日 T+1 日盤開盤進場，絕無未來函數）】：
+- 期貨價格動能：ret_1d(當日漲跌幅%), ret_3d(3日漲跌幅%), gap_pct(當日跳空%), body_pts(當日實體點數), body_pct(實體%), range_pts(當日高低振幅點數), range_pct(振幅%), atr5_pct(5日平均振幅%)
+- 均線乖離：bias_ma5(5日線乖離%), bias_ma20(月線乖離%)
+- 量能倍數：vr1(單日量比), vr5(5日均量比)
+- 現貨三大法人(億元)：foreign_yi(外資當日買賣超億), trust_yi(投信當日買賣超億), foreign_3d_yi(外資3日累計億)
+- 隔日開盤過濾(可選)：next_gap_pct(T+1開盤跳空%)
+
+{feedback_note}
+
+請嚴格輸出以下 JSON 格式（不要有多餘文字）：
+{{
+  "name": "簡短吸睛的台指期策略名稱（15字內）",
+  "direction": "long 或 short",
+  "hold_days": 1 或 3 或 5,
+  "hypothesis": "一句話說明背後的指數動能或法人籌碼假說（40字內）",
+  "condition_desc": "白話文進出場條件說明（50字內）",
+  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= ==，例如: (foreign_yi < -150) & (ret_1d < -1.0) & (bias_ma20 > -3)"
+}}
+"""
+        idea = call_gemini_json(prompt)
+        expr = str(idea.get("pandas_expr", "")).strip()
+        direction = str(idea.get("direction", "long")).lower().strip()
+        hold_days = int(idea.get("hold_days", 1))
+        if hold_days not in (1, 3, 5):
+            hold_days = 1
+
+        try:
+            mask = safe_eval_condition(df, expr)
+            trades = df[mask].copy()
+            if len(trades) < 12:
+                feedback_note = f"⚠️ 上一次條件 `{expr}` 2年僅觸發 {len(trades)} 次（樣本太少），請放寬數值門檻讓交易次數介於 20～180 次之間。"
+                continue
+
+            pts_col = f"fwd_{hold_days}d_pts"
+            raw_pts = trades[pts_col].dropna()
+            if len(raw_pts) < 12:
+                feedback_note = "⚠️ 有效出場樣本不足，請調整條件。"
+                continue
+
+            # 扣除來回手續費、期交稅與滑價共 3 點，並設單筆 250 點硬停損
+            if direction == "short":
+                net_pts = (-raw_pts - 3.0).clip(lower=-250.0)
+            else:
+                net_pts = (raw_pts - 3.0).clip(lower=-250.0)
+
+            trades_cnt = int(len(net_pts))
+            win_rate = round(float((net_pts > 0).mean() * 100), 1)
+            avg_pts = round(float(net_pts.mean()), 1)
+            total_pts = round(float(net_pts.sum()), 0)
+            passed = bool(win_rate >= 54.0 and avg_pts >= 15.0)
+
+            lesson_prompt = f"台指期策略「{idea['name']}」({idea['hypothesis']}) 在2年回測共 {trades_cnt} 次，勝率 {win_rate}%，單筆均賺 {avg_pts:+.1f} 點（已扣3點成本）。請用1句繁體中文（35字內）總結這次數據給我們的啟示："
+            lesson_res = call_gemini_json(f'{{"lesson": "請回覆 JSON 格式，欄位名稱為 lesson：{lesson_prompt}"}}')
+            lesson = str(lesson_res.get("lesson", "台指期波動特性驗證完畢，持續觀察籌碼與振幅關係。")).strip()
+
+            return {
+                "type": "futures",
+                "name": idea["name"],
+                "direction": "做多" if direction == "long" else "放空",
+                "hold_days": hold_days,
+                "hypothesis": idea["hypothesis"],
+                "condition_desc": idea["condition_desc"],
+                "pandas_expr": expr,
+                "trades": trades_cnt,
+                "win_rate": win_rate,
+                "avg_pts": avg_pts,
+                "total_pts": int(total_pts),
+                "passed": passed,
+                "lesson": lesson
+            }
+        except Exception as e:
+            feedback_note = f"⚠️ 上一次運算式 `{expr}` 執行錯誤（{e}），請確保只使用指定欄位與 & | 括號語法。"
+
+    return None
+
+
+def send_telegram_report(today_str, total_count, stock_res, futures_res):
+    """推送每日 AI 策略研發實驗室學習日報至 Telegram"""
+    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        print("⚠️ 未設定 Telegram Token 或 Chat ID，跳過推播。")
+        return
+
+    lines = [
+        f"🧪 <b>AI 策略研發實驗室日報（{today_str}）</b>",
+        f"📚 累計已探索不重複假說：<b>{total_count}</b> 組",
+        "━━━━━━━━━━━━━━"
+    ]
+
+    if stock_res:
+        badge = "✅ 建議上架觀察" if stock_res["passed"] else "❌ 淘汰（累積經驗）"
+        lines.extend([
+            f"📈 <b>【個股實驗】{stock_res['name']}</b>（{stock_res['direction']}・抱{stock_res['hold_days']}日）",
+            f"💡 假說：{stock_res['hypothesis']}",
+            f"🔍 條件：<code>{stock_res['condition_desc']}</code>",
+            f"📊 2年實測：{stock_res['trades']} 筆｜勝率 <b>{stock_res['win_rate']}%</b>｜均報 <b>{stock_res['avg_ret']:+.2f}%</b>（累計 {stock_res['total_ret']:+.1f}%）",
+            f"🏷️ 判定：{badge}",
+            f"🧠 學習心得：{stock_res['lesson']}",
+            "━━━━━━━━━━━━━━"
+        ])
+
+    if futures_res:
+        badge = "✅ 建議上架觀察" if futures_res["passed"] else "❌ 淘汰（累積經驗）"
+        lines.extend([
+            f"⚡ <b>【台指期實驗】{futures_res['name']}</b>（{futures_res['direction']}・抱{futures_res['hold_days']}日）",
+            f"💡 假說：{futures_res['hypothesis']}",
+            f"🔍 條件：<code>{futures_res['condition_desc']}</code>",
+            f"📊 2年實測：{futures_res['trades']} 次｜勝率 <b>{futures_res['win_rate']}%</b>｜均賺 <b>{futures_res['avg_pts']:+.1f} 點</b>（累計 {futures_res['total_pts']:+d} 點）",
+            f"🏷️ 判定：{badge}",
+            f"🧠 學習心得：{futures_res['lesson']}"
+        ])
+
+    msg_text = "\n".join(lines)
+    url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+    try:
+        r = requests.post(url, json={"chat_id": TG_CHAT_ID, "text": msg_text, "parse_mode": "HTML"}, timeout=20)
+        if r.status_code == 200:
+            print("📨 Telegram 每日策略學習日報發送成功！")
+        else:
+            print(f"⚠️ Telegram 發送失敗: {r.text}")
+    except Exception as e:
+        print(f"⚠️ Telegram 發送異常: {e}")
+
+
+def main():
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    start_2y = (now_tw - timedelta(days=760)).strftime("%Y-%m-%d")
+
+    print(f"🚀 啟動每日 AI 雙策略研發實驗室 ({today_str})...")
+    history = load_history()
+    past_experiments = history.get("experiments", [])
+    past_titles = [f"{x.get('type')}: {x.get('name')} ({x.get('pandas_expr')})" for x in past_experiments]
+
+    # 1. 個股策略發想與回測
+    universe = get_stock_universe()
+    stock_df = build_stock_dataset(universe, start_2y, today_str)
+    stock_res = None
+    if not stock_df.empty:
+        stock_res = design_and_backtest_stock(stock_df, past_titles)
+        if stock_res:
+            stock_res["date"] = today_str
+            past_experiments.append(stock_res)
+            print(f"📈 個股實驗完成：{stock_res['name']} | 勝率 {stock_res['win_rate']}% | 均報 {stock_res['avg_ret']:+.2f}%")
+
+    # 2. 台指期策略發想與回測
+    futures_df = build_futures_dataset(start_2y, today_str)
+    futures_res = None
+    if not futures_df.empty:
+        futures_res = design_and_backtest_futures(futures_df, past_titles)
+        if futures_res:
+            futures_res["date"] = today_str
+            past_experiments.append(futures_res)
+            print(f"⚡ 台指期實驗完成：{futures_res['name']} | 勝率 {futures_res['win_rate']}% | 均賺 {futures_res['avg_pts']:+.1f} 點")
+
+    # 3. 儲存不重複歷史記憶庫並推播日報
+    history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+    history["experiments"] = past_experiments
+    save_history(history)
+
+    if stock_res or futures_res:
+        send_telegram_report(today_str, len(past_experiments), stock_res, futures_res)
+    else:
+        print("⚠️ 本次未產出有效實驗結果。")
+
+
+if __name__ == "__main__":
+    main()
