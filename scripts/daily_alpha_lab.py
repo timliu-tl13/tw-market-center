@@ -390,12 +390,15 @@ def build_futures_dataset(start_date, end_date):
 
 
 def resolve_available_gemini_models():
-    """自動探索可用純文字推理模型，嚴格排除 tts / audio / image / embedding 等專用模型"""
+    """自動探索可用純文字推理模型，嚴格排除已下線之 2.x 舊模型與非文字模型"""
     global _CACHED_MODELS
     if _CACHED_MODELS is not None:
         return _CACHED_MODELS
 
-    excluded_keywords = ("tts", "audio", "image", "vision", "embedding", "robotics", "computer-use", "aqa")
+    excluded_keywords = (
+        "tts", "audio", "image", "vision", "embedding",
+        "robotics", "computer-use", "aqa", "gemini-2.", "gemini-1."
+    )
     discovered = []
     try:
         list_url = f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_API_KEY}"
@@ -416,11 +419,8 @@ def resolve_available_gemini_models():
 
     priority_candidates = [
         "gemini-3.8-flash",
-        "gemini-3.5-flash",
-        "gemini-3.0-flash",
-        "gemini-2.5-flash",
+        "gemini-3.8-pro",
         "gemini-flash-latest",
-        "gemini-2.5-pro",
         "gemini-pro-latest"
     ]
     ordered = []
@@ -435,10 +435,10 @@ def resolve_available_gemini_models():
             ordered.append(d)
 
     if not ordered:
-        ordered = ["gemini-3.8-flash", "gemini-2.5-flash", "gemini-flash-latest"]
+        ordered = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-pro-latest"]
 
     print(f"🤖 偵測到可用純文字 Gemini 模型順序: {ordered[:4]}")
-    _CACHED_MODELS = ordered[:5]
+    _CACHED_MODELS = ordered[:4]
     return _CACHED_MODELS
 
 
@@ -457,9 +457,9 @@ def call_gemini_json(prompt):
                 "responseMimeType": "application/json"
             }
         }
-        for attempt in range(3):
+        for attempt in range(4):
             try:
-                r = requests.post(url, json=payload, timeout=60)
+                r = requests.post(url, json=payload, timeout=65)
                 if r.status_code == 200:
                     data = r.json()
                     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
@@ -469,11 +469,11 @@ def call_gemini_json(prompt):
                 if r.status_code == 404:
                     break
                 if r.status_code in (429, 500, 502, 503, 504):
-                    time.sleep(4 * (attempt + 1))
+                    time.sleep(5 * (attempt + 1))
                     continue
             except Exception as e:
                 last_err = f"[{model_name}] {str(e)}"
-            time.sleep(2)
+            time.sleep(3)
     raise RuntimeError(f"Gemini API 呼叫失敗: {last_err}")
 
 
