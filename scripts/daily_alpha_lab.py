@@ -3,18 +3,25 @@ import sys
 import json
 import time
 import re
+import base64
 from datetime import datetime, timedelta
 import requests
 import numpy as np
 import pandas as pd
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+ALPHA_LAB_PASSWORD = os.environ.get("ALPHA_LAB_PASSWORD", "").strip()
 
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
-HISTORY_PATH = "public/alpha_lab_history.json"
+INTERNAL_HISTORY_PATH = "data/alpha_lab_history.json"
+LEGACY_PUBLIC_HISTORY_PATH = "public/alpha_lab_history.json"
+ENCRYPTED_VAULT_PATH = "public/alpha_lab_vault.json"
 DASHBOARD_DATA_PATH = "public/market_dashboard_data.json"
 PROFILE_PATH = "data/researcher_profile.json"
 TX_1M_CACHE_PATH = "data/tx_1m_5y.parquet"
@@ -44,7 +51,6 @@ def sfloat(val, default=0.0):
 
 
 def load_researcher_profile():
-    """讀取合作夥伴（資深電子產業研究員/前投信經理人/自營操盤）個人背景與互補目標"""
     if os.path.exists(PROFILE_PATH):
         try:
             with open(PROFILE_PATH, "r", encoding="utf-8") as f:
@@ -60,27 +66,67 @@ def load_researcher_profile():
 
 
 def load_history():
-    if os.path.exists(HISTORY_PATH):
-        try:
-            with open(HISTORY_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    data.setdefault("experiments", [])
-                    data.setdefault("literature", [])
-                    return data
-        except Exception:
-            pass
+    """優先從後端私密路徑讀取，若無則從舊版 public 路徑無縫遷移"""
+    for path in [INTERNAL_HISTORY_PATH, LEGACY_PUBLIC_HISTORY_PATH]:
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        data.setdefault("experiments", [])
+                        data.setdefault("literature", [])
+                        return data
+            except Exception:
+                pass
     return {"updated_at": "", "experiments": [], "literature": []}
 
 
+def save_encrypted_vault(history_data):
+    """使用 PBKDF2-SHA256 + AES-256-GCM 將策略實驗室資料加密存為前端金庫檔"""
+    if not ALPHA_LAB_PASSWORD:
+        print("⚠️ 未設定 ALPHA_LAB_PASSWORD，跳過加密金庫輸出（請至 GitHub Secrets 新增此變數）。")
+        return
+
+    raw_bytes = json.dumps(history_data, ensure_ascii=False).encode("utf-8")
+    salt = os.urandom(16)
+    iv = os.urandom(12)
+    iterations = 150000
+
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=iterations,
+    )
+    key = kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))
+    aesgcm = AESGCM(key)
+    ciphertext = aesgcm.encrypt(iv, raw_bytes, None)
+
+    vault_payload = {
+        "v": 1,
+        "alg": "AES-256-GCM",
+        "kdf": "PBKDF2-SHA256",
+        "iter": iterations,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "iv": base64.b64encode(iv).decode("ascii"),
+        "ct": base64.b64encode(ciphertext).decode("ascii"),
+        "updated_at": history_data.get("updated_at", "")
+    }
+
+    os.makedirs(os.path.dirname(ENCRYPTED_VAULT_PATH), exist_ok=True)
+    with open(ENCRYPTED_VAULT_PATH, "w", encoding="utf-8") as f:
+        json.dump(vault_payload, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"🔐 軍事級 AES-256-GCM 加密金庫已更新：{ENCRYPTED_VAULT_PATH}")
+
+
 def save_history(history_data):
-    os.makedirs(os.path.dirname(HISTORY_PATH), exist_ok=True)
-    with open(HISTORY_PATH, "w", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(INTERNAL_HISTORY_PATH), exist_ok=True)
+    with open(INTERNAL_HISTORY_PATH, "w", encoding="utf-8") as f:
         json.dump(history_data, f, ensure_ascii=False, indent=2)
+    save_encrypted_vault(history_data)
 
 
 def calc_risk_metrics(pnl_series, all_trade_dates=None):
-    """計算最大回落(MDD)、單筆最慘虧損、獲利因子(PF)與年化夏普值(Sharpe)"""
     if pnl_series.empty:
         return 0.0, 0.0, 0.0, 0.0
 
@@ -164,7 +210,6 @@ def fetch_finmind(dataset, data_id="", start_date="", end_date=""):
 
 
 def build_stock_dataset(codes, start_date, end_date):
-    """建立個股 5 年期多因子特徵表（涵蓋 2021~2026 多空完整循環）"""
     print(f"📥 正在下載 {len(codes)} 檔代表性個股近 5 年歷史日K與三大法人數據...")
     all_frames = []
 
@@ -247,7 +292,6 @@ def build_stock_dataset(codes, start_date, end_date):
 
 
 def build_futures_dataset(start_date, end_date):
-    """建立台指期（TX）5 年期多因子特徵表（優先融合本地 1 分 K 日內特徵；若無則使用日盤完整特徵）"""
     print("📥 正在建立台指期（TX）近 5 年歷史多因子特徵表...")
     tx_df = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_date, end_date=end_date)
     if tx_df.empty:
@@ -307,7 +351,6 @@ def build_futures_dataset(start_date, end_date):
     df["fwd_3d_pts"] = df["close"].shift(-3) - df["next_open"]
     df["fwd_5d_pts"] = df["close"].shift(-5) - df["next_open"]
 
-    # 若本地已快取台指期 1 分 K，自動萃取日內早盤突破與日內損益欄位
     has_1m = False
     if os.path.exists(TX_1M_CACHE_PATH):
         try:
@@ -435,7 +478,6 @@ def safe_eval_condition(df, cond_expr):
 
 
 def study_classic_literature(past_literature, profile_text):
-    """每天研讀 3 則市場著名經典量化理論或論文，結合研究員背景建立共同知識庫"""
     past_lit_titles = [x.get("title", "") for x in past_literature[-60:]]
     past_text = "\n".join([f"- {t}" for t in past_lit_titles]) if past_lit_titles else "（目前尚無已讀文獻紀錄）"
 
@@ -511,7 +553,6 @@ def check_parameter_robustness(df, expr, direction, hold_days, is_futures=False,
 
 
 def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
-    """【策略 1/3】發想 1 個不重複高頻個股策略（偏重短線微結構/放空/逆向破除基本面定錨，5年 >= 250 筆）"""
     past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄）"
     lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in recent_lit[-9:]]) if recent_lit else "無"
     all_dates = sorted(df["date"].unique().tolist())
@@ -641,11 +682,6 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 
 
 def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode="swing", has_1m=False):
-    """
-    【策略 2/3 & 3/3】發想台指期策略：
-    - mode == 'swing'：台指期波段策略（持有 3 或 5 個交易日，捕捉法人籌碼與均線趨勢波段）
-    - mode == 'short_term'：台指期極短線策略（若具備 1 分 K 則測日內當沖 09:15~13:30，否則測 1 日隔日沖/反轉）
-    """
     past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄）"
     lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in recent_lit[-9:]]) if recent_lit else "無"
     all_dates = sorted(df["date"].unique().tolist())
@@ -829,7 +865,6 @@ def format_futures_card(res, title_prefix):
 
 
 def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_res, fut_swing_res, fut_short_res):
-    """推送每日經典理論導讀 ＋ 5年期三策略深度學習日報"""
     if lit_items:
         lit_lines = [
             f"📖 <b>【每日經典量化理論研讀】（{today_str}｜累計 {total_lit_cnt} 篇）</b>",
@@ -844,7 +879,6 @@ def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_
         send_telegram_text("\n".join(lit_lines), label="每日經典理論導讀")
         time.sleep(1)
 
-    # 第二則：個股策略（避免單則 Telegram 訊息超過 4096 字元被截斷，拆為個股篇與台指期雙策略篇）
     if stock_res:
         badge = "✅ 建議上架觀察" if stock_res["passed"] else "❌ 淘汰（累積經驗）"
         s_lines = [
@@ -865,7 +899,6 @@ def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_
         send_telegram_text("\n".join(s_lines), label="每日個股實驗日報")
         time.sleep(1)
 
-    # 第三則：台指期雙策略篇（波段 ＋ 極短線/日內）
     if fut_swing_res or fut_short_res:
         f_lines = [
             f"⚡ <b>AI 策略研發實驗室日報（{today_str}｜2/2 台指期雙策略篇）</b>",
@@ -880,7 +913,6 @@ def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_
 
 
 def send_weekly_digest():
-    """每週六早上 09:00：彙整過去 7 天內所有「建議上架觀察」的策略發送精選週報"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     week_ago_str = (now_tw - timedelta(days=7)).strftime("%Y-%m-%d")
@@ -932,7 +964,6 @@ def send_weekly_digest():
 
 
 def retest_past_experiments():
-    """【歷史策略重測模式】用最新 5 年完整多空數據重新回測所有歷史實驗紀錄，補齊 PF、夏普值與 MDD"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
@@ -945,7 +976,7 @@ def retest_past_experiments():
 
     print(f"🔄 啟動歷史策略 5 年期重測引擎（共 {len(exps)} 組）...")
     stock_df = build_stock_dataset(get_stock_universe(), start_5y, today_str)
-    futures_df, has_1m = build_futures_dataset(start_5y, today_str)
+    futures_df, _ = build_futures_dataset(start_5y, today_str)
 
     s_dates = sorted(stock_df["date"].unique().tolist()) if not stock_df.empty else []
     f_dates = sorted(futures_df["date"].unique().tolist()) if not futures_df.empty else []
@@ -1020,14 +1051,12 @@ def run_daily():
     past_literature = history.get("literature", [])
     past_titles = [f"{x.get('type')}/{x.get('subtype', '')}: {x.get('name')} ({x.get('pandas_expr')})" for x in past_experiments]
 
-    # 0. 每日研讀 3 則經典市場理論與策略
     new_lit = study_classic_literature(past_literature, profile_text)
     for item in new_lit:
         item["date"] = today_str
         past_literature.append(item)
     print(f"📖 今日完成研讀 {len(new_lit)} 則經典量化文獻（累計 {len(past_literature)} 篇）")
 
-    # 1. 策略一：個股短線/籌碼逆向策略（5年 >= 250 筆）
     universe = get_stock_universe()
     stock_df = build_stock_dataset(universe, start_5y, today_str)
     stock_res = None
@@ -1039,7 +1068,6 @@ def run_daily():
             past_titles.append(f"stock: {stock_res['name']} ({stock_res['pandas_expr']})")
             print(f"📈 [1/3 個股實驗完成] {stock_res['name']} | {stock_res['trades']}筆 | 勝率 {stock_res['win_rate']}% | PF {stock_res['profit_factor']}")
 
-    # 2. 策略二 & 三：台指期波段策略（抱3/5日）＋ 台指期極短線/日內策略（1日/日內）
     futures_df, has_1m = build_futures_dataset(start_5y, today_str)
     fut_swing_res = None
     fut_short_res = None
@@ -1081,5 +1109,7 @@ if __name__ == "__main__":
         send_weekly_digest()
     elif mode == "retest":
         retest_past_experiments()
+    elif mode == "encrypt_only":
+        save_history(load_history())
     else:
         run_daily()
