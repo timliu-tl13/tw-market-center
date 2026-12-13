@@ -12,6 +12,7 @@ FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 OUTPUT_PATH = "public/market_dashboard_data.json"
 SECTOR_MAP_PATH = "scripts/sector_mapping.json"
+REV_CACHE_PATH = "data/monthly_revenue_5y.parquet"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
@@ -105,7 +106,7 @@ def fetch_official_it_holding_pct():
 
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含單月營收追蹤＋事件狙擊雷達）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（接通5年營收快取庫＋事件狙擊雷達）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -288,7 +289,7 @@ def main():
         market_summary["dealer_net"] = round(d_net, 2)
         market_summary["inst_total"] = round(f_net + t_net + d_net, 2)
 
-    # 7. 近 5 日成交量（含單日量比 vr1 與 5日均量比 vr5）與當沖比
+    # 7. 近 5 日成交量與當沖比
     dt_map = {}
     vr5_map = {}
     vr1_map = {}
@@ -336,7 +337,7 @@ def main():
     old_hold_map = {str(x.get("c", "")).strip(): sfloat(x.get("hold")) for x in existing_data.get("it_streak", []) if sfloat(x.get("hold")) > 0}
     print(f"📊 載入官方投信持股比率資料: {len(hold_map)} 檔")
 
-    # 9. 單日全市場查詢今日三大法人買賣超（同步記錄個股外資買賣超張數供事件狙擊雷達使用）
+    # 9. 單日全市場查詢今日三大法人買賣超
     inst_top = existing_data.get("inst_top", {"foreign_buy": [], "foreign_sell": [], "trust_buy": [], "trust_sell": []})
     twse_f_amt, twse_t_amt, tpex_f_amt, tpex_t_amt = [], [], [], []
     today_it_buyers = []
@@ -381,7 +382,7 @@ def main():
         inst_top["trust_buy"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1], reverse=True)[:10], sorted(tpex_t_amt, key=lambda x: x[1], reverse=True)[:10])
         inst_top["trust_sell"] = zip_top10_amt(sorted(twse_t_amt, key=lambda x: x[1])[:10], sorted(tpex_t_amt, key=lambda x: x[1])[:10])
 
-    # 10. 投信連買認養清單 & 投信剛買（近60日無買賣超）
+    # 10. 投信連買認養清單 & 投信剛買
     fresh_candidates = []
     streak_candidates = []
 
@@ -440,7 +441,7 @@ def main():
                 lots_d = float((grp["buy"] - grp["sell"]).sum()) / 1000.0
                 trust_5d_amt_map[code] = trust_5d_amt_map.get(code, 0) + int(round(lots_d * stocks_map[code]["p"]))
 
-    # 12. 融資融券與高券資比軋空潛力（> 30%）
+    # 12. 融資融券與高券資比軋空潛力
     margin_map = {}
     sd_short_live = []
     mg_5d_df = fetch_finmind("TaiwanStockMarginPurchaseShortSale", start_date=recent_5_days[0], end_date=latest_date)
@@ -544,7 +545,7 @@ def main():
                 m_top_liq = sorted(gainers, key=lambda x: x["m_curr"], reverse=True)[:25]
                 m_bot_liq = sorted(losers, key=lambda x: x["m_curr"])[:25]
 
-    # 14. 主力分點深度掃描 ＋ 事件狙擊雷達（Event Sniper：《高檔爆量長影主力倒貨空》）
+    # 14. 主力分點深度掃描 ＋ 事件狙擊雷達（《高檔爆量長影主力倒貨空》）
     candidate_list = sorted(
         [
             s for s in stocks_map.values()
@@ -600,7 +601,6 @@ def main():
             upper_shadow_pct = round((high_p - max(open_p, close_p)) / prev_p * 100, 2) if prev_p > 0 else 0.0
             f_lots = foreign_lots_today_map.get(code, 0.0)
 
-            # 事件狙擊雷達：《高檔爆量長影主力倒貨空》（5年實測勝率61.3% / 均報+1.52% / PF 2.01 / 抱3日）
             if (
                 dist_high20 >= -3.0
                 and bias_ma20 > 8.0
@@ -756,11 +756,12 @@ def main():
         except Exception as e:
             print(f"⚠️ 細產業週月報酬計算警告: {e}")
 
-    # 16. 單月營收全市場追蹤
+    # 16. 單月營收全市場追蹤（優先讀取本地 5 年營收快取庫＋僅抓最新 45 天增量）
     monthly_revenue = existing_data.get("monthly_revenue", {
         "target_ym": "",
         "latest_ann_date": "",
         "is_before_10th": now_tw.day <= 10,
+        "total_reported": 0,
         "daily_new_ath": [],
         "daily_new_mom": [],
         "daily_new_yoy": [],
@@ -769,20 +770,46 @@ def main():
         "stock_map": {}
     })
 
-    rev_start_str = (dt_latest - timedelta(days=1850)).strftime("%Y-%m-%d")
-    df_rev = fetch_finmind("TaiwanStockMonthRevenue", start_date=rev_start_str, end_date=latest_date)
-    if not df_rev.empty and "revenue" in df_rev.columns:
+    cached_rev_df = pd.DataFrame()
+    if os.path.exists(REV_CACHE_PATH):
+        try:
+            cached_rev_df = pd.read_parquet(REV_CACHE_PATH)
+            print(f"📂 已載入本地 5 年單月營收快取庫：{len(cached_rev_df):,} 筆")
+        except Exception:
+            cached_rev_df = pd.DataFrame()
+
+    inc_start = (dt_latest - timedelta(days=45)).strftime("%Y-%m-%d") if not cached_rev_df.empty else (dt_latest - timedelta(days=400)).strftime("%Y-%m-%d")
+    df_rev_new = fetch_finmind("TaiwanStockMonthRevenue", start_date=inc_start, end_date=latest_date)
+
+    rev_frames = []
+    if not cached_rev_df.empty:
+        rev_frames.append(cached_rev_df)
+    if not df_rev_new.empty:
+        rev_frames.append(df_rev_new)
+
+    if rev_frames:
+        df_rev = pd.concat(rev_frames, ignore_index=True)
         df_rev["code"] = df_rev["stock_id"].astype(str).str.strip()
-        df_rev = df_rev[df_rev["code"].isin(stocks_map.keys())].copy()
         df_rev["rev_num"] = df_rev["revenue"].apply(sfloat)
+        df_rev["ry"] = df_rev["revenue_year"].apply(sint)
+        df_rev["rm"] = df_rev["revenue_month"].apply(sint)
+        df_rev["ann_date"] = df_rev["date"].astype(str).str.strip()
         df_rev = df_rev[df_rev["rev_num"] > 0].copy()
+        df_rev = df_rev.sort_values("ann_date").drop_duplicates(subset=["code", "ry", "rm"], keep="last").reset_index(drop=True)
 
+        # 若有新增資料，同步回寫本地 Parquet 快取庫
+        if not df_rev_new.empty and os.path.exists(os.path.dirname(REV_CACHE_PATH)):
+            try:
+                save_df = df_rev[["code", "ann_date", "rev_num", "ry", "rm"]].rename(
+                    columns={"code": "stock_id", "ann_date": "date", "rev_num": "revenue", "ry": "revenue_year", "rm": "revenue_month"}
+                )
+                save_df.to_parquet(REV_CACHE_PATH, index=False, compression="snappy")
+            except Exception:
+                pass
+
+        df_rev = df_rev[df_rev["code"].isin(stocks_map.keys())].copy()
         if not df_rev.empty:
-            df_rev["ry"] = df_rev["revenue_year"].apply(sint)
-            df_rev["rm"] = df_rev["revenue_month"].apply(sint)
             df_rev["ym_key"] = df_rev["ry"] * 100 + df_rev["rm"]
-            df_rev["ann_date"] = df_rev["date"].astype(str).str.strip()
-
             latest_ym_key = int(df_rev["ym_key"].max())
             target_y = latest_ym_key // 100
             target_m = latest_ym_key % 100
@@ -867,19 +894,20 @@ def main():
                 reverse=True
             )[:25]
 
-            monthly_revenue = {
-                "target_ym": target_ym_str,
-                "latest_ann_date": latest_ann_date,
-                "is_before_10th": is_before_10th,
-                "total_reported": len(curr_rev_df),
-                "daily_new_ath": daily_new_ath,
-                "daily_new_mom": daily_new_mom,
-                "daily_new_yoy": daily_new_yoy,
-                "top_mom": top_mom,
-                "top_yoy": top_yoy,
-                "stock_map": rev_stock_map
-            }
-            print(f"💰 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_rev_df)} 檔")
+            if len(curr_rev_df) > 0:
+                monthly_revenue = {
+                    "target_ym": target_ym_str,
+                    "latest_ann_date": latest_ann_date,
+                    "is_before_10th": is_before_10th,
+                    "total_reported": len(curr_rev_df),
+                    "daily_new_ath": daily_new_ath,
+                    "daily_new_mom": daily_new_mom,
+                    "daily_new_yoy": daily_new_yoy,
+                    "top_mom": top_mom,
+                    "top_yoy": top_yoy,
+                    "stock_map": rev_stock_map
+                }
+                print(f"💰 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_rev_df)} 檔（5年歷史新高精準比對完畢）")
 
     active_v7 = v7_stocks if len(v7_stocks) > 0 else existing_data.get("v7_stocks", [])
     v7_trade_date = actual_chip_date if len(v7_stocks) > 0 else existing_data.get("v7_trade_date", latest_date)
