@@ -58,11 +58,14 @@ def load_researcher_profile():
                 return (
                     f"合作夥伴背景：{p.get('name', '')}，資工系畢業，具備 6 年以上投顧/投信研究員、投信基金經理人、自營商操盤手經歷，"
                     f"現任優式資本研究員（精通半導體、PCB 到電子中下游全產業）。\n"
-                    f"核心互補目標：刻意打破基本面研究員容易被產業前景定錨的慣性，專注補足「短線/日內微結構、籌碼派發、逆向與放空策略」！"
+                    f"核心資產配置與策略要求：\n"
+                    f"1. 平常現貨部位多以個股多頭為主，因此台指期策略（不論日內或波段）必須全面「偏重放空」作為對沖與空方 Alpha；\n"
+                    f"2. 台指期放空必須針對空方特有的不對稱微結構設計（如外資大賣誘多高點、急跌破線停損潮），嚴禁將多頭條件直接加負號反轉；\n"
+                    f"3. 追求高賺賠比（台指期賺賠比目標 >= 3:1），並引用經典金融理論來背書或反駁假說。"
                 )
         except Exception:
             pass
-    return "合作夥伴為具備 6 年以上投信經理人與自營操盤經驗的電子全產業研究員，希望補足短線微結構與放空策略，打破基本面定錨盲點。"
+    return "合作夥伴為具備 6 年以上投信經理人與自營操盤經驗的電子全產業研究員，台指期策略偏重放空對沖，追求 3:1 高賺賠比。"
 
 
 def load_history():
@@ -81,9 +84,8 @@ def load_history():
 
 
 def save_encrypted_vault(history_data):
-    """使用 PBKDF2-SHA256 + AES-256-GCM 將策略實驗室資料加密存為前端金庫檔"""
     if not ALPHA_LAB_PASSWORD:
-        print("⚠️ 未設定 ALPHA_LAB_PASSWORD，跳過加密金庫輸出（請至 GitHub Secrets 新增此變數）。")
+        print("⚠️ 未設定 ALPHA_LAB_PASSWORD，跳過加密金庫輸出。")
         return
 
     raw_bytes = json.dumps(history_data, ensure_ascii=False).encode("utf-8")
@@ -126,20 +128,28 @@ def save_history(history_data):
 
 
 def calc_risk_metrics(pnl_series, all_trade_dates=None):
+    """計算最大回落(MDD)、單筆最慘虧損、獲利因子(PF)、年化夏普(Sharpe)與賺賠比(Payoff Ratio)"""
     if pnl_series.empty:
-        return 0.0, 0.0, 0.0, 0.0
+        return 0.0, 0.0, 0.0, 0.0, 0.0
 
     cum_pnl = pnl_series.cumsum()
     running_peak = cum_pnl.cummax()
     max_dd = float((running_peak - cum_pnl).max())
     worst_single = float(pnl_series.min())
 
-    gross_win = float(pnl_series[pnl_series > 0].sum())
-    gross_loss = float(abs(pnl_series[pnl_series < 0].sum()))
+    wins = pnl_series[pnl_series > 0]
+    losses = pnl_series[pnl_series < 0]
+    gross_win = float(wins.sum())
+    gross_loss = float(abs(losses.sum()))
+
     if gross_loss > 0:
         profit_factor = round(gross_win / gross_loss, 2)
     else:
         profit_factor = 9.99 if gross_win > 0 else 0.0
+
+    avg_win = float(wins.mean()) if not wins.empty else 0.0
+    avg_loss = float(abs(losses.mean())) if not losses.empty else 0.0
+    payoff_ratio = round(avg_win / avg_loss, 2) if avg_loss > 0 else (9.99 if avg_win > 0 else 0.0)
 
     if all_trade_dates is not None and len(all_trade_dates) > 20:
         full_daily = pnl_series.reindex(all_trade_dates, fill_value=0.0)
@@ -150,7 +160,57 @@ def calc_risk_metrics(pnl_series, all_trade_dates=None):
         trades_per_year = max(len(pnl_series) / 5.0, 1.0)
         sharpe = round(float(pnl_series.mean()) / std_val * np.sqrt(trades_per_year), 2) if std_val > 1e-8 else 0.0
 
-    return max_dd, worst_single, profit_factor, sharpe
+    return max_dd, worst_single, profit_factor, sharpe, payoff_ratio
+
+
+def evaluate_strategy_tier(is_futures, win_rate, payoff_ratio, profit_factor, sharpe, avg_val, total_val, max_dd):
+    """
+    5 大核心標準分級評估（個股與台指期分開評分）：
+    - 滿足 4~5 項：建議上架觀察（passed=True, tier='passed'）
+    - 滿足 2~3 項：待評估／可深入（passed=False, tier='review'）
+    - 滿足 0~1 項：淘汰（passed=False, tier='rejected'）
+    """
+    checks = []
+    if is_futures:
+        # 台指期標準（重視 3:1 高賺賠比與風控）
+        if win_rate >= 48.0:
+            checks.append("勝率≥48%")
+        if payoff_ratio >= 3.0:
+            checks.append("賺賠比≥3:1")
+        if profit_factor >= 1.30:
+            checks.append("PF≥1.30")
+        if sharpe >= 0.85:
+            checks.append("夏普≥0.85")
+        if avg_val >= 12.0 and (total_val <= 0 or max_dd <= total_val * 0.45):
+            checks.append("期望值與MDD達標")
+    else:
+        # 個股短線標準
+        if win_rate >= 54.0:
+            checks.append("勝率≥54%")
+        if payoff_ratio >= 1.35:
+            checks.append("賺賠比≥1.35")
+        if profit_factor >= 1.30:
+            checks.append("PF≥1.30")
+        if sharpe >= 0.90:
+            checks.append("夏普≥0.90")
+        if avg_val >= 0.25 and (total_val <= 0 or max_dd <= total_val * 0.45):
+            checks.append("期望值與MDD達標")
+
+    score = len(checks)
+    if score >= 4:
+        tier = "passed"
+        passed = True
+        label = f"✅ 建議上架觀察（{score}/5 達標：{'、'.join(checks)}）"
+    elif score >= 2:
+        tier = "review"
+        passed = False
+        label = f"🔍 待評估／可深入（{score}/5 達標：{'、'.join(checks)}）"
+    else:
+        tier = "rejected"
+        passed = False
+        label = f"❌ 淘汰（{score}/5 達標）"
+
+    return passed, tier, score, checks, label
 
 
 def perturb_expression(expr, scale=0.8):
@@ -329,6 +389,7 @@ def build_futures_dataset(start_date, end_date):
     df["body_pct"] = (df["close"] - df["open"]) / df["open"] * 100.0
     df["range_pts"] = df["max"] - df["min"]
     df["range_pct"] = (df["max"] - df["min"]) / df["prev_close"] * 100.0
+    df["upper_shadow_pts"] = df["max"] - df[["open", "close"]].max(axis=1)
 
     df["ma5"] = df["close"].rolling(5).mean()
     df["ma10"] = df["close"].rolling(10).mean()
@@ -390,7 +451,6 @@ def build_futures_dataset(start_date, end_date):
 
 
 def resolve_available_gemini_models():
-    """自動探索可用純文字推理模型，嚴格排除已下線之 2.x 舊模型與非文字模型"""
     global _CACHED_MODELS
     if _CACHED_MODELS is not None:
         return _CACHED_MODELS
@@ -495,7 +555,7 @@ def study_classic_literature(past_literature, profile_text):
     prompt = f"""
 {profile_text}
 
-請從全球著名的金融市場論文、經典量化交易書籍（如 Jegadeesh & Titman 動能效應、De Bondt & Thaler 過度反應均值回歸、Connors 短線反轉、Tobias Moskowitz 時間序列動能、Larry Williams 波動率突破、Chan 統計套利、海龜交易法則、開盤區間突破 ORB、台股籌碼派發與短線放空微結構研究等）中，挑選出 **3 則與下列已讀清單完全不重複** 的經典理論或策略，整理成精煉實戰筆記。
+請從全球著名的金融市場論文、經典量化交易書籍（如 Jegadeesh & Titman 動能效應、De Bondt & Thaler 過度反應均值回歸、Connors 短線反轉、Tobias Moskowitz 時間序列動能、Larry Williams 波動率突破、Chan 統計套利、海龜交易法則、開盤區間突破 ORB、台股籌碼派發與空方不對稱波動研究等）中，挑選出 **3 則與下列已讀清單完全不重複** 的經典理論或策略，整理成精煉實戰筆記，供後續策略發想直接引用作為理論背書或反駁依據。
 
 【已讀文獻清單（嚴禁重複）】：
 {past_text}
@@ -504,7 +564,7 @@ def study_classic_literature(past_literature, profile_text):
 {{
   "items": [
     {{
-      "title": "經典理論或策略名稱（含作者/年份，20字內）",
+      "title": "經典理論或策略名稱（含作者/年份，22字內）",
       "core_insight": "核心原理與市場微結構依據（55字內）",
       "tw_application": "轉化為台股或台指期可測試的具體因子靈感（50字內）"
     }},
@@ -565,7 +625,7 @@ def check_parameter_robustness(df, expr, direction, hold_days, is_futures=False,
 
 def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
     past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄）"
-    lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in recent_lit[-9:]]) if recent_lit else "無"
+    lit_context = "\n".join([f"- {x['title']}：{x['core_insight']} -> {x['tw_application']}" for x in recent_lit[-12:]]) if recent_lit else "無"
     all_dates = sorted(df["date"].unique().tolist())
 
     feedback_note = ""
@@ -578,7 +638,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 【重要頻率要求】：
 過去 5 年約 1,220 個交易日，策略必須具備實戰週轉率（**5 年總交易筆數必須介於 250 筆 ～ 2,500 筆之間，約平均每週至少進場 1 次**）。
 
-【最近研讀的經典量化理論靈感】：
+【已納入大腦的經典量化理論庫（請在假說與心得中明確引用其中理論來支持或反駁市場直覺）】：
 {lit_context}
 
 【已測試過的歷史策略清單（嚴禁重複）】：
@@ -599,6 +659,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
   "name": "簡短吸睛的策略名稱（15字內）",
   "direction": "long 或 short",
   "hold_days": 1 或 3 或 5,
+  "cited_theory": "引用的經典理論名稱",
   "hypothesis": "一句話說明背後的台股籌碼或行為金融學假說（45字內）",
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
@@ -634,7 +695,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 trades["net_ret"] = (trades[ret_col] - 0.25).clip(lower=-5.0)
 
             daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index()
-            max_dd_pct, _, pf_val, sharpe_val = calc_risk_metrics(daily_port_ret, all_dates)
+            max_dd_pct, _, pf_val, sharpe_val, payoff_val = calc_risk_metrics(daily_port_ret, all_dates)
             worst_trade_pct = round(float(trades["net_ret"].min()), 2)
             robustness_text = check_parameter_robustness(df, expr, direction, hold_days, is_futures=False)
 
@@ -644,18 +705,28 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
             avg_ret = round(float(trades["net_ret"].mean()), 2)
             total_ret = round(float(daily_port_ret.sum()), 1)
             max_dd_pct = round(max_dd_pct, 1)
-            passed = bool(win_rate >= 53.5 and avg_ret >= 0.20 and pf_val >= 1.25 and sharpe_val >= 0.85)
+
+            passed, tier, score, checks, tier_label = evaluate_strategy_tier(
+                is_futures=False,
+                win_rate=win_rate,
+                payoff_ratio=payoff_val,
+                profit_factor=pf_val,
+                sharpe=sharpe_val,
+                avg_val=avg_ret,
+                total_val=total_ret,
+                max_dd=max_dd_pct
+            )
 
             lesson_prompt = f"""
 {profile_text}
-策略「{idea['name']}」({idea['hypothesis']})
+策略「{idea['name']}」({idea['hypothesis']})，引用理論：{idea.get('cited_theory', '')}
 參數依據：{idea.get('param_rationale', '')}
-5年實測結果：共 {trades_cnt} 筆（涵蓋 {active_days} 個交易日），勝率 {win_rate}%，單筆均報 {avg_ret:+.2f}%，獲利因子 PF {pf_val}，年化夏普 {sharpe_val}，最大累計回落 -{max_dd_pct:.1f}%。
-鄰域參數穩健度測試：{robustness_text}
+5年實測結果：共 {trades_cnt} 筆（{active_days}日），勝率 {win_rate}%，賺賠比 {payoff_val}:1，單筆均報 {avg_ret:+.2f}%，PF {pf_val}，年化夏普 {sharpe_val}，MDD -{max_dd_pct:.1f}%。
+鄰域參數穩健度：{robustness_text}
 
-請寫出一段「深度量化學習心得」（130～180字繁體中文），幫助一位基本面研究員出身的操盤手理解：
-1. 數據揭露的台股短線微結構真相（如何打破基本面思維盲點）；
-2. 參數鄰域敏感度是否穩健；
+請寫出一段「深度量化學習心得」（130～180字繁體中文），必須涵蓋：
+1. 結合所引用的經典金融理論，說明數據如何驗證或反駁基本面研究員的市場直覺；
+2. 參數鄰域敏感度與賺賠比結構評估；
 3. 實盤改良建議。
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
 """
@@ -669,6 +740,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 "name": idea["name"],
                 "direction": "做多" if direction == "long" else "放空",
                 "hold_days": hold_days,
+                "cited_theory": idea.get("cited_theory", ""),
                 "hypothesis": idea["hypothesis"],
                 "condition_desc": idea["condition_desc"],
                 "param_rationale": idea.get("param_rationale", ""),
@@ -677,6 +749,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 "trades": trades_cnt,
                 "active_days": active_days,
                 "win_rate": win_rate,
+                "payoff_ratio": payoff_val,
                 "avg_ret": avg_ret,
                 "total_ret": total_ret,
                 "max_dd": max_dd_pct,
@@ -684,6 +757,9 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 "profit_factor": pf_val,
                 "sharpe": sharpe_val,
                 "passed": passed,
+                "tier": tier,
+                "score": score,
+                "tier_label": tier_label,
                 "lesson": deep_lesson
             }
         except Exception as e:
@@ -693,20 +769,25 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 
 
 def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode="swing", has_1m=False):
+    """
+    發想台指期策略（全面偏重放空對沖個股多頭部位，並設計空方專屬不對稱微結構）：
+    - mode == 'swing'：台指期波段放空策略（持有 3 或 5 個交易日）
+    - mode == 'short_term'：台指期極短線放空策略（1 日或日內 09:15-13:30）
+    """
     past_text = "\n".join([f"- {t}" for t in past_titles[-45:]]) if past_titles else "（目前尚無歷史紀錄）"
-    lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in recent_lit[-9:]]) if recent_lit else "無"
+    lit_context = "\n".join([f"- {x['title']}：{x['core_insight']} -> {x['tw_application']}" for x in recent_lit[-12:]]) if recent_lit else "無"
     all_dates = sorted(df["date"].unique().tolist())
 
     is_swing = mode == "swing"
     use_intraday_1m = (not is_swing) and has_1m and ("intraday_0915_1330_pts" in df.columns)
 
     role_desc = (
-        "「台指期波段趨勢策略（持有 3 或 5 個交易日，捕捉大盤中期動能與三大法人籌碼趨勢）」"
+        "「台指期波段放空避險策略（direction 必須為 short，持有 3 或 5 個交易日，專門捕捉外資現貨大賣卻高檔誘多、跌破均線引發多殺多停損潮等空方不對稱下跌段）」"
         if is_swing
         else (
-            "「台指期日內當沖策略（09:15 進場、13:30 收盤前平倉不留倉，結合早盤 30 分鐘開盤區間 orb30 與前一日法人籌碼）」"
+            "「台指期日內放空當沖策略（direction 必須為 short，09:15 進場、13:30 平倉，捕捉早盤無力過高誘多出貨或跳空開高量縮反轉）」"
             if use_intraday_1m
-            else "「台指期極短線策略（持有 1 個交易日：隔日開盤進場、當日收盤平倉不留倉，捕捉隔夜跳空過度反應或單日動能）」"
+            else "「台指期極短線放空策略（direction 必須為 short，持有 1 個交易日：隔日開盤空、當日收盤補，捕捉隔夜跳空過度反應或長上影線派發後的隔日補跌）」"
         )
     )
     hold_rule = "3 或 5" if is_swing else "1"
@@ -723,17 +804,19 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 
 請提出 1 個**全新、與過去歷史紀錄完全不重複**的{role_desc}，並轉化為可回測的 Pandas 條件表達式。
 
-【重要頻率要求】：
-過去 5 年共有約 1,220 個交易日，策略必須具備足夠的實戰出手頻率（**5 年交易次數必須介於 180 次 ～ 600 次之間，約平均每週出手 1 次**）。
+【核心設計鐵律（務必遵守）】：
+1. **方向強制為放空（`"direction": "short"`）**：因為研究員平常持有個股多頭部位，需要台指期空方策略對沖大盤系統性風險並賺取下跌波動。
+2. **空方不對稱邏輯**：嚴禁把多頭指標直接加負號反轉！請針對「急跌緩漲、外資現貨調節卻硬拉期貨誘多、長上影線出貨、乖離過熱後首根轉弱」等空方專屬微結構設計，追求 **3:1 以上高賺賠比**。
+3. **樣本頻率**：過去 5 年約 1,220 個交易日，**5 年交易次數必須介於 120 次 ～ 600 次之間**。
 
-【最近研讀的經典量化理論靈感】：
+【已納入大腦的經典量化理論庫（請引用其中理論支持或反駁假說）】：
 {lit_context}
 
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
 【可用特徵欄位（T 日收盤資料，絕無未來函數）】：
-- 期貨價格動能：ret_1d(當日漲跌幅%), ret_3d(3日漲跌幅%), gap_pct(當日跳空%), body_pts(當日實體點數), body_pct(實體%), range_pts(當日高低振幅點數), range_pct(振幅%), atr5_pct(5日平均振幅%)
+- 期貨價格動能：ret_1d(當日漲跌幅%), ret_3d(3日漲跌幅%), gap_pct(當日跳空%), body_pts(當日實體點數), body_pct(實體%), range_pts(當日高低振幅點數), range_pct(振幅%), upper_shadow_pts(上影線點數), atr5_pct(5日平均振幅%)
 - 均線乖離：bias_ma5(5日線乖離%), bias_ma20(月線乖離%)
 - 量能倍數：vr1(單日量比), vr5(5日均量比)
 - 現貨三大法人(億元)：foreign_yi(外資當日買賣超億), trust_yi(投信當日買賣超億), foreign_3d_yi(外資3日累計億)
@@ -743,10 +826,11 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 
 請嚴格輸出以下 JSON 格式（不要有多餘文字）：
 {{
-  "name": "簡短吸睛的台指期策略名稱（15字內）",
-  "direction": "long 或 short",
+  "name": "簡短吸睛的台指期放空策略名稱（15字內）",
+  "direction": "short",
   "hold_days": {hold_rule},
-  "hypothesis": "一句話說明背後的指數動能或法人籌碼假說（45字內）",
+  "cited_theory": "引用的經典理論名稱",
+  "hypothesis": "一句話說明背後的空方不對稱微結構或法人籌碼假說（45字內）",
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
   "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= =="
@@ -754,7 +838,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 """
         idea = call_gemini_json(prompt)
         expr = str(idea.get("pandas_expr", "")).strip()
-        direction = str(idea.get("direction", "long")).lower().strip()
+        direction = "short"
         hold_days = int(idea.get("hold_days", 3 if is_swing else 1))
         if is_swing and hold_days not in (3, 5):
             hold_days = 3
@@ -764,26 +848,24 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
         try:
             mask = safe_eval_condition(df, expr)
             trades = df[mask].copy()
-            if len(trades) < 180:
+            if len(trades) < 120:
                 feedback_note = (
-                    f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次，未達「5年至少 180 次（每週約1次）」標準！"
-                    f"請放寬門檻數值，讓 5 年交易次數落在 180～600 次之間。"
+                    f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次，未達「5年至少 120 次」實戰標準！"
+                    f"請適度放寬門檻數值，讓 5 年交易次數落在 120～600 次之間。"
                 )
                 continue
 
             pts_col = "intraday_0915_1330_pts" if use_intraday_1m else f"fwd_{hold_days}d_pts"
             trades = trades.dropna(subset=[pts_col]).sort_values("date").copy()
-            if len(trades) < 180:
-                feedback_note = "⚠️ 有效出場樣本不足 180 次，請放寬條件。"
+            if len(trades) < 120:
+                feedback_note = "⚠️ 有效出場樣本不足 120 次，請放寬條件。"
                 continue
 
-            if direction == "short":
-                trades["net_pts"] = (-trades[pts_col] - 3.0).clip(lower=-250.0)
-            else:
-                trades["net_pts"] = (trades[pts_col] - 3.0).clip(lower=-250.0)
+            # 放空損益計算（扣 3 點滑價與手續費，單筆停損上限 150 點以追求高賺賠比）
+            trades["net_pts"] = (-trades[pts_col] - 3.0).clip(lower=-150.0)
 
             daily_pts = trades.set_index("date")["net_pts"]
-            max_dd_pts, worst_trade_pts, pf_val, sharpe_val = calc_risk_metrics(daily_pts, all_dates)
+            max_dd_pts, worst_trade_pts, pf_val, sharpe_val, payoff_val = calc_risk_metrics(daily_pts, all_dates)
             robustness_text = check_parameter_robustness(
                 df, expr, direction, hold_days, is_futures=True, is_intraday=use_intraday_1m
             )
@@ -794,33 +876,44 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             total_pts = int(round(float(trades["net_pts"].sum()), 0))
             max_dd_pts = int(round(max_dd_pts, 0))
             worst_trade_pts = int(round(worst_trade_pts, 0))
-            passed = bool(win_rate >= 53.5 and avg_pts >= 12.0 and pf_val >= 1.25 and sharpe_val >= 0.85)
+
+            passed, tier, score, checks, tier_label = evaluate_strategy_tier(
+                is_futures=True,
+                win_rate=win_rate,
+                payoff_ratio=payoff_val,
+                profit_factor=pf_val,
+                sharpe=sharpe_val,
+                avg_val=avg_pts,
+                total_val=total_pts,
+                max_dd=max_dd_pts
+            )
 
             hold_label = "日內09:15-13:30" if use_intraday_1m else f"抱{hold_days}日"
             lesson_prompt = f"""
 {profile_text}
-台指期策略「{idea['name']}」({idea['hypothesis']})，週期：{hold_label}
+台指期放空策略「{idea['name']}」({idea['hypothesis']})，週期：{hold_label}，引用理論：{idea.get('cited_theory', '')}
 參數依據：{idea.get('param_rationale', '')}
-5年實測結果：共 {trades_cnt} 次，勝率 {win_rate}%，單筆均賺 {avg_pts:+.1f} 點，獲利因子 PF {pf_val}，年化夏普 {sharpe_val}，最大累計回落 -{max_dd_pts} 點。
-鄰域參數穩健度測試：{robustness_text}
+5年實測結果：共 {trades_cnt} 次，勝率 {win_rate}%，賺賠比 {payoff_val}:1（台指期目標 3:1），單筆均賺 {avg_pts:+.1f} 點，PF {pf_val}，年化夏普 {sharpe_val}，MDD -{max_dd_pts} 點。
+鄰域參數穩健度：{robustness_text}
 
 請寫出一段「深度量化學習心得」（130～180字繁體中文），必須涵蓋：
-1. 數據揭露的台指期波動與法人籌碼真相；
-2. 參數鄰域敏感度是否穩健；
-3. 實盤風控與改良建議。
+1. 結合所引用的經典理論，解釋空方不對稱波動與法人籌碼真相；
+2. 賺賠比是否達到 3:1 避險目標及鄰域參數穩健度；
+3. 如何搭配個股多頭部位做實盤對沖與改良。
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
 """
             lesson_res = call_gemini_json(lesson_prompt)
-            deep_lesson = str(lesson_res.get("deep_lesson", "台指期5年高頻樣本驗證完畢，持續觀察波動與籌碼關係。")).strip()
+            deep_lesson = str(lesson_res.get("deep_lesson", "台指期空方5年高頻樣本驗證完畢，持續觀察不對稱波動與賺賠比。")).strip()
 
             return {
                 "type": "futures",
                 "subtype": "台指期波段" if is_swing else ("台指期日內當沖" if use_intraday_1m else "台指期極短線"),
                 "years": 5,
                 "name": idea["name"],
-                "direction": "做多" if direction == "long" else "放空",
+                "direction": "放空",
                 "hold_days": 0 if use_intraday_1m else hold_days,
                 "hold_label": hold_label,
+                "cited_theory": idea.get("cited_theory", ""),
                 "hypothesis": idea["hypothesis"],
                 "condition_desc": idea["condition_desc"],
                 "param_rationale": idea.get("param_rationale", ""),
@@ -828,6 +921,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 "pandas_expr": expr,
                 "trades": trades_cnt,
                 "win_rate": win_rate,
+                "payoff_ratio": payoff_val,
                 "avg_pts": avg_pts,
                 "total_pts": total_pts,
                 "max_dd": max_dd_pts,
@@ -835,6 +929,9 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 "profit_factor": pf_val,
                 "sharpe": sharpe_val,
                 "passed": passed,
+                "tier": tier,
+                "score": score,
+                "tier_label": tier_label,
                 "lesson": deep_lesson
             }
         except Exception as e:
@@ -859,18 +956,18 @@ def send_telegram_text(msg_text, label="日報"):
 
 
 def format_futures_card(res, title_prefix):
-    badge = "✅ 建議上架觀察" if res["passed"] else "❌ 淘汰（累積經驗）"
     h_label = res.get("hold_label", f"抱{res.get('hold_days', 1)}日")
+    t_label = res.get("tier_label") or ("✅ 建議上架觀察" if res["passed"] else "❌ 淘汰（累積經驗）")
     return [
         f"{title_prefix} <b>{res['name']}</b>（{res['direction']}・{h_label}）",
+        f"🏛️ 引用理論：{res.get('cited_theory', '市場微結構假說')}",
         f"💡 假說：{res['hypothesis']}",
         f"🔍 條件：<code>{res['condition_desc']}</code>",
         f"📐 參數依據：{res.get('param_rationale', '')}",
-        f"📊 5年實測：<b>{res['trades']} 次</b>｜勝率 <b>{res['win_rate']}%</b>｜均賺 <b>{res['avg_pts']:+.1f} 點</b>",
-        f"⚖️ 獲利因子 PF：<b>{res['profit_factor']}</b>｜年化夏普：<b>{res['sharpe']}</b>",
-        f"🛡️ 最大累計回落：<b>-{res['max_dd']} 點</b>｜單筆最慘：<b>{res['worst_trade']:+d} 點</b>",
+        f"📊 5年實測：<b>{res['trades']} 次</b>｜勝率 <b>{res['win_rate']}%</b>｜賺賠比 <b>{res.get('payoff_ratio', '-')}:1</b>｜均賺 <b>{res['avg_pts']:+.1f} 點</b>",
+        f"⚖️ 獲利因子 PF：<b>{res['profit_factor']}</b>｜年化夏普：<b>{res['sharpe']}</b>｜MDD：<b>-{res['max_dd']} 點</b>",
         f"🔬 鄰域穩健度：{res.get('robustness', '')}",
-        f"🏷️ 判定：{badge}",
+        f"🏷️ 判定：{t_label}",
         f"🧠 <b>深度學習心得：</b>{res['lesson']}"
     ]
 
@@ -891,20 +988,20 @@ def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_
         time.sleep(1)
 
     if stock_res:
-        badge = "✅ 建議上架觀察" if stock_res["passed"] else "❌ 淘汰（累積經驗）"
+        t_label = stock_res.get("tier_label") or ("✅ 建議上架觀察" if stock_res["passed"] else "❌ 淘汰（累積經驗）")
         s_lines = [
             f"🧪 <b>AI 策略研發實驗室日報（{today_str}｜1/2 個股篇）</b>",
             f"📚 累計不重複實驗：<b>{total_exp_cnt}</b> 組",
             "━━━━━━━━━━━━━━━━━━",
             f"📈 <b>【個股實驗】{stock_res['name']}</b>（{stock_res['direction']}・抱{stock_res['hold_days']}日）",
+            f"🏛️ 引用理論：{stock_res.get('cited_theory', '市場微結構假說')}",
             f"💡 假說：{stock_res['hypothesis']}",
             f"🔍 條件：<code>{stock_res['condition_desc']}</code>",
             f"📐 參數依據：{stock_res.get('param_rationale', '')}",
-            f"📊 5年實測：<b>{stock_res['trades']} 筆</b>（{stock_res.get('active_days', '-')}日）｜勝率 <b>{stock_res['win_rate']}%</b>｜均報 <b>{stock_res['avg_ret']:+.2f}%</b>",
-            f"⚖️ 獲利因子 PF：<b>{stock_res['profit_factor']}</b>｜年化夏普：<b>{stock_res['sharpe']}</b>",
-            f"🛡️ 最大累計回落：<b>-{stock_res['max_dd']:.1f}%</b>｜單筆最慘：<b>{stock_res['worst_trade']:+.2f}%</b>",
+            f"📊 5年實測：<b>{stock_res['trades']} 筆</b>（{stock_res.get('active_days', '-')}日）｜勝率 <b>{stock_res['win_rate']}%</b>｜賺賠比 <b>{stock_res.get('payoff_ratio', '-')}:1</b>｜均報 <b>{stock_res['avg_ret']:+.2f}%</b>",
+            f"⚖️ 獲利因子 PF：<b>{stock_res['profit_factor']}</b>｜年化夏普：<b>{stock_res['sharpe']}</b>｜MDD：<b>-{stock_res['max_dd']:.1f}%</b>",
             f"🔬 鄰域穩健度：{stock_res.get('robustness', '')}",
-            f"🏷️ 判定：{badge}",
+            f"🏷️ 判定：{t_label}",
             f"🧠 <b>深度學習心得：</b>{stock_res['lesson']}"
         ]
         send_telegram_text("\n".join(s_lines), label="每日個股實驗日報")
@@ -912,15 +1009,15 @@ def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_
 
     if fut_swing_res or fut_short_res:
         f_lines = [
-            f"⚡ <b>AI 策略研發實驗室日報（{today_str}｜2/2 台指期雙策略篇）</b>",
+            f"⚡ <b>AI 策略研發實驗室日報（{today_str}｜2/2 台指期空方避險雙策略篇）</b>",
             "━━━━━━━━━━━━━━━━━━"
         ]
         if fut_swing_res:
-            f_lines.extend(format_futures_card(fut_swing_res, "🌊 <b>【台指期波段】"))
+            f_lines.extend(format_futures_card(fut_swing_res, "🌊 <b>【台指期波段放空】"))
             f_lines.append("━━━━━━━━━━━━━━━━━━")
         if fut_short_res:
-            f_lines.extend(format_futures_card(fut_short_res, "⚡ <b>【台指期短線】"))
-        send_telegram_text("\n".join(f_lines), label="每日台指期雙策略日報")
+            f_lines.extend(format_futures_card(fut_short_res, "⚡ <b>【台指期短線放空】"))
+        send_telegram_text("\n".join(f_lines), label="每日台指期空方雙策略日報")
 
 
 def send_weekly_digest():
@@ -932,45 +1029,43 @@ def send_weekly_digest():
     all_exps = history.get("experiments", [])
     recent_exps = [x for x in all_exps if str(x.get("date", "")) >= week_ago_str]
     passed_week = [x for x in recent_exps if x.get("passed")]
+    review_week = [x for x in recent_exps if x.get("tier") == "review"]
 
     lines = [
-        f"🏆 <b>【AI 策略實驗室｜本週上架觀察精選週報】</b>",
+        f"🏆 <b>【AI 策略實驗室｜本週精選與可深入研究週報】</b>",
         f"📅 統計區間：{week_ago_str} ～ {today_str}",
-        f"🔬 本週共實驗 <b>{len(recent_exps)}</b> 組假說｜通過嚴格篩選：<b>{len(passed_week)}</b> 組",
+        f"🔬 本週共實驗 <b>{len(recent_exps)}</b> 組｜✅ 建議上架：<b>{len(passed_week)}</b> 組｜🔍 待評估可深入：<b>{len(review_week)}</b> 組",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
-    if not passed_week:
-        lines.append("ℹ️ 本週實驗之假說在 5 年多空檢驗下皆未達上架標準（已全數過濾並存入經驗庫），下週持續探索！")
+    top_candidates = passed_week + review_week
+    if not top_candidates:
+        lines.append("ℹ️ 本週實驗之假說均未達 2/5 門檻（已存入經驗庫），下週持續探索！")
         send_telegram_text("\n".join(lines), label="每週精選週報")
         return
 
-    passed_week.sort(key=lambda x: (float(x.get("sharpe", 0)), float(x.get("win_rate", 0))), reverse=True)
+    top_candidates.sort(key=lambda x: (int(x.get("score", 0)), float(x.get("sharpe", 0))), reverse=True)
 
-    for idx, item in enumerate(passed_week, 1):
-        yr_tag = f"{item.get('years', 5)}年"
-        mdd_val = item.get("max_dd", "-")
+    for idx, item in enumerate(top_candidates[:10], 1):
+        badge = "✅上架" if item.get("passed") else f"🔍可深入({item.get('score', 2)}/5)"
         pf_val = item.get("profit_factor", "-")
         sh_val = item.get("sharpe", "-")
-        h_label = item.get("hold_label", f"抱{item.get('hold_days', 1)}日")
+        pr_val = item.get("payoff_ratio", "-")
         if item.get("type") == "stock":
             lines.extend([
-                f"{idx}. 📈 <b>【個股】{item['name']}</b>（{item['direction']}・{h_label}）",
-                f"   ├ 勝率 <b>{item['win_rate']}%</b>｜均報 <b>{item['avg_ret']:+.2f}%</b>｜PF <b>{pf_val}</b>｜夏普 <b>{sh_val}</b>",
-                f"   ├ 最大回落 <b>-{mdd_val}%</b>（{yr_tag} {item['trades']}筆）",
+                f"{idx}. 📈 <b>【個股】{item['name']}</b> [{badge}]",
+                f"   ├ 勝率 <b>{item['win_rate']}%</b>｜賺賠比 <b>{pr_val}:1</b>｜均報 <b>{item['avg_ret']:+.2f}%</b>｜PF <b>{pf_val}</b>｜夏普 <b>{sh_val}</b>",
                 f"   └ 條件：<code>{item['condition_desc']}</code>"
             ])
         else:
-            sub_tag = item.get("subtype", "台指期")
             lines.extend([
-                f"{idx}. ⚡ <b>【{sub_tag}】{item['name']}</b>（{item['direction']}・{h_label}）",
-                f"   ├ 勝率 <b>{item['win_rate']}%</b>｜均賺 <b>{item['avg_pts']:+.1f}點</b>｜PF <b>{pf_val}</b>｜夏普 <b>{sh_val}</b>",
-                f"   ├ 最大回落 <b>-{mdd_val}點</b>（{yr_tag} {item['trades']}次）",
+                f"{idx}. ⚡ <b>【{item.get('subtype', '台指期')}】{item['name']}</b> [{badge}]",
+                f"   ├ 勝率 <b>{item['win_rate']}%</b>｜賺賠比 <b>{pr_val}:1</b>｜均賺 <b>{item['avg_pts']:+.1f}點</b>｜PF <b>{pf_val}</b>｜夏普 <b>{sh_val}</b>",
                 f"   └ 條件：<code>{item['condition_desc']}</code>"
             ])
 
     lines.append("━━━━━━━━━━━━━━━━━━")
-    lines.append("💬 週末挑出你想深化的策略名稱貼給 Gemini，我們一起做進階參數優化與風控設計！")
+    lines.append("💬 週末挑出「🔍可深入」的策略貼給 Gemini，我們一起加濾網優化成 4/5 達標上架版！")
     send_telegram_text("\n".join(lines), label="每週精選週報")
 
 
@@ -993,11 +1088,13 @@ def retest_past_experiments():
     f_dates = sorted(futures_df["date"].unique().tolist()) if not futures_df.empty else []
 
     summary_lines = [
-        f"🔄 <b>【歷史策略 5 年期完整重測體檢報告】</b>（{today_str}）",
+        f"🔄 <b>【歷史策略 5 年期完整重測與分級體檢報告】</b>（{today_str}）",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
     for item in exps:
+        if item.get("family_id"):
+            continue
         expr = item.get("pandas_expr", "")
         direction = "short" if item.get("direction") == "放空" else "long"
         hold_days = int(item.get("hold_days", 1) or 1)
@@ -1009,37 +1106,41 @@ def retest_past_experiments():
                 if len(tr) >= 10:
                     tr["net_ret"] = (-tr[ret_col] - 0.25).clip(lower=-5.0) if direction == "short" else (tr[ret_col] - 0.25).clip(lower=-5.0)
                     daily_p = tr.groupby("date")["net_ret"].mean().sort_index()
-                    mdd, _, pf, sh = calc_risk_metrics(daily_p, s_dates)
-                    item["years"] = 5
-                    item["trades"] = int(len(tr))
-                    item["win_rate"] = round(float((tr["net_ret"] > 0).mean() * 100), 1)
-                    item["avg_ret"] = round(float(tr["net_ret"].mean()), 2)
-                    item["total_ret"] = round(float(daily_p.sum()), 1)
-                    item["max_dd"] = round(mdd, 1)
-                    item["worst_trade"] = round(float(tr["net_ret"].min()), 2)
-                    item["profit_factor"] = pf
-                    item["sharpe"] = sh
+                    mdd, _, pf, sh, pr = calc_risk_metrics(daily_p, s_dates)
+                    wr = round(float((tr["net_ret"] > 0).mean() * 100), 1)
+                    avg_r = round(float(tr["net_ret"].mean()), 2)
+                    tot_r = round(float(daily_p.sum()), 1)
+                    passed, tier, score, checks, t_label = evaluate_strategy_tier(False, wr, pr, pf, sh, avg_r, tot_r, round(mdd, 1))
+                    item.update({
+                        "years": 5, "trades": int(len(tr)), "win_rate": wr, "payoff_ratio": pr,
+                        "avg_ret": avg_r, "total_ret": tot_r, "max_dd": round(mdd, 1),
+                        "worst_trade": round(float(tr["net_ret"].min()), 2),
+                        "profit_factor": pf, "sharpe": sh, "passed": passed,
+                        "tier": tier, "score": score, "tier_label": t_label
+                    })
                     summary_lines.append(
-                        f"📈 <b>{item['name']}</b>：{item['trades']}筆｜勝率 {item['win_rate']}%｜均報 {item['avg_ret']:+.2f}%｜PF {pf}｜夏普 {sh}｜MDD -{item['max_dd']}%"
+                        f"📈 <b>{item['name']}</b> ({score}/5)：勝率 {wr}%｜賺賠比 {pr}:1｜PF {pf}｜夏普 {sh}"
                     )
             elif item.get("type") == "futures" and not futures_df.empty:
                 m = safe_eval_condition(futures_df, expr)
                 pts_col = f"fwd_{hold_days}d_pts"
                 tr = futures_df[m].dropna(subset=[pts_col]).copy()
                 if len(tr) >= 10:
-                    tr["net_pts"] = (-tr[pts_col] - 3.0).clip(lower=-250.0) if direction == "short" else (tr[pts_col] - 3.0).clip(lower=-250.0)
-                    mdd, worst_p, pf, sh = calc_risk_metrics(tr.set_index("date")["net_pts"], f_dates)
-                    item["years"] = 5
-                    item["trades"] = int(len(tr))
-                    item["win_rate"] = round(float((tr["net_pts"] > 0).mean() * 100), 1)
-                    item["avg_pts"] = round(float(tr["net_pts"].mean()), 1)
-                    item["total_pts"] = int(round(float(tr["net_pts"].sum()), 0))
-                    item["max_dd"] = int(round(mdd, 0))
-                    item["worst_trade"] = int(round(worst_p, 0))
-                    item["profit_factor"] = pf
-                    item["sharpe"] = sh
+                    tr["net_pts"] = (-tr[pts_col] - 3.0).clip(lower=-150.0) if direction == "short" else (tr[pts_col] - 3.0).clip(lower=-150.0)
+                    mdd, worst_p, pf, sh, pr = calc_risk_metrics(tr.set_index("date")["net_pts"], f_dates)
+                    wr = round(float((tr["net_pts"] > 0).mean() * 100), 1)
+                    avg_p = round(float(tr["net_pts"].mean()), 1)
+                    tot_p = int(round(float(tr["net_pts"].sum()), 0))
+                    passed, tier, score, checks, t_label = evaluate_strategy_tier(True, wr, pr, pf, sh, avg_p, tot_p, int(round(mdd, 0)))
+                    item.update({
+                        "years": 5, "trades": int(len(tr)), "win_rate": wr, "payoff_ratio": pr,
+                        "avg_pts": avg_p, "total_pts": tot_p, "max_dd": int(round(mdd, 0)),
+                        "worst_trade": int(round(worst_p, 0)),
+                        "profit_factor": pf, "sharpe": sh, "passed": passed,
+                        "tier": tier, "score": score, "tier_label": t_label
+                    })
                     summary_lines.append(
-                        f"⚡ <b>{item['name']}</b>：{item['trades']}次｜勝率 {item['win_rate']}%｜均賺 {item['avg_pts']:+.1f}點｜PF {pf}｜夏普 {sh}｜MDD -{item['max_dd']}點"
+                        f"⚡ <b>{item['name']}</b> ({score}/5)：勝率 {wr}%｜賺賠比 {pr}:1｜PF {pf}｜夏普 {sh}"
                     )
         except Exception as e:
             print(f"⚠️ 重測 {item.get('name')} 異常: {e}")
@@ -1055,7 +1156,7 @@ def run_daily():
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print(f"🚀 啟動每日 AI 三策略研發實驗室 ({today_str}｜5年期多空回測)...")
+    print(f"🚀 啟動每日 AI 三策略研發實驗室 ({today_str}｜5年期多空回測＋台指期偏空避險)...")
     profile_text = load_researcher_profile()
     history = load_history()
     past_experiments = history.get("experiments", [])
@@ -1077,7 +1178,7 @@ def run_daily():
             stock_res["date"] = today_str
             past_experiments.append(stock_res)
             past_titles.append(f"stock: {stock_res['name']} ({stock_res['pandas_expr']})")
-            print(f"📈 [1/3 個股實驗完成] {stock_res['name']} | {stock_res['trades']}筆 | 勝率 {stock_res['win_rate']}% | PF {stock_res['profit_factor']}")
+            print(f"📈 [1/3 個股實驗完成] {stock_res['name']} | {stock_res['tier_label']}")
 
     futures_df, has_1m = build_futures_dataset(start_5y, today_str)
     fut_swing_res = None
@@ -1090,7 +1191,7 @@ def run_daily():
             fut_swing_res["date"] = today_str
             past_experiments.append(fut_swing_res)
             past_titles.append(f"futures/swing: {fut_swing_res['name']} ({fut_swing_res['pandas_expr']})")
-            print(f"🌊 [2/3 台指期波段完成] {fut_swing_res['name']} | {fut_swing_res['trades']}次 | 勝率 {fut_swing_res['win_rate']}% | PF {fut_swing_res['profit_factor']}")
+            print(f"🌊 [2/3 台指期波段放空完成] {fut_swing_res['name']} | {fut_swing_res['tier_label']}")
 
         fut_short_res = design_and_backtest_futures(
             futures_df, past_titles, past_literature, profile_text, mode="short_term", has_1m=has_1m
@@ -1098,7 +1199,7 @@ def run_daily():
         if fut_short_res:
             fut_short_res["date"] = today_str
             past_experiments.append(fut_short_res)
-            print(f"⚡ [3/3 台指期短線完成] {fut_short_res['name']} | {fut_short_res['trades']}次 | 勝率 {fut_short_res['win_rate']}% | PF {fut_short_res['profit_factor']}")
+            print(f"⚡ [3/3 台指期短線放空完成] {fut_short_res['name']} | {fut_short_res['tier_label']}")
 
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = past_experiments
