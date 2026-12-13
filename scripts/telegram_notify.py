@@ -182,18 +182,22 @@ def get_finmind_today_market_and_ohlc():
 
 
 def format_sniper_block(sniper_list):
-    """格式化事件狙擊雷達警報區塊（僅當日有觸發標的時才附加顯示）"""
+    """格式化雙事件狙擊雷達警報區塊（僅當日有觸發標的時才附加顯示）"""
     if not sniper_list:
         return []
     block = [
         "──────────────────",
-        f"🎯 <b>【事件狙擊雷達警報｜3日波段空】</b>（今日觸發 {len(sniper_list)} 檔）",
-        "📌 策略：高檔爆量長影主力倒貨空（5年勝率 61.3% / 均報 +1.52% / PF 2.01）"
+        f"🎯 <b>【事件狙擊雷達警報】</b>（今日觸發 {len(sniper_list)} 檔）"
     ]
-    for idx, item in enumerate(sniper_list[:8], 1):
+    for idx, item in enumerate(sniper_list[:10], 1):
+        h_tag = item.get("hold_tag", "3日波段空")
+        strat_name = item.get("strategy", "高檔爆量長影主力倒貨空")
+        mc_val = item.get("margin_chg", 0)
+        mc_str = f"｜資增 <b>+{mc_val:,}張</b>" if mc_val else ""
         block.append(
-            f"{idx}. 🚨 <b>{item['c']} {item['n']}</b>｜收 {item['p']} ({item['chg']:+.2f}%)\n"
-            f"   └ 月乖離 <b>+{item['bias_ma20']:.1f}%</b>｜量比 <b>{item['vr5']:.2f}x</b>｜上影 <b>{item['upper_shadow_pct']:.1f}%</b>｜外資 <b>{item['foreign_lots']:,}張</b>"
+            f"{idx}. 🚨 <b>{item['c']} {item['n']}</b>｜收 {item['p']} ({item['chg']:+.2f}%)【{h_tag}】\n"
+            f"   ├ 策略：{strat_name}\n"
+            f"   └ 月乖離 <b>+{item['bias_ma20']:.1f}%</b>｜量比 <b>{item['vr5']:.2f}x</b>｜外資 <b>{item['foreign_lots']:,}張</b>{mc_str}"
         )
     return block
 
