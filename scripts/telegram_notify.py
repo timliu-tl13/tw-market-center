@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import hashlib
 from datetime import datetime, timedelta
 import requests
 
@@ -10,6 +11,7 @@ FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 DATA_PATH = "public/market_dashboard_data.json"
 HISTORY_PATH = "public/black_k_history.json"
+NOTIFY_STATE_PATH = "public/tg_notify_state.json"
 
 HEAVY_EXCLUDE = {
     "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
@@ -22,10 +24,33 @@ def is_excluded(code):
     return c.startswith("28") or c.startswith("58") or c.startswith("60") or (c in HEAVY_EXCLUDE)
 
 
+def load_notify_state():
+    if os.path.exists(NOTIFY_STATE_PATH):
+        try:
+            with open(NOTIFY_STATE_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
+def save_notify_state(state):
+    os.makedirs(os.path.dirname(NOTIFY_STATE_PATH), exist_ok=True)
+    with open(NOTIFY_STATE_PATH, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=2)
+
+
+def make_list_signature(chip_date, prime_list):
+    """計算基準日與推播名單指紋，確保同日同內容不重複推播"""
+    items = [(str(s.get("c", "")), int(s.get("bs", 0)), round(float(s.get("p", 0)), 2)) for s in prime_list]
+    raw = json.dumps({"date": chip_date, "items": items}, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def send_telegram(text):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print("⚠️ 尚未設定 TG_BOT_TOKEN 或 TG_CHAT_ID，跳過發送。")
-        return
+        return False
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": TG_CHAT_ID,
@@ -36,8 +61,10 @@ def send_telegram(text):
     resp = requests.post(url, json=payload, timeout=15)
     if resp.status_code == 200:
         print("✅ Telegram 訊息發送成功！")
+        return True
     else:
         print(f"❌ Telegram 發送失敗: {resp.text}")
+        return False
 
 
 def get_finmind_today_market_and_ohlc():
@@ -154,33 +181,53 @@ def get_finmind_today_market_and_ohlc():
 
 
 def run_night_picks():
-    """晚上 22:45：推播明日打黑K首選名單（3分以上必列 + 高檔具備波動之惡化>=2分標的，上限30檔）"""
+    """晚間推播明日打黑K首選名單（同步2年期回測優化規則＋防同日同內容重複推播）"""
     if not os.path.exists(DATA_PATH):
         print("⚠️ 找不到 market_dashboard_data.json，無法產生推播名單。")
         return
     with open(DATA_PATH, "r", encoding="utf-8") as f:
         data = json.load(f)
 
-    chip_date = data.get("v7_trade_date", data.get("trade_date", ""))
+    chip_date = str(data.get("v7_trade_date", data.get("trade_date", ""))).strip()
     v7 = data.get("v7_stocks", [])
 
     candidates = []
     for s in v7:
         if is_excluded(s.get("c", "")):
             continue
-        bs = s.get("bs", 0)
-        chg = s.get("chg", 0)
-        dt1 = s.get("dt1", 0)
-        has_vol = (dt1 >= 18) or (chg >= 1.0)
-        # 3分以上(高檔未重挫)必列，或 2分且高檔未重挫並具備日內波動度
-        if chg >= -2.0 and (bs >= 3 or (bs >= 2 and has_vol)):
-            candidates.append(s)
+        bs = int(s.get("bs", 0))
+        chg = float(s.get("chg", 0))
+        dt1 = float(s.get("dt1", 0))
+        d1 = float(s.get("d1", 0))
+        vol_ratio = float(s.get("vr1") if s.get("vr1") is not None else s.get("vr5", 1.0))
+
+        # 排除分點高度集中 (d1 <= -15%) 軋空股與極端 5 分股
+        is_concentrated = d1 <= -15.0
+        is_surge_weak = (not is_concentrated) and chg >= -2.0 and bs in (1, 2) and vol_ratio >= 1.5
+        is_early_crack = (not is_concentrated) and chg >= -2.0 and bs == 1 and (chg >= 1.0 or dt1 >= 18.0)
+        is_prime = (not is_concentrated) and chg >= -2.0 and (1 <= bs <= 4) and (
+            is_surge_weak or bs in (2, 3) or is_early_crack
+        )
+
+        if is_prime:
+            if is_surge_weak:
+                priority = 100.0 + vol_ratio * 10.0
+            elif bs in (2, 3):
+                priority = 60.0 + (4 - bs) * 5.0 + (10.0 if chg >= 1.0 else 0.0)
+            else:
+                priority = 40.0 + chg
+            s_copy = dict(s)
+            s_copy["_priority"] = priority
+            s_copy["_is_surge_weak"] = is_surge_weak
+            s_copy["_vol_ratio"] = vol_ratio
+            candidates.append(s_copy)
 
     prime_list = sorted(
         candidates,
-        key=lambda x: (-x.get("bs", 0), x.get("sc", 0))
+        key=lambda x: (-x.get("_priority", 0), x.get("sc", 0))
     )[:30]
 
+    # 更新盤後驗收歷史檔
     history = {}
     if os.path.exists(HISTORY_PATH):
         try:
@@ -195,23 +242,43 @@ def run_night_picks():
     with open(HISTORY_PATH, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
+    # 檢查是否已針對該籌碼基準日推播過完全相同的內容（若是手動 workflow_dispatch 仍允許補發）
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    state = load_notify_state()
+    curr_sig = make_list_signature(chip_date, prime_list)
+
+    if (
+        event_name != "workflow_dispatch"
+        and state.get("last_night_chip_date") == chip_date
+        and state.get("last_night_signature") == curr_sig
+    ):
+        print(f"⏭️ 籌碼基準日 {chip_date} 已推播過相同名單（指紋 {curr_sig}），本次自動跳過不重複發送。")
+        return
+
     if not prime_list:
         msg = (
             f"🌙 <b>【台股戰情室｜明日打黑K首選】</b>\n"
             f"📅 籌碼基準日：<code>{chip_date}</code>\n\n"
             f"🟢 今日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的（明日不建議硬打黑K）。"
         )
-        send_telegram(msg)
+        if send_telegram(msg):
+            state["last_night_chip_date"] = chip_date
+            state["last_night_signature"] = curr_sig
+            state["last_night_sent_at"] = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
+            save_notify_state(state)
         return
 
-    cnt_3plus = sum(1 for s in prime_list if s.get("bs", 0) >= 3)
+    cnt_surge = sum(1 for s in prime_list if s.get("_is_surge_weak"))
     lines = [
         "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
-        f"📅 籌碼基準日：<code>{chip_date}</code>（共 {len(prime_list)} 檔｜≥3分：{cnt_3plus} 檔）",
+        f"📅 籌碼基準日：<code>{chip_date}</code>（共 {len(prime_list)} 檔｜爆量首選：{cnt_surge} 檔）",
+        "⏳ 隔日 09:15 預估量 ≤ 0.75x 才空",
         "──────────────────"
     ]
     for idx, s in enumerate(prime_list, 1):
         tags = []
+        if s.get("_is_surge_weak"):
+            tags.append(f"爆量{s['_vol_ratio']:.2f}x")
         if s.get("sd"):
             tags.append("發散")
         if s.get("sdt"):
@@ -223,12 +290,19 @@ def run_night_picks():
         if s.get("sit"):
             tags.append("投信賣")
         tag_str = "/".join(tags)
-        star = "🔥" if s.get("bs", 0) >= 3 else ""
-        lines.append(f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n   └ 惡化 <b>{s['bs']}分</b> [{tag_str}]")
+        star = "🔥" if s.get("_is_surge_weak") else "▼"
+        lines.append(
+            f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n"
+            f"   └ 惡化 <b>{s['bs']}分</b>｜分散 {s.get('d1', 0):.1f}% [{tag_str}]"
+        )
 
     lines.append("──────────────────")
     lines.append("💡 明日下午 16:15 將自動統計本批標的收黑K成功率")
-    send_telegram("\n".join(lines))
+    if send_telegram("\n".join(lines)):
+        state["last_night_chip_date"] = chip_date
+        state["last_night_signature"] = curr_sig
+        state["last_night_sent_at"] = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
+        save_notify_state(state)
 
 
 def run_afternoon_verify():
@@ -244,6 +318,12 @@ def run_afternoon_verify():
     latest_date, prices, idx_info = get_finmind_today_market_and_ohlc()
     if len(prices) < 500:
         print("⚠️ FinMind 今日盤後報價尚未完整，稍後再驗證。")
+        return
+
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    state = load_notify_state()
+    if event_name != "workflow_dispatch" and state.get("last_verify_date") == latest_date:
+        print(f"⏭️ {latest_date} 盤後驗收已推播過，自動跳過不重複發送。")
         return
 
     past_dates = [d for d in sorted(history.keys()) if d < latest_date]
@@ -315,7 +395,9 @@ def run_afternoon_verify():
         f"🏆 <b>當日黑K成功率：{win_rate}%</b>（全市場黑K基準 {mkt_bk_rate}%）",
         verdict
     ])
-    send_telegram(msg)
+    if send_telegram(msg):
+        state["last_verify_date"] = latest_date
+        save_notify_state(state)
 
 
 if __name__ == "__main__":
