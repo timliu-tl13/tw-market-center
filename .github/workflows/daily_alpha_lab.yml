@@ -64,6 +64,8 @@ jobs:
         run: |
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git config --local user.name "github-actions[bot]"
-          git add data/alpha_lab_history.json public/alpha_lab_vault.json data/tx_1m_5y.parquet 2>/dev/null || true
+          git add -f data/alpha_lab_history.json || true
+          git add public/alpha_lab_vault.json || true
+          git add -f data/tx_1m_5y.parquet 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & evolution tree" && git pull --rebase origin main && git push origin main)
