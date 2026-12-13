@@ -105,7 +105,7 @@ def fetch_official_it_holding_pct():
 
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含2年期回測優化版＋排除分點集中濾網）...")
+    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（含單月營收追蹤＋2年期回測優化版）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -638,7 +638,6 @@ def main():
             sms = 1 if (mc < 0 and close_p >= ma20) else 0
             sc = round(mf1 * 1.5 + mf5 * 2.0 - d1 * 0.5 - dd * 0.5 + (it5_amt / 50000.0), 2)
 
-            # 嚴防單一主力軋空：排除分點高度集中 (d1 <= -15%) 標的進打黑K首選
             not_concentrated = d1 > -15.0
 
             if (sg == 1 or sit_buy == 1) and sms == 1:
@@ -718,6 +717,135 @@ def main():
         except Exception as e:
             print(f"⚠️ 細產業週月報酬計算警告: {e}")
 
+    # 16. 單月營收全市場追蹤（含最新公告日新開出營收聚焦、創歷史新高、當月已開出月增/年增總排行）
+    monthly_revenue = existing_data.get("monthly_revenue", {
+        "target_ym": "",
+        "latest_ann_date": "",
+        "is_before_10th": now_tw.day <= 10,
+        "daily_new_ath": [],
+        "daily_new_mom": [],
+        "daily_new_yoy": [],
+        "top_mom": [],
+        "top_yoy": [],
+        "stock_map": {}
+    })
+
+    rev_start_str = (dt_latest - timedelta(days=1850)).strftime("%Y-%m-%d")
+    df_rev = fetch_finmind("TaiwanStockMonthRevenue", start_date=rev_start_str, end_date=latest_date)
+    if not df_rev.empty and "revenue" in df_rev.columns:
+        df_rev["code"] = df_rev["stock_id"].astype(str).str.strip()
+        df_rev = df_rev[df_rev["code"].isin(stocks_map.keys())].copy()
+        df_rev["rev_num"] = df_rev["revenue"].apply(sfloat)
+        df_rev = df_rev[df_rev["rev_num"] > 0].copy()
+
+        if not df_rev.empty:
+            df_rev["ry"] = df_rev["revenue_year"].apply(sint)
+            df_rev["rm"] = df_rev["revenue_month"].apply(sint)
+            df_rev["ym_key"] = df_rev["ry"] * 100 + df_rev["rm"]
+            df_rev["ann_date"] = df_rev["date"].astype(str).str.strip()
+
+            latest_ym_key = int(df_rev["ym_key"].max())
+            target_y = latest_ym_key // 100
+            target_m = latest_ym_key % 100
+            target_ym_str = f"{target_y}-{target_m:02d}"
+
+            # 計算前一月與去年同月 ym_key
+            prev_m_key = (target_y - 1) * 100 + 12 if target_m == 1 else target_y * 100 + (target_m - 1)
+            last_y_key = (target_y - 1) * 100 + target_m
+
+            # 歷史最高營收（排除當期）
+            hist_before = df_rev[df_rev["ym_key"] < latest_ym_key]
+            hist_max_map = hist_before.groupby("code")["rev_num"].max().to_dict() if not hist_before.empty else {}
+            prev_m_map = df_rev[df_rev["ym_key"] == prev_m_key].set_index("code")["rev_num"].to_dict()
+            last_y_map = df_rev[df_rev["ym_key"] == last_y_key].set_index("code")["rev_num"].to_dict()
+
+            curr_rev_df = df_rev[df_rev["ym_key"] == latest_ym_key].sort_values("ann_date").drop_duplicates("code", keep="last")
+            latest_ann_date = str(curr_rev_df["ann_date"].max()) if not curr_rev_df.empty else ""
+
+            rev_records = []
+            rev_stock_map = {}
+            for _, r in curr_rev_df.iterrows():
+                c = r["code"]
+                st = stocks_map[c]
+                rev_val = float(r["rev_num"])
+                rev_yi = round(rev_val / 1e8, 2)
+                pm_val = float(prev_m_map.get(c, 0))
+                ly_val = float(last_y_map.get(c, 0))
+                h_max = float(hist_max_map.get(c, 0))
+
+                mom_pct = round((rev_val - pm_val) / pm_val * 100, 2) if pm_val > 0 else None
+                yoy_pct = round((rev_val - ly_val) / ly_val * 100, 2) if ly_val > 0 else None
+                is_ath = bool(h_max > 0 and rev_val > h_max)
+
+                rev_stock_map[c] = {
+                    "ym": target_ym_str,
+                    "rev_yi": rev_yi,
+                    "mom": mom_pct,
+                    "yoy": yoy_pct,
+                    "ath": is_ath,
+                    "ann": r["ann_date"]
+                }
+
+                # 榜單統一過濾日成交值 >= 0.5 億（5,000 萬），排除冷門殭屍股
+                if st["amt_yi"] >= 0.5:
+                    rev_records.append({
+                        "c": c,
+                        "n": st["n"],
+                        "p": st["p"],
+                        "chg": st["chg"],
+                        "amt_yi": st["amt_yi"],
+                        "rev_yi": rev_yi,
+                        "mom": mom_pct,
+                        "yoy": yoy_pct,
+                        "ath": is_ath,
+                        "ann_date": r["ann_date"]
+                    })
+
+            # 每月 10 號（含）以前，抓取最新公告日（當天新開出）的營收排行
+            is_before_10th = now_tw.day <= 10
+            daily_new_recs = [x for x in rev_records if x["ann_date"] == latest_ann_date] if (is_before_10th and latest_ann_date) else []
+
+            daily_new_ath = sorted(
+                [x for x in daily_new_recs if x["ath"]],
+                key=lambda x: (x["yoy"] if x["yoy"] is not None else -999),
+                reverse=True
+            )[:12]
+            daily_new_mom = sorted(
+                [x for x in daily_new_recs if x["mom"] is not None and x["mom"] > 0],
+                key=lambda x: x["mom"],
+                reverse=True
+            )[:10]
+            daily_new_yoy = sorted(
+                [x for x in daily_new_recs if x["yoy"] is not None and x["yoy"] > 0],
+                key=lambda x: x["yoy"],
+                reverse=True
+            )[:10]
+
+            top_mom = sorted(
+                [x for x in rev_records if x["mom"] is not None and x["mom"] > 0],
+                key=lambda x: x["mom"],
+                reverse=True
+            )[:25]
+            top_yoy = sorted(
+                [x for x in rev_records if x["yoy"] is not None and x["yoy"] > 0],
+                key=lambda x: x["yoy"],
+                reverse=True
+            )[:25]
+
+            monthly_revenue = {
+                "target_ym": target_ym_str,
+                "latest_ann_date": latest_ann_date,
+                "is_before_10th": is_before_10th,
+                "total_reported": len(curr_rev_df),
+                "daily_new_ath": daily_new_ath,
+                "daily_new_mom": daily_new_mom,
+                "daily_new_yoy": daily_new_yoy,
+                "top_mom": top_mom,
+                "top_yoy": top_yoy,
+                "stock_map": rev_stock_map
+            }
+            print(f"💰 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_rev_df)} 檔｜最新公告日 {latest_ann_date} 新開出 {len(daily_new_recs)} 檔")
+
     active_v7 = v7_stocks if len(v7_stocks) > 0 else existing_data.get("v7_stocks", [])
     v7_trade_date = actual_chip_date if len(v7_stocks) > 0 else existing_data.get("v7_trade_date", latest_date)
 
@@ -739,7 +867,7 @@ def main():
         reverse=True
     )[:25] or existing_data.get("sd_vol_red", [])
 
-    # 16. 輸出全市場所有個股精簡行情速查表
+    # 17. 輸出全市場所有個股精簡行情速查表
     all_quotes = {
         k: {"n": v["n"], "p": v["p"], "chg": v["chg"], "v": v["v"], "vr1": vr1_map.get(k, 1.0), "vr5": vr5_map.get(k, 1.0)}
         for k, v in stocks_map.items()
@@ -752,6 +880,7 @@ def main():
         "market_summary": market_summary,
         "all_quotes": all_quotes,
         "v7_stocks": active_v7,
+        "monthly_revenue": monthly_revenue,
         "m_top_all": m_top_liq,
         "m_top_liq": m_top_liq,
         "m_bot_liq": m_bot_liq,
