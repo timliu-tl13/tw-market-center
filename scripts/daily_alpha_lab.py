@@ -333,6 +333,14 @@ def build_stock_dataset(codes, start_date, end_date):
         df["foreign_3d_lots"] = df["foreign_lots"].rolling(3).sum()
         df["foreign_5d_lots"] = df["foreign_lots"].rolling(5).sum()
 
+        # 漲停基因與連板磁吸特徵（Limit-Up DNA）
+        df["is_limit_up"] = (df["ret_1d"] >= 9.5).astype(int)
+        df["prev_limit_up"] = df["is_limit_up"].shift(1).fillna(0).astype(int)
+        df["upper_shadow_ratio"] = np.where(
+            df["range_pct"] > 0, df["upper_shadow_pct"] / df["range_pct"], 0.0
+        )
+        df["vol_contraction_3d"] = df["vol_lots"].rolling(3).mean() / df["vol_ma20"].replace(0, np.nan)
+
         df["next_open"] = df["open"].shift(-1)
         df["next_close"] = df["close"].shift(-1)
         df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
@@ -651,6 +659,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 - 位階距離：dist_high20(距20日高點%, 負值表示在下方), dist_low20(距20日低點%, 正值表示在上方)
 - 法人籌碼(張)：foreign_lots(外資單日), trust_lots(投信單日), trust_3d_lots(投信3日), trust_5d_lots(投信5日), foreign_3d_lots(外資3日), foreign_5d_lots(外資5日)
 - 隔日開盤過濾(可選)：next_gap_pct(T+1開盤跳空%)
+- 漲停基因(多頭爆發)：is_limit_up(今日漲停1/0), prev_limit_up(昨日漲停1/0), upper_shadow_ratio(上影線佔振幅比0~1), vol_contraction_3d(近3日量縮比)
 
 {feedback_note}
 
