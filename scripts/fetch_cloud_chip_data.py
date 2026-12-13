@@ -600,7 +600,9 @@ def main():
             bias_ma20 = round((close_p - ma20) / ma20 * 100, 2) if ma20 > 0 else 0.0
             upper_shadow_pct = round((high_p - max(open_p, close_p)) / prev_p * 100, 2) if prev_p > 0 else 0.0
             f_lots = foreign_lots_today_map.get(code, 0.0)
+            m_chg_lots = margin_map.get(code, {}).get("mc", 0)
 
+            # 事件狙擊 1：《高檔爆量長影主力倒貨空》（抱3日｜5年勝率61.3% / 均報+1.52% / PF 2.01）
             if (
                 dist_high20 >= -3.0
                 and bias_ma20 > 8.0
@@ -617,9 +619,31 @@ def main():
                     "vr5": vr5,
                     "upper_shadow_pct": upper_shadow_pct,
                     "foreign_lots": int(round(f_lots)),
-                    "strategy": "高檔爆量長影主力倒貨空（抱3日）"
+                    "margin_chg": m_chg_lots,
+                    "hold_tag": "抱3日波段空",
+                    "strategy": "高檔爆量長影主力倒貨空 (勝率61.3% / PF 2.01)"
                 })
 
+            # 事件狙擊 2：《融資爆增高檔反轉短空》（隔日開盤空尾盤補｜5年勝率60.0% / 均報+0.41% / PF 1.51）
+            if (
+                dist_high20 >= -3.0
+                and bias_ma20 > 5.0
+                and f_lots < -300.0
+                and m_chg_lots >= 200
+            ):
+                event_sniper_picks.append({
+                    "c": code,
+                    "n": st["n"],
+                    "p": close_p,
+                    "chg": chg_pct,
+                    "bias_ma20": bias_ma20,
+                    "vr5": vr5,
+                    "upper_shadow_pct": upper_shadow_pct,
+                    "foreign_lots": int(round(f_lots)),
+                    "margin_chg": m_chg_lots,
+                    "hold_tag": "隔日當沖空(開盤空尾盤補)",
+                    "strategy": "融資爆增高檔反轉短空 (勝率60.0% / PF 1.51)"
+                })
             vin = 1 if (vol > 500 and vr5 >= 2.0) else 0
             pin = 1 if (vr5 >= 1.5 and close_p > open_p and d60 >= -2.0) else 0
 
