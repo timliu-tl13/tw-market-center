@@ -1,0 +1,42 @@
+name: Build & Sync 5Y Historical Cache (Revenue & TX 1m)
+
+on:
+  schedule:
+    # 每週日台灣時間凌晨 03:00 自動校準一次快取（UTC 19:00 Sat）
+    - cron: '0 19 * * 6'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests pandas pyarrow fastparquet
+
+      - name: Run 5Y Historical Cache Builder
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: |
+          python -u scripts/init_historical_cache.py
+
+      - name: Commit and push cached parquet files
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add data/monthly_revenue_5y.parquet data/tx_1m_5y.parquet || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: sync 5Y historical revenue and TX 1m cache" && git push)
