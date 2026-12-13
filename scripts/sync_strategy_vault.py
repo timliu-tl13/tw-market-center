@@ -1,6 +1,8 @@
 import os
 import json
+import time
 from datetime import datetime, timedelta
+import requests
 import numpy as np
 import pandas as pd
 
@@ -12,7 +14,22 @@ from daily_alpha_lab import (
     evaluate_strategy_tier,
     safe_eval_condition,
     send_telegram_text,
+    TX_1M_CACHE_PATH,
+    FINMIND_TOKEN,
+    FINMIND_URL,
 )
+
+
+def sfloat(val, default=0.0):
+    if val is None:
+        return default
+    s = str(val).replace(",", "").replace("+", "").replace("%", "").strip()
+    if s in ["", "-", "--", "---", "N/A", "nan", "None", "X"]:
+        return default
+    try:
+        return float(s)
+    except Exception:
+        return default
 
 
 def get_black_k_evolution_records():
@@ -176,158 +193,367 @@ def get_black_k_evolution_records():
     ]
 
 
-def get_tradingview_intraday_records():
+def probe_and_fetch_tx_1m(trade_days):
     """
-    錄入 TradingView 3年期（2023-12-01 ~ 2026-12-12，微台指 TMF1! 100萬本金基準）真實逐筆撮合實測數據：
-    包含 1分K 與 5分K 對照版本，供後續作為 v2.0 加入籌碼方向濾網之基準
+    自動探測 FinMind Sponsor 方案期貨 1 分 K 正確參數組合並下載近 260 個交易日資料：
+    嘗試 TaiwanFuturesKBar / TaiwanFuturesMinute 與 TX / TXF / 近月合約代號
     """
-    today_str = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
+    if os.path.exists(TX_1M_CACHE_PATH):
+        try:
+            cached = pd.read_parquet(TX_1M_CACHE_PATH)
+            if not cached.empty and len(cached) > 5000:
+                print(f"📂 載入本地台指期 1 分 K 快取：{len(cached):,} 根")
+                return cached
+        except Exception:
+            pass
 
-    return [
-        # --- 策略一：ORB 開盤15分區間突破 (1分K vs 5分K) ---
-        {
-            "family_id": "tv_tx_orb_15m",
-            "family_name": "台指期開盤15分鐘區間突破 (ORB 順勢主力)",
-            "version": "v1.0-1m",
-            "date": today_str,
-            "type": "futures",
-            "subtype": "台指期日內當沖",
-            "years": 3.0,
-            "name": "開盤15分鐘區間突破 ORB (v1.0 1分K實測版)",
-            "direction": "多空雙向",
-            "hold_days": 0,
-            "hold_label": "日內13:30平倉",
-            "cited_theory": "Toby Crabel 開盤區間突破 (ORB, 1990)",
-            "hypothesis": "開盤前15分鐘確立當日多空分水嶺，突破區間高低點具日內趨勢延續性，採前日振幅比例動態停損停利。",
-            "condition_desc": "突破開盤15分高低點進場(1分K)；停損 min(22%前日振幅, 350點)，停利 67%前日振幅，13:30平倉",
-            "param_rationale": "以「前一日振幅」動態縮放停損(22%)與停利(67%)維持 1:3 盈虧比；1分K進場滑價較5分K更即時，總損益高出59%。",
-            "robustness": "TradingView 3年期(2023/12~2026/12)微台指1分K真實逐筆撮合：總損益 +119,830 TWD (+11.98%)，MDD 2.94%",
-            "pandas_expr": "TV_ORB_15m_1Min(sl=min(0.22*PrevRange, 350), tp=0.67*PrevRange, exit=13:30)",
-            "trades": 535,
-            "win_rate": 42.43,
-            "payoff_ratio": 1.72,
-            "avg_pts": 22.4,
-            "total_pts": 11983,
-            "max_dd": 3008,
-            "worst_trade": -350,
-            "profit_factor": 1.27,
-            "sharpe": 0.20,
-            "passed": False,
-            "tier": "review",
-            "score": 2,
-            "tier_label": "🔍 待評估／可深入（2/5 達標：正期望值且MDD僅2.94%，建議加入外資方向濾網過濾盤整雙巴）",
-            "delta_note": "TradingView 1分K實測基準（+119,830元 / PF 1.269 / 勝率 42.43%，優於5分K版 +44,770元）",
-            "lesson": "1分K明顯優於5分K（PF 1.269 vs 1.169），但因多空雙向無差別交易535筆，在盤整日易被雙巴導致夏普僅0.20；下一步 v2.0 應結合前一日外資現貨買賣超決定當日只做多或只做空。"
-        },
-        {
-            "family_id": "tv_tx_orb_15m",
-            "family_name": "台指期開盤15分鐘區間突破 (ORB 順勢主力)",
-            "version": "v1.0-5m",
-            "date": today_str,
-            "type": "futures",
-            "subtype": "台指期日內當沖",
-            "years": 3.0,
-            "name": "開盤15分鐘區間突破 ORB (v1.0 5分K對照版)",
-            "direction": "多空雙向",
-            "hold_days": 0,
-            "hold_label": "日內13:30平倉",
-            "cited_theory": "Toby Crabel 開盤區間突破 (ORB, 1990)",
-            "hypothesis": "同ORB邏輯改以5分K收盤確認突破，減少雜訊但進場點位較晚。",
-            "condition_desc": "突破開盤15分高低點進場(5分K)；停損 min(22%前日振幅, 350點)，停利 67%前日振幅，13:30平倉",
-            "param_rationale": "5分K等待K棒收定才進場，錯失第一段急衝利潤且停損距離變大。",
-            "robustness": "TradingView 3年期微台指5分K真實撮合：總損益 +75,060 TWD (+7.51%)，MDD 3.14%",
-            "pandas_expr": "TV_ORB_15m_5Min(sl=min(0.22*PrevRange, 350), tp=0.67*PrevRange, exit=13:30)",
-            "trades": 535,
-            "win_rate": 41.68,
-            "payoff_ratio": 1.64,
-            "avg_pts": 14.0,
-            "total_pts": 7506,
-            "max_dd": 3280,
-            "worst_trade": -350,
-            "profit_factor": 1.17,
-            "sharpe": 0.08,
-            "passed": False,
-            "tier": "rejected",
-            "score": 1,
-            "tier_label": "❌ 淘汰（1/5 達標：獲利與PF皆遜於1分K版本）",
-            "delta_note": "5分K對照組（總損益 +75,060元 / PF 1.169，確認ORB突破必須使用1分K執行）",
-            "lesson": "數據證實開盤區間突破屬於速度型策略，5分K確認會導致進場成本惡化，實戰應鎖定1分K版本。"
-        },
-        # --- 策略二：VWAP 均價線順勢追擊 (1分K) ---
-        {
-            "family_id": "tv_tx_vwap_trend",
-            "family_name": "台指期 VWAP 均價線順勢追擊",
-            "version": "v1.0-1m",
-            "date": today_str,
-            "type": "futures",
-            "subtype": "台指期日內當沖",
-            "years": 3.0,
-            "name": "VWAP 均價線順勢追擊 (v1.0 1分K實測版)",
-            "direction": "多空雙向",
-            "hold_days": 0,
-            "hold_label": "日內13:30平倉",
-            "cited_theory": "機構演算法交易 VWAP 成本基準線理論",
-            "hypothesis": "09:05後連續兩根1分K站穩/跌破 VWAP 且均價線同向，代表機構大單控盤推升，順勢追擊並以 2/3 前日振幅停利。",
-            "condition_desc": "09:05後連兩根1分K站穩/跌破 VWAP 且斜率同向；停損 min(18%前日振幅, 300點)，停利 67%前日振幅",
-            "param_rationale": "雙K確認＋VWAP斜率過濾盤整雜訊，3年共觸發928筆，總獲利 +115,038 元且資金曲線呈穩健45度上升。",
-            "robustness": "TradingView 3年期微台指1分K真實撮合：總損益 +115,038 TWD (+11.50%)，MDD 3.73%",
-            "pandas_expr": "TV_VWAP_Trend_1Min(sl=min(0.18*PrevRange, 300), tp=0.67*PrevRange, exit=13:30)",
-            "trades": 928,
-            "win_rate": 37.72,
-            "payoff_ratio": 1.93,
-            "avg_pts": 12.4,
-            "total_pts": 11504,
-            "max_dd": 4203,
-            "worst_trade": -300,
-            "profit_factor": 1.17,
-            "sharpe": 0.45,
-            "passed": False,
-            "tier": "review",
-            "score": 2,
-            "tier_label": "🔍 待評估／可深入（2/5 達標：資金曲線穩健向上，建議加入只做放空單邊濾網）",
-            "delta_note": "TradingView 1分K實測基準（+115,038元 / 928筆 / PF 1.167 / 勝率 37.72%）",
-            "lesson": "資金曲線呈現非常漂亮的長期上升趨勢，但交易次數高達928筆（幾乎天天交易），若只保留「跌破VWAP放空」並搭配現貨外資賣超，可作為極佳的日內避險空方引擎。"
-        },
-        # --- 策略三：VWAP 極端乖離逆勢反轉 (實證淘汰) ---
-        {
-            "family_id": "tv_tx_vwap_reversion",
-            "family_name": "台指期 VWAP 極端乖離反轉 (逆勢抓 V 轉)",
-            "version": "v1.0-1m",
-            "date": today_str,
-            "type": "futures",
-            "subtype": "台指期日內當沖",
-            "years": 3.0,
-            "name": "VWAP 極端乖離反轉 (v1.0 1分K實測淘汰版)",
-            "direction": "多空雙向",
-            "hold_days": 0,
-            "hold_label": "日內回到VWAP平倉",
-            "cited_theory": "反證：Jegadeesh & Titman 日內強動能延續效應",
-            "hypothesis": "原假設偏離 VWAP 逾前日振幅45%會均值回歸，實測證實日內極端偏離屬強趨勢日，逆勢接刀勝率僅18.55%。",
-            "condition_desc": "偏離 VWAP 逾 45%前日振幅＋首根反向K棒進場；窄停損 min(8%前日振幅, 120點)，回 VWAP 停利",
-            "param_rationale": "8%窄停損在單邊強趨勢日極易被雜訊掃出場，導致高達81.45%交易以停損收場。",
-            "robustness": "TradingView 3年期微台指1分K真實撮合：總損益 -2,574 TWD (-0.26%)，PF 0.964，勝率 18.55%",
-            "pandas_expr": "TV_VWAP_Reversion_1Min(dev>=0.45*PrevRange, sl=min(0.08*PrevRange, 120), tp=VWAP)",
-            "trades": 221,
-            "win_rate": 18.55,
-            "payoff_ratio": 4.23,
-            "avg_pts": -1.2,
-            "total_pts": -257,
-            "max_dd": 2129,
-            "worst_trade": -120,
-            "profit_factor": 0.96,
-            "sharpe": -0.05,
-            "passed": False,
-            "tier": "rejected",
-            "score": 1,
-            "tier_label": "❌ 淘汰（1/5 達標：雖賺賠比4.23:1但勝率僅18.55%，總損益為負）",
-            "delta_note": "TradingView 1分K實測驗證負期望值（-2,574元 / PF 0.964），正式淘汰不採用",
-            "lesson": "重要反證教訓：當台指期盤中偏離VWAP超過前日振幅45%時，代表當天是法人單邊大趨勢日，絕不可逆勢抓V轉，反而應該順著偏離方向追擊！"
-        }
+    if not trade_days:
+        return pd.DataFrame()
+
+    test_day = trade_days[-2]
+    dt_test = datetime.strptime(test_day, "%Y-%m-%d")
+    # 計算近月台指期合約代碼（例如 202612）
+    ym_code = f"TX{dt_test.year}{dt_test.month:02d}"
+
+    candidate_specs = [
+        ("TaiwanFuturesKBar", "TX", {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": test_day}),
+        ("TaiwanFuturesKBar_end", "TX", {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": test_day, "end_date": test_day}),
+        ("TaiwanFuturesKBar_TXF", "TXF", {"dataset": "TaiwanFuturesKBar", "data_id": "TXF", "start_date": test_day}),
+        ("TaiwanFuturesKBar_YM", ym_code, {"dataset": "TaiwanFuturesKBar", "data_id": ym_code, "start_date": test_day}),
+        ("TaiwanFuturesMinute", "TX", {"dataset": "TaiwanFuturesMinute", "data_id": "TX", "start_date": test_day}),
+        ("TaiwanFuturesMinute_end", "TX", {"dataset": "TaiwanFuturesMinute", "data_id": "TX", "start_date": test_day, "end_date": test_day}),
     ]
+
+    winning_template = None
+    for label, did, base_params in candidate_specs:
+        p = dict(base_params)
+        if FINMIND_TOKEN:
+            p["token"] = FINMIND_TOKEN
+        try:
+            r = requests.get(FINMIND_URL, params=p, timeout=25).json()
+            msg = r.get("msg", "")
+            rows = r.get("data", [])
+            print(f"🔍 FinMind 1分K參數探測 [{label}] -> msg: {msg}, 筆數: {len(rows)}")
+            if msg == "success" and len(rows) > 0:
+                winning_template = (label, base_params)
+                break
+        except Exception as e:
+            print(f"⚠️ 探測 [{label}] 異常: {e}")
+
+    if not winning_template:
+        print("⚠️ 所有期貨 1 分 K 參數組合均未回傳資料，請將上方 🔍 log 訊息貼給 Gemini 檢查。")
+        return pd.DataFrame()
+
+    win_label, win_base = winning_template
+    target_days = trade_days[-260:] if len(trade_days) > 260 else trade_days
+    print(f"✅ 成功鎖定 FinMind 1分K參數 [{win_label}]，開始下載近 {len(target_days)} 個交易日...")
+
+    frames = []
+    for idx, d_str in enumerate(target_days, 1):
+        p = dict(win_base)
+        p["start_date"] = d_str
+        if "end_date" in p:
+            p["end_date"] = d_str
+        if "YM" in win_label:
+            dt_d = datetime.strptime(d_str, "%Y-%m-%d")
+            p["data_id"] = f"TX{dt_d.year}{dt_d.month:02d}"
+        if FINMIND_TOKEN:
+            p["token"] = FINMIND_TOKEN
+
+        for _ in range(3):
+            try:
+                resp = requests.get(FINMIND_URL, params=p, timeout=30)
+                rj = resp.json()
+                msg = str(rj.get("msg", ""))
+                if msg == "success":
+                    rows = rj.get("data", [])
+                    if rows:
+                        part = pd.DataFrame(rows)
+                        frames.append(part)
+                    break
+                elif "limit" in msg.lower() or resp.status_code == 429:
+                    print("⏳ 觸及 FinMind 每小時上限，休眠 65 秒...")
+                    time.sleep(65)
+                else:
+                    break
+            except Exception:
+                time.sleep(1.5)
+
+        if idx % 50 == 0 or idx == len(target_days):
+            print(f"📊 1分K下載進度 [{idx}/{len(target_days)}]")
+        time.sleep(0.1)
+
+    if not frames:
+        return pd.DataFrame()
+
+    df = pd.concat(frames, ignore_index=True)
+    # 統一欄位名稱大小寫
+    col_rename = {}
+    for c in df.columns:
+        low_c = c.lower()
+        if low_c in ("date", "time", "open", "max", "min", "close", "volume", "contract_date", "trading_session"):
+            col_rename[c] = low_c
+        elif low_c == "high":
+            col_rename[c] = "max"
+        elif low_c == "low":
+            col_rename[c] = "min"
+    df = df.rename(columns=col_rename)
+
+    for col in ["open", "max", "min", "close", "volume"]:
+        if col in df.columns:
+            df[col] = df[col].apply(sfloat)
+    df = df[df["close"] > 0].copy()
+
+    os.makedirs(os.path.dirname(TX_1M_CACHE_PATH), exist_ok=True)
+    df.to_parquet(TX_1M_CACHE_PATH, index=False, compression="snappy")
+    print(f"✅ 台指期 1 分 K 下載並快取完成：共 {len(df):,} 根")
+    return df
+
+
+def backtest_single_sided_1m_strategies(m_df, futures_df):
+    """
+    針對【策略一 ORB 1分K】與【策略二 VWAP 順勢 1分K】進行完整單邊拆解回測：
+    1. ORB 15分突破：多空雙向 vs 純做多 vs 純放空 vs 外資賣超日純放空
+    2. VWAP 均價順勢：多空雙向 vs 純做多 vs 純放空 vs 外資賣超日純放空
+    """
+    if m_df.empty or "time" not in m_df.columns:
+        return []
+
+    df = m_df.copy()
+    df["t_str"] = df["time"].astype(str).str.slice(0, 5)
+    day_df = df[(df["t_str"] >= "08:45") & (df["t_str"] <= "13:45")].copy()
+    if day_df.empty:
+        return []
+
+    if "contract_date" in day_df.columns:
+        day_df = day_df.sort_values(["date", "t_str", "volume"], ascending=[True, True, False]).drop_duplicates(
+            subset=["date", "t_str"], keep="first"
+        )
+    else:
+        day_df = day_df.sort_values(["date", "t_str"]).drop_duplicates(subset=["date", "t_str"], keep="first")
+
+    # 取得前一日現貨外資買賣超映射表（T-1 日外資買賣超億）
+    prev_foreign_map = {}
+    if not futures_df.empty and "foreign_yi" in futures_df.columns:
+        f_sorted = futures_df.sort_values("date").copy()
+        f_sorted["prev_foreign_yi"] = f_sorted["foreign_yi"].shift(1)
+        prev_foreign_map = dict(zip(f_sorted["date"].astype(str), f_sorted["prev_foreign_yi"]))
+
+    daily_stats = []
+    grouped_days = {}
+    for d_str, grp in day_df.groupby("date"):
+        grp = grp.sort_values("t_str").reset_index(drop=True)
+        if len(grp) < 60:
+            continue
+        rng = float(grp["max"].max() - grp["min"].min())
+        daily_stats.append({"date": str(d_str), "range": rng})
+        grouped_days[str(d_str)] = grp
+
+    stat_df = pd.DataFrame(daily_stats).sort_values("date").reset_index(drop=True)
+    stat_df["prev_range"] = stat_df["range"].shift(1)
+    stat_df = stat_df.dropna(subset=["prev_range"]).copy()
+    prev_range_map = dict(zip(stat_df["date"], stat_df["prev_range"]))
+    valid_dates = stat_df["date"].tolist()
+
+    # 儲存 8 組子實驗交易明細
+    buckets = {
+        "orb_both": [],
+        "orb_long": [],
+        "orb_short": [],
+        "orb_short_foreign": [],
+        "vwap_both": [],
+        "vwap_long": [],
+        "vwap_short": [],
+        "vwap_short_foreign": [],
+    }
+    cost_pts = 3.0
+
+    for d_str in valid_dates:
+        grp = grouped_days[d_str]
+        prev_rng = prev_range_map[d_str]
+        if prev_rng <= 20:
+            continue
+        prev_f_yi = prev_foreign_map.get(d_str, 0.0)
+
+        typical_p = (grp["max"] + grp["min"] + grp["close"]) / 3.0
+        vol_s = grp["volume"].replace(0, 1.0)
+        grp["vwap"] = (typical_p * vol_s).cumsum() / vol_s.cumsum()
+
+        # --- 策略一：ORB 15分區間突破 ---
+        g_orb = grp[grp["t_str"] < "09:00"]
+        g_post_orb = grp[(grp["t_str"] >= "09:00") & (grp["t_str"] <= "13:30")]
+        if not g_orb.empty and not g_post_orb.empty:
+            orb_hi = float(g_orb["max"].max())
+            orb_lo = float(g_orb["min"].min())
+            sl_pts = min(0.22 * prev_rng, 350.0)
+            tp_pts = 0.67 * prev_rng
+
+            pos = 0
+            entry_p = 0.0
+            trade_pnl = None
+            trade_dir = 0
+            for _, row in g_post_orb.iterrows():
+                if pos == 0:
+                    if row["close"] > orb_hi:
+                        pos = 1
+                        trade_dir = 1
+                        entry_p = float(row["close"])
+                    elif row["close"] < orb_lo:
+                        pos = -1
+                        trade_dir = -1
+                        entry_p = float(row["close"])
+                elif pos == 1:
+                    if row["min"] <= entry_p - sl_pts:
+                        trade_pnl = -sl_pts - cost_pts
+                        break
+                    if row["max"] >= entry_p + tp_pts:
+                        trade_pnl = tp_pts - cost_pts
+                        break
+                elif pos == -1:
+                    if row["max"] >= entry_p + sl_pts:
+                        trade_pnl = -sl_pts - cost_pts
+                        break
+                    if row["min"] <= entry_p - tp_pts:
+                        trade_pnl = tp_pts - cost_pts
+                        break
+
+            if pos in (1, -1) and trade_pnl is None:
+                exit_p = float(g_post_orb["close"].iloc[-1])
+                raw_pnl = (exit_p - entry_p) if pos == 1 else (entry_p - exit_p)
+                trade_pnl = raw_pnl - cost_pts
+
+            if trade_pnl is not None:
+                buckets["orb_both"].append({"date": d_str, "pnl": trade_pnl})
+                if trade_dir == 1:
+                    buckets["orb_long"].append({"date": d_str, "pnl": trade_pnl})
+                elif trade_dir == -1:
+                    buckets["orb_short"].append({"date": d_str, "pnl": trade_pnl})
+                    if prev_f_yi < -20.0:
+                        buckets["orb_short_foreign"].append({"date": d_str, "pnl": trade_pnl})
+
+        # --- 策略二：VWAP 均價線順勢追擊 ---
+        g_vwap = grp[(grp["t_str"] >= "09:05") & (grp["t_str"] <= "13:30")].reset_index(drop=True)
+        if len(g_vwap) >= 5:
+            sl_pts = min(0.18 * prev_rng, 300.0)
+            tp_pts = 0.67 * prev_rng
+            pos = 0
+            entry_p = 0.0
+            trade_pnl = None
+            trade_dir = 0
+            for i in range(2, len(g_vwap)):
+                r0 = g_vwap.iloc[i]
+                r1 = g_vwap.iloc[i - 1]
+                r2 = g_vwap.iloc[i - 2]
+                if pos == 0:
+                    if r0["close"] > r0["vwap"] and r1["close"] > r1["vwap"] and r0["vwap"] > r2["vwap"]:
+                        pos = 1
+                        trade_dir = 1
+                        entry_p = float(r0["close"])
+                    elif r0["close"] < r0["vwap"] and r1["close"] < r1["vwap"] and r0["vwap"] < r2["vwap"]:
+                        pos = -1
+                        trade_dir = -1
+                        entry_p = float(r0["close"])
+                elif pos == 1:
+                    if r0["min"] <= entry_p - sl_pts:
+                        trade_pnl = -sl_pts - cost_pts
+                        break
+                    if r0["max"] >= entry_p + tp_pts:
+                        trade_pnl = tp_pts - cost_pts
+                        break
+                elif pos == -1:
+                    if r0["max"] >= entry_p + sl_pts:
+                        trade_pnl = -sl_pts - cost_pts
+                        break
+                    if r0["min"] <= entry_p - tp_pts:
+                        trade_pnl = tp_pts - cost_pts
+                        break
+
+            if pos in (1, -1) and trade_pnl is None:
+                exit_p = float(g_vwap["close"].iloc[-1])
+                raw_pnl = (exit_p - entry_p) if pos == 1 else (entry_p - exit_p)
+                trade_pnl = raw_pnl - cost_pts
+
+            if trade_pnl is not None:
+                buckets["vwap_both"].append({"date": d_str, "pnl": trade_pnl})
+                if trade_dir == 1:
+                    buckets["vwap_long"].append({"date": d_str, "pnl": trade_pnl})
+                elif trade_dir == -1:
+                    buckets["vwap_short"].append({"date": d_str, "pnl": trade_pnl})
+                    if prev_f_yi < -20.0:
+                        buckets["vwap_short_foreign"].append({"date": d_str, "pnl": trade_pnl})
+
+    today_str = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
+    yr_span = round(len(valid_dates) / 252.0, 2)
+
+    specs = [
+        ("orb_both", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v1.0-雙向", "ORB 15分區間突破 (v1.0 多空雙向基準)", "多空雙向"),
+        ("orb_long", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v1.1-純做多", "ORB 15分區間突破 (v1.1 僅做向上突破做多)", "做多"),
+        ("orb_short", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v2.0-純放空", "ORB 15分區間突破 (v2.0 僅做向下跌破放空)", "放空"),
+        ("orb_short_foreign", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v2.1-外資空濾網", "ORB 15分區間突破 (v2.1 外資賣超日專攻放空)", "放空"),
+        ("vwap_both", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v1.0-雙向", "VWAP 均價線順勢追擊 (v1.0 多空雙向基準)", "多空雙向"),
+        ("vwap_long", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v1.1-純做多", "VWAP 均價線順勢追擊 (v1.1 僅做站穩VWAP做多)", "做多"),
+        ("vwap_short", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v2.0-純放空", "VWAP 均價線順勢追擊 (v2.0 僅做跌破VWAP放空)", "放空"),
+        ("vwap_short_foreign", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v2.1-外資空濾網", "VWAP 均價線順勢追擊 (v2.1 外資賣超日專攻放空)", "放空"),
+    ]
+
+    results = []
+    for key, fam_id, fam_name, ver, title, dir_label in specs:
+        t_list = buckets[key]
+        if not t_list:
+            continue
+        t_df = pd.DataFrame(t_list)
+        daily_pnl = t_df.groupby("date")["pnl"].sum().sort_index()
+        mdd_pts, worst_pts, pf_val, sh_val, pr_val = calc_risk_metrics(daily_pnl, valid_dates)
+
+        cnt = int(len(t_df))
+        wr = round(float((t_df["pnl"] > 0).mean() * 100), 1)
+        avg_p = round(float(t_df["pnl"].mean()), 1)
+        tot_p = int(round(float(t_df["pnl"].sum()), 0))
+        mdd_i = int(round(mdd_pts, 0))
+        worst_i = int(round(float(t_df["pnl"].min()), 0))
+
+        passed, tier, score, checks, t_label = evaluate_strategy_tier(
+            True, wr, pr_val, pf_val, sh_val, avg_p, tot_p, mdd_i
+        )
+
+        results.append({
+            "family_id": fam_id,
+            "family_name": fam_name,
+            "version": ver,
+            "date": today_str,
+            "type": "futures",
+            "subtype": "台指期日內當沖",
+            "years": yr_span,
+            "name": title,
+            "direction": dir_label,
+            "hold_days": 0,
+            "hold_label": "日內13:30平倉",
+            "cited_theory": "Toby Crabel ORB / 機構 VWAP 單邊非對稱微結構",
+            "hypothesis": f"拆解{fam_name}在「{dir_label}」單邊下的真實期望值與賺賠比表現。",
+            "condition_desc": f"{title}｜動態前日振幅停損停利，13:30收盤平倉（已扣3點成本）",
+            "param_rationale": f"FinMind 1分K真實逐分鐘撮合（共 {len(valid_dates)} 個交易日），獨立檢驗單邊多空不對稱性。",
+            "robustness": f"1分K真實逐分鐘撮合：{cnt}次｜勝率 {wr}%｜賺賠比 {pr_val}:1｜PF {pf_val}",
+            "pandas_expr": f"{key}_1m(days={len(valid_dates)})",
+            "trades": cnt,
+            "win_rate": wr,
+            "payoff_ratio": pr_val,
+            "avg_pts": avg_p,
+            "total_pts": tot_p,
+            "max_dd": mdd_i,
+            "worst_trade": worst_i,
+            "profit_factor": pf_val,
+            "sharpe": sh_val,
+            "passed": passed,
+            "tier": tier,
+            "score": score,
+            "tier_label": t_label,
+            "delta_note": f"1分K單邊拆解：{cnt}次｜勝率 {wr}%｜賺賠比 {pr_val}:1｜均賺 {avg_p:+.1f}點｜PF {pf_val}",
+            "lesson": f"透過 Python 1分K獨立拆解「{dir_label}」單邊表現，精準驗證台指期在多頭緩漲與空頭急跌下的真實盈虧結構。"
+        })
+    return results
 
 
 def deepen_futures_short_strategies(existing_exps, futures_df):
-    """針對兩組 3/5 潛力空方策略進行深度優化（v1.0 -> v2.0）"""
     if futures_df.empty:
         return []
 
@@ -444,7 +670,7 @@ def deepen_futures_short_strategies(existing_exps, futures_df):
 
 
 def main():
-    print("🚀 啟動核心策略演進樹深化與 TradingView 實測數據同步...")
+    print("🚀 啟動核心策略演進樹深化與台指期 1 分 K 單邊多空拆解回測...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
@@ -453,11 +679,15 @@ def main():
     exps = history.get("experiments", [])
 
     futures_df, _ = build_futures_dataset(start_5y, today_str)
+    all_trade_days = sorted(futures_df["date"].astype(str).unique().tolist()) if not futures_df.empty else []
 
-    # 1. 深化兩組 3/5 潛力空方策略（生成 v1.0 -> v2.0 演進對照）
+    # 1. 探測並下載真實 FinMind 期貨 1 分 K，拆解 ORB 與 VWAP 順勢的「純做多 / 純放空 / 外資空濾網」
+    m_df = probe_and_fetch_tx_1m(all_trade_days)
+    single_sided_1m_records = backtest_single_sided_1m_strategies(m_df, futures_df)
+
+    # 2. 深化兩組 3/5 潛力空方策略（生成 v1.0 -> v2.0 演進對照）
     tx_evo_records = deepen_futures_short_strategies(exps, futures_df)
 
-    # 2. 載入打黑 K 五代演進樹與 TradingView 三套日內實測數據
     target_families = {
         "black_k_intraday",
         "tx_short_alpha_1",
@@ -468,43 +698,29 @@ def main():
     }
     kept_exps = [x for x in exps if x.get("family_id") not in target_families]
     bk_records = get_black_k_evolution_records()
-    tv_records = get_tradingview_intraday_records()
 
     kept_exps.extend(bk_records)
     kept_exps.extend(tx_evo_records)
-    kept_exps.extend(tv_records)
+    kept_exps.extend(single_sided_1m_records)
 
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = kept_exps
     save_history(history)
 
     lines = [
-        "🧬 <b>【核心策略演進樹 & TradingView 實測同步報告】</b>",
-        "━━━━━━━━━━━━━━━━━━",
-        "📉 <b>【打黑 K 策略五代演進摘要】</b>",
-        "• v1.0 基準版：勝率 48.8%｜均報 -0.11%",
-        "• v2.0 量縮版(≤0.75x)：勝率 <b>63.9%</b>｜均報 <b>+0.65%</b>（+15.1%）",
-        "• v3.0 剔除5分聚焦1分：勝率 <b>65.2%</b>｜均報 <b>+0.70%</b>（累計+915%）",
-        "• v4.0 前日爆量1.8x+量縮：勝率 <b>68.0%</b>｜均報 <b>+0.92%</b>",
-        "• v5.0 無量開高誘多終極版：勝率 <b>69.5%</b>｜均報 <b>+1.04%</b>（總改善 +20.7%）",
-        "━━━━━━━━━━━━━━━━━━",
-        "⚡ <b>【台指期兩大空方潛力策略 v1.0 ➔ v2.0 深化結果】</b>"
+        "🧬 <b>【ORB & VWAP 1分K單邊多空拆解實測報告】</b>",
+        "━━━━━━━━━━━━━━━━━━"
     ]
-    for r in tx_evo_records:
-        if r.get("version") == "v2.0":
+    if single_sided_1m_records:
+        for r in single_sided_1m_records:
             lines.append(
-                f"• <b>{r['name']}</b>\n"
-                f"  ├ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>\n"
-                f"  └ 📈 演進改善：{r['delta_note']}"
+                f"• <b>{r['name']}</b> ({r['score']}/5)\n"
+                f"  └ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜均賺 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>"
             )
-    lines.extend([
-        "━━━━━━━━━━━━━━━━━━",
-        "🎯 <b>【TradingView 3年期微台指真實撮合實測（已入庫）】</b>",
-        "• ORB 15分區間突破 (1分K)：<b>+119,830元</b>｜535筆｜勝率 42.43%｜PF <b>1.269</b>（勝過5分K版 +44,770元）",
-        "• VWAP 均價線順勢追擊 (1分K)：<b>+115,038元</b>｜928筆｜勝率 37.72%｜PF <b>1.167</b>（可深化單邊空濾網）",
-        "• VWAP 極端乖離反轉 (1分K)：<b>-2,574元</b>｜221筆｜勝率 18.55%｜PF <b>0.964</b>（實證淘汰）"
-    ])
-    send_telegram_text("\n".join(lines), label="策略演進樹與TV實測同步報告")
+    else:
+        lines.append("⚠️ 本次 FinMind 1分K 端點探測未取得資料，請檢查 Actions Log 中 🔍 探測回傳訊息。")
+
+    send_telegram_text("\n".join(lines), label="ORB與VWAP 1分K單邊實測報告")
 
 
 if __name__ == "__main__":
