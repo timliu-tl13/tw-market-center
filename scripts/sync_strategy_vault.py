@@ -175,9 +175,8 @@ def get_black_k_evolution_records():
         }
     ]
 
-
 def ensure_tx_1m_data(days_back=400):
-    """載入本地台指期 1 分 K；若無本地檔案則自動從 FinMind 抓取近 400 天日盤 1 分 K 供回測"""
+    """載入本地台指期 1 分 K；若無則自動探測 FinMind 可用期貨分K端點與代號"""
     if os.path.exists(TX_1M_CACHE_PATH):
         try:
             df = pd.read_parquet(TX_1M_CACHE_PATH)
@@ -187,27 +186,53 @@ def ensure_tx_1m_data(days_back=400):
         except Exception:
             pass
 
-    print("📥 正在從 FinMind 下載近 13 個月台指期（TX）1 分 K 數據以執行日內回測...")
+    print("📥 正在向 FinMind 探測台指期（TX）1 分 K 端點...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     start_dt = now_tw - timedelta(days=days_back)
+
+    # 先用最近 5 天測試哪個 dataset + data_id 組合有資料
+    probe_start = (now_tw - timedelta(days=7)).strftime("%Y-%m-%d")
+    probe_end = now_tw.strftime("%Y-%m-%d")
+    active_ds, active_id = "", ""
+
+    for ds in ["TaiwanFuturesKBar", "TaiwanFuturesMinute", "TaiwanFuturesTick"]:
+        for did in ["TX", "TXF"]:
+            params = {"dataset": ds, "data_id": did, "start_date": probe_start, "end_date": probe_end}
+            if FINMIND_TOKEN:
+                params["token"] = FINMIND_TOKEN
+            try:
+                r = requests.get(FINMIND_URL, params=params, timeout=30).json()
+                msg = r.get("msg", "")
+                rows = r.get("data", [])
+                print(f"🔍 測試 {ds} ({did}) -> msg: {msg}, 筆數: {len(rows)}")
+                if msg == "success" and len(rows) > 0:
+                    active_ds, active_id = ds, did
+                    break
+            except Exception as e:
+                print(f"⚠️ 測試 {ds} ({did}) 異常: {e}")
+        if active_ds:
+            break
+
+    if not active_ds:
+        print("❌ FinMind 目前未回傳期貨 1 分 K 資料（請確認帳戶方案是否包含期貨分鐘線權限）。")
+        return pd.DataFrame()
+
+    print(f"✅ 成功鎖定端點：{active_ds} (data_id={active_id})，開始逐月下載...")
     frames = []
     cur = datetime(start_dt.year, start_dt.month, 1)
     while cur <= now_tw:
         nxt = datetime(cur.year + 1, 1, 1) if cur.month == 12 else datetime(cur.year, cur.month + 1, 1)
         s_str = cur.strftime("%Y-%m-%d")
         e_str = min(nxt - timedelta(days=1), now_tw).strftime("%Y-%m-%d")
-        for ds in ["TaiwanFuturesKBar", "TaiwanFuturesMinute"]:
-            params = {"dataset": ds, "data_id": "TX", "start_date": s_str, "end_date": e_str}
-            if FINMIND_TOKEN:
-                params["token"] = FINMIND_TOKEN
-            try:
-                r = requests.get(FINMIND_URL, params=params, timeout=45).json()
-                if r.get("msg") == "success" and r.get("data"):
-                    part = pd.DataFrame(r["data"])
-                    frames.append(part)
-                    break
-            except Exception:
-                pass
+        params = {"dataset": active_ds, "data_id": active_id, "start_date": s_str, "end_date": e_str}
+        if FINMIND_TOKEN:
+            params["token"] = FINMIND_TOKEN
+        try:
+            r = requests.get(FINMIND_URL, params=params, timeout=45).json()
+            if r.get("msg") == "success" and r.get("data"):
+                frames.append(pd.DataFrame(r["data"]))
+        except Exception:
+            pass
         cur = nxt
         time.sleep(0.25)
 
