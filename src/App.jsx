@@ -2,7 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import {
   LayoutDashboard, Radar, CalendarRange, Building2, Layers,
   TrendingUp, TrendingDown, Search, SlidersHorizontal, RefreshCw,
-  Sparkles, BarChart3, Activity, Crosshair, X, Coins
+  Sparkles, BarChart3, Activity, Crosshair, X, Coins,
+  Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp
 } from 'lucide-react';
 
 const fmtNum = (n, d = 2) =>
@@ -27,6 +28,47 @@ const isExcludedMegaCap = (code) => {
   return c.startsWith('28') || c.startsWith('58') || c.startsWith('60') || HEAVY_EXCLUDE.has(c);
 };
 
+// 瀏覽器原生 WebCrypto AES-256-GCM 解密器
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+async function decryptAlphaVault(vaultJson, password) {
+  const enc = new TextEncoder();
+  const salt = b64ToBytes(vaultJson.salt);
+  const iv = b64ToBytes(vaultJson.iv);
+  const ct = b64ToBytes(vaultJson.ct);
+  const iterations = Number(vaultJson.iter || 150000);
+
+  const keyMaterial = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey']
+  );
+
+  const aesKey = await window.crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    keyMaterial,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+
+  const plainBuffer = await window.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv },
+    aesKey,
+    ct
+  );
+
+  const plainText = new TextDecoder().decode(plainBuffer);
+  return JSON.parse(plainText);
+}
+
 export default function App() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -42,6 +84,17 @@ export default function App() {
   const [sectorGroup, setSectorGroup] = useState('ALL');
   const [sectorSort, setSectorSort] = useState('d');
 
+  // 加密策略實驗室金庫狀態
+  const [vaultPassInput, setVaultPassInput] = useState('');
+  const [vaultError, setVaultError] = useState('');
+  const [vaultUnlocking, setVaultUnlocking] = useState(false);
+  const [unlockedLabData, setUnlockedLabData] = useState(null);
+  const [labCategory, setLabCategory] = useState('ALL');
+  const [labDirection, setLabDirection] = useState('ALL');
+  const [labSort, setLabSort] = useState('date');
+  const [labSearch, setLabSearch] = useState('');
+  const [expandedCards, setExpandedCards] = useState({});
+
   useEffect(() => {
     fetch('/market_dashboard_data.json?t=' + Date.now())
       .then((res) => res.json())
@@ -52,7 +105,41 @@ export default function App() {
       .catch(() => setLoading(false));
   }, []);
 
-  // 計算全部掃描個股（導入 2 年期實證回測優化之打黑 K 規則：排除分點高度集中 d1 <= -15% 軋空陷阱、剔除 5 分、聚焦 1~3 分、爆量 >= 1.5x 優先）
+  const handleUnlockVault = async (e) => {
+    e.preventDefault();
+    if (!vaultPassInput.trim()) return;
+    setVaultUnlocking(true);
+    setVaultError('');
+    try {
+      const resp = await fetch('/alpha_lab_vault.json?t=' + Date.now());
+      if (!resp.ok) {
+        throw new Error('找不到加密金庫檔，請先執行一次 Daily AI Dual-Strategy Alpha Lab');
+      }
+      const vaultJson = await resp.json();
+      const decrypted = await decryptAlphaVault(vaultJson, vaultPassInput.trim());
+      setUnlockedLabData(decrypted);
+      setVaultPassInput('');
+    } catch (err) {
+      if (err?.name === 'OperationError') {
+        setVaultError('密碼錯誤，AES-256-GCM 解密失敗');
+      } else {
+        setVaultError(err?.message || '解密失敗，請確認密碼是否與 GitHub Secrets 一致');
+      }
+    } finally {
+      setVaultUnlocking(false);
+    }
+  };
+
+  const handleLockVault = () => {
+    setUnlockedLabData(null);
+    setVaultPassInput('');
+    setVaultError('');
+  };
+
+  const toggleCardExpand = (idx) => {
+    setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }));
+  };
+
   const evaluatedAllV7 = useMemo(() => {
     if (!data?.v7_stocks) return [];
     return data.v7_stocks.map((s) => {
@@ -177,7 +264,6 @@ export default function App() {
     });
   }, [data]);
 
-  // 首頁「個股多空體檢快搜」即時診斷
   const diagResult = useMemo(() => {
     const kw = diagQuery.trim().toLowerCase();
     if (!kw || !data) return null;
@@ -223,33 +309,15 @@ export default function App() {
     } else if (revInfo && Number(revInfo.yoy) >= 30) {
       badges.push({ label: `💰${revInfo.ym}營收年增 ${pctSign(revInfo.yoy)}`, tone: 'amber' });
     }
-    if (target?.isWavePrime) {
-      badges.push({ label: '★波段首選', tone: 'rose' });
-    }
-    if (target?.sit_buy === 1) {
-      badges.push({ label: '🏦投信加分', tone: 'sky' });
-    }
-    if (target?.sg === 1) {
-      badges.push({ label: '▲主力集中', tone: 'amber' });
-    }
-    if (target?.sms === 1) {
-      badges.push({ label: '◇資減價穩', tone: 'rose' });
-    }
-    if (streakHit) {
-      badges.push({ label: `📈投信連買 ${streakHit.days}日`, tone: 'amber' });
-    }
-    if (freshHit) {
-      badges.push({ label: '🎯投信近60日首度進場', tone: 'rose' });
-    }
-    if (target?.pin === 1 || breakoutHit) {
-      badges.push({ label: '🏆帶量突破多均線', tone: 'rose' });
-    }
-    if (target?.vin === 1 || volRedHit) {
-      badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });
-    }
-    if (shortHit) {
-      badges.push({ label: `⚡高券資比 ${fmtNum(shortHit.ratio, 1)}%`, tone: 'purple' });
-    }
+    if (target?.isWavePrime) badges.push({ label: '★波段首選', tone: 'rose' });
+    if (target?.sit_buy === 1) badges.push({ label: '🏦投信加分', tone: 'sky' });
+    if (target?.sg === 1) badges.push({ label: '▲主力集中', tone: 'amber' });
+    if (target?.sms === 1) badges.push({ label: '◇資減價穩', tone: 'rose' });
+    if (streakHit) badges.push({ label: `📈投信連買 ${streakHit.days}日`, tone: 'amber' });
+    if (freshHit) badges.push({ label: '🎯投信近60日首度進場', tone: 'rose' });
+    if (target?.pin === 1 || breakoutHit) badges.push({ label: '🏆帶量突破多均線', tone: 'rose' });
+    if (target?.vin === 1 || volRedHit) badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });
+    if (shortHit) badges.push({ label: `⚡高券資比 ${fmtNum(shortHit.ratio, 1)}%`, tone: 'purple' });
 
     if ((target?.bs || 0) >= 5) {
       badges.push({ label: '⚠️極端惡化(5分防軋空)', tone: 'amber' });
@@ -286,6 +354,43 @@ export default function App() {
     };
   }, [diagQuery, data, evaluatedAllV7, sortedItStreak]);
 
+  // 解密後的實驗室篩選與排序
+  const filteredLabExps = useMemo(() => {
+    if (!unlockedLabData?.experiments) return [];
+    const kw = labSearch.trim().toLowerCase();
+    return [...unlockedLabData.experiments]
+      .filter((item) => {
+        if (labCategory === 'PASSED' && !item.passed) return false;
+        if (labCategory === 'STOCK' && item.type !== 'stock') return false;
+        if (labCategory === 'FUT_SWING' && !(item.type === 'futures' && item.subtype === '台指期波段')) return false;
+        if (labCategory === 'FUT_SHORT' && !(item.type === 'futures' && item.subtype !== '台指期波段')) return false;
+        if (labDirection !== 'ALL' && item.direction !== labDirection) return false;
+        if (kw) {
+          const blob = `${item.name} ${item.hypothesis} ${item.condition_desc} ${item.lesson} ${item.pandas_expr}`.toLowerCase();
+          if (!blob.includes(kw)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (labSort === 'sharpe') return Number(b.sharpe ?? -99) - Number(a.sharpe ?? -99);
+        if (labSort === 'pf') return Number(b.profit_factor ?? -99) - Number(a.profit_factor ?? -99);
+        if (labSort === 'win_rate') return Number(b.win_rate ?? 0) - Number(a.win_rate ?? 0);
+        if (labSort === 'mdd') return Number(a.max_dd ?? 99999) - Number(b.max_dd ?? 99999);
+        return String(b.date || '').localeCompare(String(a.date || ''));
+      });
+  }, [unlockedLabData, labCategory, labDirection, labSort, labSearch]);
+
+  const filteredLabLit = useMemo(() => {
+    if (!unlockedLabData?.literature) return [];
+    const kw = labSearch.trim().toLowerCase();
+    return [...unlockedLabData.literature]
+      .filter((item) => {
+        if (!kw) return true;
+        return `${item.title} ${item.core_insight} ${item.tw_application}`.toLowerCase().includes(kw);
+      })
+      .reverse();
+  }, [unlockedLabData, labSearch]);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-[#0B0F19] flex items-center justify-center text-slate-300">
@@ -307,7 +412,6 @@ export default function App() {
 
   const ms = data.market_summary || {};
   const revData = data.monthly_revenue || {};
-  // 判定目前系統日期是否在每月 10 號（含）以前，且確實有當日／最新公告日新開出之營收
   const nowTwDay = new Date(Date.now() + 8 * 3600 * 1000).getUTCDate();
   const hasDailyNewRev =
     nowTwDay <= 10 &&
@@ -318,10 +422,11 @@ export default function App() {
   const tabs = [
     { id: 'home', label: '首頁大盤總覽', icon: LayoutDashboard },
     { id: 'v7', label: '籌碼篩選', icon: Radar },
-    { id: 'rev', label: '單月營收', icon: Coins },
-    { id: 'month', label: '當月漲跌幅排行', icon: CalendarRange },
     { id: 'inst', label: '法人買賣超', icon: Building2 },
-    { id: 'sector', label: '技術突破', icon: Layers }
+    { id: 'month', label: '當月漲跌幅排行', icon: CalendarRange },
+    { id: 'sector', label: '技術突破', icon: Layers },
+    { id: 'rev', label: '單月營收', icon: Coins },
+    { id: 'lab', label: unlockedLabData ? '🔓 策略實驗室' : '🔒 策略實驗室', icon: FlaskConical }
   ];
 
   const monthStrongList = (data.m_top_liq || []).filter((s) => Number(s.amt_yi) >= 0.5 && Number(s.m_curr) > 0).slice(0, 25);
@@ -392,7 +497,6 @@ export default function App() {
         {/* TAB 1: 首頁大盤總覽 */}
         {activeTab === 'home' && (
           <>
-            {/* 個股多空體檢快搜列 */}
             <div className="bg-slate-900/95 border border-sky-500/30 rounded-xl p-3.5 shadow-lg shadow-sky-950/20">
               <div className="flex flex-col lg:flex-row lg:items-center gap-3">
                 <div className="flex items-center gap-2 shrink-0">
@@ -634,12 +738,12 @@ export default function App() {
                     <p className="text-[11px] text-slate-400 mt-1">爆量1~2分置頂・已排除分點集中與5分軋空陷阱</p>
                   </button>
 
-                  <button onClick={() => setActiveTab('rev')} className="text-left p-3.5 rounded-xl bg-sky-950/30 border border-sky-500/30 hover:border-sky-400 transition">
+                  <button onClick={() => setActiveTab('lab')} className="text-left p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 hover:border-purple-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-sky-300">💰 單月營收（{revData.target_ym || '最新期'} 已開出）</span>
-                      <span className="text-xl font-bold font-mono text-sky-400">{revData.total_reported ? `${fmtInt(revData.total_reported)} 檔` : '查看排行'}</span>
+                      <span className="text-xs font-semibold text-purple-300">🔐 私人 AI 量化策略實驗室</span>
+                      <span className="text-sm font-bold font-mono text-purple-300">{unlockedLabData ? '已解鎖' : 'AES-256 加密'}</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">10號前追蹤當日新開出營收・月增/年增與創歷史新高</p>
+                    <p className="text-[11px] text-slate-400 mt-1">每日三策略5年回測資料庫與經典論文筆記（需密碼）</p>
                   </button>
                 </div>
               </div>
@@ -767,7 +871,6 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* 多方榜單 */}
               <div className="bg-slate-900/90 border border-rose-500/25 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-sm font-bold text-rose-400 flex items-center gap-2">
@@ -820,7 +923,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* 空方榜單 */}
               <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
@@ -981,334 +1083,7 @@ export default function App() {
           </>
         )}
 
-        {/* TAB 3: 單月營收（上方：10號前當日新開出聚焦 / 10號後顯示無新增營收；下方：當月已開出月增/年增總排行） */}
-        {activeTab === 'rev' && (
-          <div className="space-y-5">
-            {/* 頂部標題與統計 */}
-            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
-                  💰 單月營收基本面追蹤（{revData.target_ym || '最新申報期'}）
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  每月 10 號（含）以前每日更新當日新開出營收亮點；下方永久彙整當月已開出總排行（日成交值 &gt; 5,000 萬）
-                </p>
-              </div>
-              <div className="flex items-center gap-2 text-xs">
-                {revData.latest_ann_date && (
-                  <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 font-mono">
-                    最新公告日：{revData.latest_ann_date}
-                  </span>
-                )}
-                <span className="px-3 py-1 rounded-lg font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                  已公告 {fmtInt(revData.total_reported || 0)} 檔
-                </span>
-              </div>
-            </div>
-
-            {/* 上方區塊：10 號以前顯示當日新開出營收聚焦；10 號以後直接顯示「無新增營收」 */}
-            {!hasDailyNewRev ? (
-              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
-                <div className="flex items-center gap-2.5 text-sm text-slate-400">
-                  <span className="px-2.5 py-0.5 rounded bg-slate-800 text-slate-300 text-xs font-semibold">
-                    當日新開出營收
-                  </span>
-                  <span>無新增營收（每月 10 號營收公告截止日後自動切換，下方為本月已開出總排行）</span>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
-                    ✨ 最新公告日（{revData.latest_ann_date}）當日新開出營收聚焦
-                  </h3>
-                  <span className="text-[11px] text-slate-400">每月 1～10 號自動追蹤當日新公布名單</span>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  {/* 當日新開出：創歷史新高 */}
-                  <div className="bg-slate-900/90 border border-rose-500/30 rounded-xl p-4">
-                    <h4 className="text-xs font-bold text-rose-400 mb-2.5">🏆 當日新開出：單月營收創歷史新高</h4>
-                    {(revData.daily_new_ath || []).length === 0 ? (
-                      <p className="text-xs text-slate-500 py-6 text-center">當日新開出名單中無創歷史新高個股</p>
-                    ) : (
-                      <div className="max-h-64 overflow-y-auto">
-                        <table className="w-full text-xs">
-                          <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
-                            <tr>
-                              <th className="py-1.5 text-left">個股</th>
-                              <th className="py-1.5 text-right">營收(億)</th>
-                              <th className="py-1.5 text-right">月增%</th>
-                              <th className="py-1.5 text-right">年增%</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-800/50">
-                            {(revData.daily_new_ath || []).map((s) => (
-                              <tr key={s.c} className="hover:bg-slate-800/40">
-                                <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
-                                <td className="py-1.5 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
-                                <td className={`py-1.5 text-right font-mono ${pctColor(s.mom)}`}>{pctSign(s.mom)}</td>
-                                <td className={`py-1.5 text-right font-mono font-bold ${pctColor(s.yoy)}`}>{pctSign(s.yoy)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 當日新開出：月增最多 */}
-                  <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-4">
-                    <h4 className="text-xs font-bold text-amber-400 mb-2.5">🚀 當日新開出：月增率（MoM）TOP 10</h4>
-                    {(revData.daily_new_mom || []).length === 0 ? (
-                      <p className="text-xs text-slate-500 py-6 text-center">當日無新增正成長營收</p>
-                    ) : (
-                      <div className="max-h-64 overflow-y-auto">
-                        <table className="w-full text-xs">
-                          <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
-                            <tr>
-                              <th className="py-1.5 text-left">個股</th>
-                              <th className="py-1.5 text-right">營收(億)</th>
-                              <th className="py-1.5 text-right">月增%</th>
-                              <th className="py-1.5 text-right">漲幅%</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-800/50">
-                            {(revData.daily_new_mom || []).map((s) => (
-                              <tr key={s.c} className="hover:bg-slate-800/40">
-                                <td className="py-1.5 font-medium text-slate-200">
-                                  {s.c} {s.n}
-                                  {s.ath && <span className="ml-1 px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px]">新高</span>}
-                                </td>
-                                <td className="py-1.5 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
-                                <td className="py-1.5 text-right font-mono font-bold text-amber-300">{pctSign(s.mom)}</td>
-                                <td className={`py-1.5 text-right font-mono ${pctColor(s.chg)}`}>{pctSign(s.chg)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 當日新開出：年增最多 */}
-                  <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4">
-                    <h4 className="text-xs font-bold text-sky-400 mb-2.5">🔥 當日新開出：年增率（YoY）TOP 10</h4>
-                    {(revData.daily_new_yoy || []).length === 0 ? (
-                      <p className="text-xs text-slate-500 py-6 text-center">當日無新增正成長營收</p>
-                    ) : (
-                      <div className="max-h-64 overflow-y-auto">
-                        <table className="w-full text-xs">
-                          <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
-                            <tr>
-                              <th className="py-1.5 text-left">個股</th>
-                              <th className="py-1.5 text-right">營收(億)</th>
-                              <th className="py-1.5 text-right">年增%</th>
-                              <th className="py-1.5 text-right">漲幅%</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-slate-800/50">
-                            {(revData.daily_new_yoy || []).map((s) => (
-                              <tr key={s.c} className="hover:bg-slate-800/40">
-                                <td className="py-1.5 font-medium text-slate-200">
-                                  {s.c} {s.n}
-                                  {s.ath && <span className="ml-1 px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px]">新高</span>}
-                                </td>
-                                <td className="py-1.5 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
-                                <td className="py-1.5 text-right font-mono font-bold text-rose-400">{pctSign(s.yoy)}</td>
-                                <td className={`py-1.5 text-right font-mono ${pctColor(s.chg)}`}>{pctSign(s.chg)}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* 下方區塊：兩欄對照（左欄：當月已開出營收月增最多 TOP 25｜右欄：當月已開出營收年增最多 TOP 25） */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* 左欄：已開出營收月增最多 */}
-              <div className="bg-slate-900/90 border border-amber-500/25 rounded-xl p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-bold text-amber-400">📈 當月已開出：營收月增率（MoM%）最多 TOP 25</h3>
-                  <span className="text-[11px] text-slate-400">{revData.target_ym}</span>
-                </div>
-                {(revData.top_mom || []).length === 0 ? (
-                  <p className="py-10 text-center text-xs text-slate-400">尚未載入營收資料，請執行盤後爬蟲更新</p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
-                          <th className="py-2 text-left">排名/個股</th>
-                          <th className="py-2 text-right">單月營收(億)</th>
-                          <th className="py-2 text-right">月增率%</th>
-                          <th className="py-2 text-right">年增率%</th>
-                          <th className="py-2 text-right">收盤/漲跌</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/60">
-                        {(revData.top_mom || []).map((s, i) => (
-                          <tr key={s.c} className="hover:bg-slate-800/40">
-                            <td className="py-2 font-medium text-slate-200 whitespace-nowrap">
-                              <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>
-                              {s.c} {s.n}
-                              {s.ath && (
-                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-semibold">
-                                  歷史新高
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
-                            <td className="py-2 text-right font-mono font-bold text-amber-300">{pctSign(s.mom)}</td>
-                            <td className={`py-2 text-right font-mono ${pctColor(s.yoy)}`}>{pctSign(s.yoy)}</td>
-                            <td className="py-2 text-right font-mono whitespace-nowrap">
-                              <span className="text-slate-200 mr-1.5">{fmtNum(s.p)}</span>
-                              <span className={pctColor(s.chg)}>{pctSign(s.chg)}</span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              {/* 右欄：已開出營收年增最多 */}
-              <div className="bg-slate-900/90 border border-rose-500/25 rounded-xl p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-sm font-bold text-rose-400">🚀 當月已開出：營收年增率（YoY%）最多 TOP 25</h3>
-                  <span className="text-[11px] text-slate-400">{revData.target_ym}</span>
-                </div>
-                {(revData.top_yoy || []).length === 0 ? (
-                  <p className="py-10 text-center text-xs text-slate-400">尚未載入營收資料，請執行盤後爬蟲更新</p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs">
-                      <thead>
-                        <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
-                          <th className="py-2 text-left">排名/個股</th>
-                          <th className="py-2 text-right">單月營收(億)</th>
-                          <th className="py-2 text-right">年增率%</th>
-                          <th className="py-2 text-right">月增率%</th>
-                          <th className="py-2 text-right">收盤/漲跌</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/60">
-                        {(revData.top_yoy || []).map((s, i) => (
-                          <tr key={s.c} className="hover:bg-slate-800/40">
-                            <td className="py-2 font-medium text-slate-200 whitespace-nowrap">
-                              <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>
-                              {s.c} {s.n}
-                              {s.ath && (
-                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-semibold">
-                                  歷史新高
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-2 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
-                            <td className="py-2 text-right font-mono font-bold text-rose-400">{pctSign(s.yoy)}</td>
-                            <td className={`py-2 text-right font-mono ${pctColor(s.mom)}`}>{pctSign(s.mom)}</td>
-                            <td className="py-2 text-right font-mono whitespace-nowrap">
-                              <span className="text-slate-200 mr-1.5">{fmtNum(s.p)}</span>
-                              <span className={pctColor(s.chg)}>{pctSign(s.chg)}</span>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 4: 當月漲跌幅排行 */}
-        {activeTab === 'month' && (
-          <div className="space-y-4">
-            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-white">全市場當月個股漲跌幅強弱勢排行</h2>
-                <p className="text-xs text-slate-400">掃描全市場上市櫃個股（含創新板），強勢與弱勢雙榜皆統一過濾日成交值 &gt; 5,000 萬</p>
-              </div>
-              <span className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">
-                ✓ 雙榜統一門檻：日成交值 &gt; 5,000 萬
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div className="bg-slate-900/90 border border-rose-500/25 rounded-xl p-4">
-                <h3 className="text-sm font-bold text-rose-400 mb-3">🚀 本月漲幅最強勢 TOP 25（成交值 &gt; 5,000 萬）</h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-slate-400 border-b border-slate-800">
-                        <th className="py-2 text-left">排名/個股</th>
-                        <th className="py-2 text-right">收盤價</th>
-                        <th className="py-2 text-right">本月漲幅</th>
-                        <th className="py-2 text-right">上月漲幅</th>
-                        <th className="py-2 text-right">前二月</th>
-                        <th className="py-2 text-right">成交值(億)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {monthStrongList.map((s, i) => (
-                        <tr key={s.c} className="hover:bg-slate-800/40">
-                          <td className="py-2 font-medium text-slate-200">
-                            <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>{s.c} {s.n}
-                          </td>
-                          <td className="py-2 text-right font-mono">{fmtNum(s.p)}</td>
-                          <td className={`py-2 text-right font-mono font-bold ${pctColor(s.m_curr)}`}>{pctSign(s.m_curr)}</td>
-                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev1)}`}>{pctSign(s.m_prev1)}</td>
-                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev2)}`}>{pctSign(s.m_prev2)}</td>
-                          <td className="py-2 text-right font-mono text-slate-300">{fmtNum(s.amt_yi, 2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
-                <h3 className="text-sm font-bold text-emerald-400 mb-3">📉 本月回檔最深 TOP 25（成交值 &gt; 5,000 萬）</h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead>
-                      <tr className="text-slate-400 border-b border-slate-800">
-                        <th className="py-2 text-left">排名/個股</th>
-                        <th className="py-2 text-right">收盤價</th>
-                        <th className="py-2 text-right">本月跌幅</th>
-                        <th className="py-2 text-right">上月漲幅</th>
-                        <th className="py-2 text-right">前二月</th>
-                        <th className="py-2 text-right">成交值(億)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {monthWeakList.map((s, i) => (
-                        <tr key={s.c} className="hover:bg-slate-800/40">
-                          <td className="py-2 font-medium text-slate-200">
-                            <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>{s.c} {s.n}
-                          </td>
-                          <td className="py-2 text-right font-mono">{fmtNum(s.p)}</td>
-                          <td className={`py-2 text-right font-mono font-bold ${pctColor(s.m_curr)}`}>{pctSign(s.m_curr)}</td>
-                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev1)}`}>{pctSign(s.m_prev1)}</td>
-                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev2)}`}>{pctSign(s.m_prev2)}</td>
-                          <td className="py-2 text-right font-mono text-slate-300">{fmtNum(s.amt_yi, 2)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* TAB 5: 法人買賣超 */}
+        {/* TAB 3: 法人買賣超 */}
         {activeTab === 'inst' && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1504,7 +1279,88 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 6: 技術突破（量增 > 50% 並依量增%由高到低排序） */}
+        {/* TAB 4: 當月漲跌幅排行 */}
+        {activeTab === 'month' && (
+          <div className="space-y-4">
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white">全市場當月個股漲跌幅強弱勢排行</h2>
+                <p className="text-xs text-slate-400">掃描全市場上市櫃個股（含創新板），強勢與弱勢雙榜皆統一過濾日成交值 &gt; 5,000 萬</p>
+              </div>
+              <span className="px-3 py-1.5 rounded-lg text-xs font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                ✓ 雙榜統一門檻：日成交值 &gt; 5,000 萬
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-slate-900/90 border border-rose-500/25 rounded-xl p-4">
+                <h3 className="text-sm font-bold text-rose-400 mb-3">🚀 本月漲幅最強勢 TOP 25（成交值 &gt; 5,000 萬）</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800">
+                        <th className="py-2 text-left">排名/個股</th>
+                        <th className="py-2 text-right">收盤價</th>
+                        <th className="py-2 text-right">本月漲幅</th>
+                        <th className="py-2 text-right">上月漲幅</th>
+                        <th className="py-2 text-right">前二月</th>
+                        <th className="py-2 text-right">成交值(億)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {monthStrongList.map((s, i) => (
+                        <tr key={s.c} className="hover:bg-slate-800/40">
+                          <td className="py-2 font-medium text-slate-200">
+                            <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>{s.c} {s.n}
+                          </td>
+                          <td className="py-2 text-right font-mono">{fmtNum(s.p)}</td>
+                          <td className={`py-2 text-right font-mono font-bold ${pctColor(s.m_curr)}`}>{pctSign(s.m_curr)}</td>
+                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev1)}`}>{pctSign(s.m_prev1)}</td>
+                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev2)}`}>{pctSign(s.m_prev2)}</td>
+                          <td className="py-2 text-right font-mono text-slate-300">{fmtNum(s.amt_yi, 2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="bg-slate-900/90 border border-emerald-500/25 rounded-xl p-4">
+                <h3 className="text-sm font-bold text-emerald-400 mb-3">📉 本月回檔最深 TOP 25（成交值 &gt; 5,000 萬）</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-slate-800">
+                        <th className="py-2 text-left">排名/個股</th>
+                        <th className="py-2 text-right">收盤價</th>
+                        <th className="py-2 text-right">本月跌幅</th>
+                        <th className="py-2 text-right">上月漲幅</th>
+                        <th className="py-2 text-right">前二月</th>
+                        <th className="py-2 text-right">成交值(億)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {monthWeakList.map((s, i) => (
+                        <tr key={s.c} className="hover:bg-slate-800/40">
+                          <td className="py-2 font-medium text-slate-200">
+                            <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>{s.c} {s.n}
+                          </td>
+                          <td className="py-2 text-right font-mono">{fmtNum(s.p)}</td>
+                          <td className={`py-2 text-right font-mono font-bold ${pctColor(s.m_curr)}`}>{pctSign(s.m_curr)}</td>
+                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev1)}`}>{pctSign(s.m_prev1)}</td>
+                          <td className={`py-2 text-right font-mono ${pctColor(s.m_prev2)}`}>{pctSign(s.m_prev2)}</td>
+                          <td className="py-2 text-right font-mono text-slate-300">{fmtNum(s.amt_yi, 2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 5: 技術突破 */}
         {activeTab === 'sector' && (
           <div className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1646,6 +1502,532 @@ export default function App() {
                 ))}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* TAB 6: 單月營收 */}
+        {activeTab === 'rev' && (
+          <div className="space-y-5">
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  💰 單月營收基本面追蹤（{revData.target_ym || '最新申報期'}）
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  每月 10 號（含）以前每日更新當日新開出營收亮點；下方永久彙整當月已開出總排行（日成交值 &gt; 5,000 萬）
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                {revData.latest_ann_date && (
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 font-mono">
+                    最新公告日：{revData.latest_ann_date}
+                  </span>
+                )}
+                <span className="px-3 py-1 rounded-lg font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                  已公告 {fmtInt(revData.total_reported || 0)} 檔
+                </span>
+              </div>
+            </div>
+
+            {!hasDailyNewRev ? (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+                <div className="flex items-center gap-2.5 text-sm text-slate-400">
+                  <span className="px-2.5 py-0.5 rounded bg-slate-800 text-slate-300 text-xs font-semibold">
+                    當日新開出營收
+                  </span>
+                  <span>無新增營收（每月 10 號營收公告截止日後自動切換，下方為本月已開出總排行）</span>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-amber-300 flex items-center gap-2">
+                    ✨ 最新公告日（{revData.latest_ann_date}）當日新開出營收聚焦
+                  </h3>
+                  <span className="text-[11px] text-slate-400">每月 1～10 號自動追蹤當日新公布名單</span>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="bg-slate-900/90 border border-rose-500/30 rounded-xl p-4">
+                    <h4 className="text-xs font-bold text-rose-400 mb-2.5">🏆 當日新開出：單月營收創歷史新高</h4>
+                    {(revData.daily_new_ath || []).length === 0 ? (
+                      <p className="text-xs text-slate-500 py-6 text-center">當日新開出名單中無創歷史新高個股</p>
+                    ) : (
+                      <div className="max-h-64 overflow-y-auto">
+                        <table className="w-full text-xs">
+                          <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
+                            <tr>
+                              <th className="py-1.5 text-left">個股</th>
+                              <th className="py-1.5 text-right">營收(億)</th>
+                              <th className="py-1.5 text-right">月增%</th>
+                              <th className="py-1.5 text-right">年增%</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/50">
+                            {(revData.daily_new_ath || []).map((s) => (
+                              <tr key={s.c} className="hover:bg-slate-800/40">
+                                <td className="py-1.5 font-medium text-slate-200">{s.c} {s.n}</td>
+                                <td className="py-1.5 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
+                                <td className={`py-1.5 text-right font-mono ${pctColor(s.mom)}`}>{pctSign(s.mom)}</td>
+                                <td className={`py-1.5 text-right font-mono font-bold ${pctColor(s.yoy)}`}>{pctSign(s.yoy)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-4">
+                    <h4 className="text-xs font-bold text-amber-400 mb-2.5">🚀 當日新開出：月增率（MoM）TOP 10</h4>
+                    {(revData.daily_new_mom || []).length === 0 ? (
+                      <p className="text-xs text-slate-500 py-6 text-center">當日無新增正成長營收</p>
+                    ) : (
+                      <div className="max-h-64 overflow-y-auto">
+                        <table className="w-full text-xs">
+                          <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
+                            <tr>
+                              <th className="py-1.5 text-left">個股</th>
+                              <th className="py-1.5 text-right">營收(億)</th>
+                              <th className="py-1.5 text-right">月增%</th>
+                              <th className="py-1.5 text-right">漲幅%</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/50">
+                            {(revData.daily_new_mom || []).map((s) => (
+                              <tr key={s.c} className="hover:bg-slate-800/40">
+                                <td className="py-1.5 font-medium text-slate-200">
+                                  {s.c} {s.n}
+                                  {s.ath && <span className="ml-1 px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px]">新高</span>}
+                                </td>
+                                <td className="py-1.5 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
+                                <td className="py-1.5 text-right font-mono font-bold text-amber-300">{pctSign(s.mom)}</td>
+                                <td className={`py-1.5 text-right font-mono ${pctColor(s.chg)}`}>{pctSign(s.chg)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4">
+                    <h4 className="text-xs font-bold text-sky-400 mb-2.5">🔥 當日新開出：年增率（YoY）TOP 10</h4>
+                    {(revData.daily_new_yoy || []).length === 0 ? (
+                      <p className="text-xs text-slate-500 py-6 text-center">當日無新增正成長營收</p>
+                    ) : (
+                      <div className="max-h-64 overflow-y-auto">
+                        <table className="w-full text-xs">
+                          <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800">
+                            <tr>
+                              <th className="py-1.5 text-left">個股</th>
+                              <th className="py-1.5 text-right">營收(億)</th>
+                              <th className="py-1.5 text-right">年增%</th>
+                              <th className="py-1.5 text-right">漲幅%</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/50">
+                            {(revData.daily_new_yoy || []).map((s) => (
+                              <tr key={s.c} className="hover:bg-slate-800/40">
+                                <td className="py-1.5 font-medium text-slate-200">
+                                  {s.c} {s.n}
+                                  {s.ath && <span className="ml-1 px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 text-[10px]">新高</span>}
+                                </td>
+                                <td className="py-1.5 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
+                                <td className="py-1.5 text-right font-mono font-bold text-rose-400">{pctSign(s.yoy)}</td>
+                                <td className={`py-1.5 text-right font-mono ${pctColor(s.chg)}`}>{pctSign(s.chg)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="bg-slate-900/90 border border-amber-500/25 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-sm font-bold text-amber-400">📈 當月已開出：營收月增率（MoM%）最多 TOP 25</h3>
+                  <span className="text-[11px] text-slate-400">{revData.target_ym}</span>
+                </div>
+                {(revData.top_mom || []).length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-400">尚未載入營收資料，請執行盤後爬蟲更新</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                          <th className="py-2 text-left">排名/個股</th>
+                          <th className="py-2 text-right">單月營收(億)</th>
+                          <th className="py-2 text-right">月增率%</th>
+                          <th className="py-2 text-right">年增率%</th>
+                          <th className="py-2 text-right">收盤/漲跌</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {(revData.top_mom || []).map((s, i) => (
+                          <tr key={s.c} className="hover:bg-slate-800/40">
+                            <td className="py-2 font-medium text-slate-200 whitespace-nowrap">
+                              <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>
+                              {s.c} {s.n}
+                              {s.ath && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-semibold">
+                                  歷史新高
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
+                            <td className="py-2 text-right font-mono font-bold text-amber-300">{pctSign(s.mom)}</td>
+                            <td className={`py-2 text-right font-mono ${pctColor(s.yoy)}`}>{pctSign(s.yoy)}</td>
+                            <td className="py-2 text-right font-mono whitespace-nowrap">
+                              <span className="text-slate-200 mr-1.5">{fmtNum(s.p)}</span>
+                              <span className={pctColor(s.chg)}>{pctSign(s.chg)}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-slate-900/90 border border-rose-500/25 rounded-xl p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-sm font-bold text-rose-400">🚀 當月已開出：營收年增率（YoY%）最多 TOP 25</h3>
+                  <span className="text-[11px] text-slate-400">{revData.target_ym}</span>
+                </div>
+                {(revData.top_yoy || []).length === 0 ? (
+                  <p className="py-10 text-center text-xs text-slate-400">尚未載入營收資料，請執行盤後爬蟲更新</p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                          <th className="py-2 text-left">排名/個股</th>
+                          <th className="py-2 text-right">單月營收(億)</th>
+                          <th className="py-2 text-right">年增率%</th>
+                          <th className="py-2 text-right">月增率%</th>
+                          <th className="py-2 text-right">收盤/漲跌</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {(revData.top_yoy || []).map((s, i) => (
+                          <tr key={s.c} className="hover:bg-slate-800/40">
+                            <td className="py-2 font-medium text-slate-200 whitespace-nowrap">
+                              <span className="text-slate-500 font-mono mr-1.5">#{i + 1}</span>
+                              {s.c} {s.n}
+                              {s.ath && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-semibold">
+                                  歷史新高
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2 text-right font-mono text-slate-200">{fmtNum(s.rev_yi, 2)}</td>
+                            <td className="py-2 text-right font-mono font-bold text-rose-400">{pctSign(s.yoy)}</td>
+                            <td className={`py-2 text-right font-mono ${pctColor(s.mom)}`}>{pctSign(s.mom)}</td>
+                            <td className="py-2 text-right font-mono whitespace-nowrap">
+                              <span className="text-slate-200 mr-1.5">{fmtNum(s.p)}</span>
+                              <span className={pctColor(s.chg)}>{pctSign(s.chg)}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 7: 私人 AES-256-GCM 加密策略實驗室金庫 */}
+        {activeTab === 'lab' && (
+          <div className="space-y-5">
+            {!unlockedLabData ? (
+              <div className="max-w-md mx-auto mt-10 bg-slate-900/95 border border-purple-500/35 rounded-2xl p-6 shadow-2xl shadow-purple-950/30">
+                <div className="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/40 flex items-center justify-center mx-auto mb-4">
+                  <Lock className="w-6 h-6 text-purple-400" />
+                </div>
+                <h2 className="text-lg font-bold text-white text-center">AI 量化策略研發實驗室金庫</h2>
+                <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
+                  本區策略假說、回測參數與研究心得均經 <strong className="text-purple-300">AES-256-GCM</strong> 端對端加密保護，僅在您的瀏覽器本地端輸入金庫密碼後即時解密顯示。
+                </p>
+
+                <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
+                  <input
+                    type="password"
+                    value={vaultPassInput}
+                    onChange={(e) => setVaultPassInput(e.target.value)}
+                    placeholder="請輸入金庫解密密碼（ALPHA_LAB_PASSWORD）..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
+                    autoFocus
+                  />
+                  {vaultError && (
+                    <div className="text-xs text-rose-400 bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2">
+                      ⚠️ {vaultError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={vaultUnlocking}
+                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-sky-600 hover:from-purple-500 hover:to-sky-500 text-white text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    {vaultUnlocking ? '正在使用 PBKDF2-SHA256 解密金庫...' : '解鎖私人策略知識庫'}
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <>
+                {/* 頂部狀態列與重新上鎖 */}
+                <div className="bg-slate-900/90 border border-purple-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-bold text-white flex items-center gap-2">
+                      <FlaskConical className="w-5 h-5 text-purple-400" />
+                      AI 量化策略研發實驗室知識庫（AES-256 已解鎖）
+                    </h2>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      最後更新：{unlockedLabData.updated_at || '-'} ｜ 累計不重複實驗：
+                      <strong className="text-slate-200"> {(unlockedLabData.experiments || []).length} 組</strong> ｜ 經典論文筆記：
+                      <strong className="text-slate-200"> {(unlockedLabData.literature || []).length} 篇</strong>
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleLockVault}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                  >
+                    <Unlock className="w-3.5 h-3.5" /> 立即重新上鎖
+                  </button>
+                </div>
+
+                {/* 4 張總覽統計卡片 */}
+                {(() => {
+                  const exps = unlockedLabData.experiments || [];
+                  const passedCnt = exps.filter((x) => x.passed).length;
+                  const bestSharpe = exps.reduce((mx, x) => Math.max(mx, Number(x.sharpe ?? -99)), -99);
+                  const bestPf = exps.reduce((mx, x) => Math.max(mx, Number(x.profit_factor ?? 0)), 0);
+                  return (
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+                        <div className="text-xs text-slate-400">累計實驗策略總數</div>
+                        <div className="text-2xl font-bold font-mono text-white mt-1">{exps.length} 組</div>
+                      </div>
+                      <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3.5">
+                        <div className="text-xs text-emerald-300">✅ 建議上架觀察（精選池）</div>
+                        <div className="text-2xl font-bold font-mono text-emerald-400 mt-1">{passedCnt} 組</div>
+                      </div>
+                      <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-3.5">
+                        <div className="text-xs text-sky-300">歷史最高年化夏普 / PF</div>
+                        <div className="text-xl font-bold font-mono text-sky-400 mt-1">
+                          {bestSharpe > -90 ? fmtNum(bestSharpe, 2) : '-'} / {bestPf > 0 ? fmtNum(bestPf, 2) : '-'}
+                        </div>
+                      </div>
+                      <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-3.5">
+                        <div className="text-xs text-amber-300">📖 累計經典理論導讀</div>
+                        <div className="text-2xl font-bold font-mono text-amber-400 mt-1">{(unlockedLabData.literature || []).length} 篇</div>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 分類標籤、排序與搜尋列 */}
+                <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {[
+                      { id: 'ALL', label: '全部策略' },
+                      { id: 'PASSED', label: '✅ 建議上架觀察' },
+                      { id: 'STOCK', label: '📈 個股短線/籌碼' },
+                      { id: 'FUT_SWING', label: '🌊 台指期波段' },
+                      { id: 'FUT_SHORT', label: '⚡ 台指期短線/日內' },
+                      { id: 'LIT', label: '📖 經典理論知識庫' }
+                    ].map((cat) => (
+                      <button
+                        key={cat.id}
+                        onClick={() => setLabCategory(cat.id)}
+                        className={`px-3 py-1.5 rounded-lg border font-medium transition ${
+                          labCategory === cat.id
+                            ? 'bg-purple-500/25 text-purple-200 border-purple-400/50'
+                            : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/70">
+                    <div className="relative w-full sm:w-72">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={labSearch}
+                        onChange={(e) => setLabSearch(e.target.value)}
+                        placeholder="搜尋假說關鍵字（如 爆量、乖離、外資）..."
+                        className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
+                      />
+                    </div>
+
+                    {labCategory !== 'LIT' && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <select
+                          value={labDirection}
+                          onChange={(e) => setLabDirection(e.target.value)}
+                          className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200"
+                        >
+                          <option value="ALL">多空方向：全部</option>
+                          <option value="做多">僅看做多</option>
+                          <option value="放空">僅看放空</option>
+                        </select>
+
+                        <select
+                          value={labSort}
+                          onChange={(e) => setLabSort(e.target.value)}
+                          className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200"
+                        >
+                          <option value="date">依最新實驗日期排序</option>
+                          <option value="sharpe">依年化夏普值（高➔低）</option>
+                          <option value="pf">依獲利因子 PF（高➔低）</option>
+                          <option value="win_rate">依勝率（高➔低）</option>
+                          <option value="mdd">依最大虧損 MDD（小➔大）</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 顯示經典理論知識庫 或 策略研究卡片 */}
+                {labCategory === 'LIT' ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {filteredLabLit.map((lit, idx) => (
+                      <div key={idx} className="bg-slate-900/90 border border-amber-500/25 rounded-xl p-4 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-mono text-amber-400 flex items-center gap-1.5">
+                            <BookOpen className="w-3.5 h-3.5" /> {lit.date || ''}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-white">{lit.title}</h3>
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          <strong className="text-slate-400">核心原理：</strong>{lit.core_insight}
+                        </p>
+                        <p className="text-xs text-sky-300 bg-sky-950/30 border border-sky-500/20 rounded-lg p-2.5 leading-relaxed">
+                          <strong>台股因子轉化：</strong>{lit.tw_application}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {filteredLabExps.length === 0 ? (
+                      <div className="bg-slate-900/80 border border-slate-800 rounded-xl py-12 text-center text-xs text-slate-400">
+                        目前篩選條件下無符合的實驗策略
+                      </div>
+                    ) : (
+                      filteredLabExps.map((item, idx) => {
+                        const isStock = item.type === 'stock';
+                        const isOpen = !!expandedCards[idx];
+                        const hLabel = item.hold_label || `抱${item.hold_days || 1}日`;
+                        return (
+                          <div
+                            key={idx}
+                            className={`bg-slate-900/95 border rounded-xl p-4 transition ${
+                              item.passed ? 'border-emerald-500/40' : 'border-slate-800'
+                            }`}
+                          >
+                            <div
+                              onClick={() => toggleCardExpand(idx)}
+                              className="cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                            >
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-xs font-mono text-slate-400">{item.date}</span>
+                                  <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                    isStock ? 'bg-sky-500/20 text-sky-300' : 'bg-amber-500/20 text-amber-300'
+                                  }`}>
+                                    {item.subtype || (isStock ? '個股策略' : '台指期策略')}
+                                  </span>
+                                  <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                                    item.direction === '做多' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                                  }`}>
+                                    {item.direction}・{hLabel}
+                                  </span>
+                                  {item.passed ? (
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold">
+                                      ✅ 建議上架觀察
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[11px]">
+                                      ❌ 淘汰經驗
+                                    </span>
+                                  )}
+                                </div>
+                                <h3 className="text-base font-bold text-white">{item.name}</h3>
+                                <p className="text-xs text-slate-300">{item.hypothesis}</p>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-4 font-mono text-xs shrink-0 bg-slate-950/70 border border-slate-800/80 rounded-lg px-3.5 py-2.5">
+                                <div>
+                                  <span className="text-slate-500 block text-[10px]">樣本數</span>
+                                  <strong className="text-slate-200">{item.trades} {isStock ? '筆' : '次'}</strong>
+                                </div>
+                                <div>
+                                  <span className="text-slate-500 block text-[10px]">勝率</span>
+                                  <strong className={item.win_rate >= 54 ? 'text-rose-400' : 'text-slate-200'}>{item.win_rate}%</strong>
+                                </div>
+                                <div>
+                                  <span className="text-slate-500 block text-[10px]">{isStock ? '均報酬' : '均點數'}</span>
+                                  <strong className={pctColor(isStock ? item.avg_ret : item.avg_pts)}>
+                                    {isStock ? `${item.avg_ret > 0 ? '+' : ''}${item.avg_ret}%` : `${item.avg_pts > 0 ? '+' : ''}${item.avg_pts}點`}
+                                  </strong>
+                                </div>
+                                <div>
+                                  <span className="text-slate-500 block text-[10px]">PF / 夏普</span>
+                                  <strong className="text-sky-300">{item.profit_factor ?? '-'} / {item.sharpe ?? '-'}</strong>
+                                </div>
+                                <div>
+                                  <span className="text-slate-500 block text-[10px]">最大回落</span>
+                                  <strong className="text-amber-300">-{item.max_dd ?? '-'}{isStock ? '%' : '點'}</strong>
+                                </div>
+                                <div className="text-slate-400 pl-1">
+                                  {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                                </div>
+                              </div>
+                            </div>
+
+                            {isOpen && (
+                              <div className="mt-3 pt-3 border-t border-slate-800/80 space-y-2.5 text-xs">
+                                <div className="bg-slate-950/80 rounded-lg p-2.5 border border-slate-800">
+                                  <span className="text-slate-400 font-semibold">進出場條件：</span>
+                                  <span className="text-slate-200">{item.condition_desc}</span>
+                                  <div className="mt-1 font-mono text-[11px] text-purple-300 break-all">
+                                    {item.pandas_expr}
+                                  </div>
+                                </div>
+                                {item.param_rationale && (
+                                  <p className="text-slate-300">
+                                    <strong className="text-amber-300">📐 參數依據：</strong>{item.param_rationale}
+                                  </p>
+                                )}
+                                {item.robustness && (
+                                  <p className="text-slate-300">
+                                    <strong className="text-sky-300">🔬 鄰域穩健度：</strong>{item.robustness}
+                                  </p>
+                                )}
+                                <div className="bg-purple-950/25 border border-purple-500/25 rounded-lg p-3 text-slate-200 leading-relaxed">
+                                  <strong className="text-purple-300">🧠 深度量化學習心得：</strong>{item.lesson}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
       </main>
