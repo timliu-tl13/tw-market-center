@@ -1224,12 +1224,88 @@ def run_daily():
         print("⚠️ 本次未產出有效實驗結果。")
 
 
+def audit_strategy_trades(keyword="外資流出震盪拉回放空"):
+    """
+    【逐筆交易明細稽核模式】
+    匯出指定策略過去 5 年每一筆真實交易的「T日訊號日、條件數值、T+1開盤進場價、出場日與收盤價、扣成本淨損益」
+    存入 data/audit_trade_log.csv 並發送最近 15 筆明細到 Telegram 供人工對照看盤軟體
+    """
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
+
+    history = load_history()
+    exps = history.get("experiments", [])
+    target = next((x for x in reversed(exps) if keyword in str(x.get("name", ""))), None)
+    if not target:
+        print(f"⚠️ 找不到名稱包含「{keyword}」的策略。")
+        return
+
+    expr = target.get("pandas_expr", "")
+    direction = "short" if target.get("direction") == "放空" else "long"
+    hold_days = int(target.get("hold_days", 1) or 1)
+    is_fut = target.get("type") == "futures"
+    audit_csv_path = "data/audit_trade_log.csv"
+    os.makedirs("data", exist_ok=True)
+
+    lines = [
+        f"🔍 <b>【策略逐筆交易明細稽核報告】</b>",
+        f"📌 策略：<b>{target['name']}</b>（{target['direction']}・抱{hold_days}日）",
+        f"🧮 公式：<code>{expr}</code>",
+        "━━━━━━━━━━━━━━━━━━"
+    ]
+
+    if is_fut:
+        df, _ = build_futures_dataset(start_5y, today_str)
+        df["exit_date"] = df["date"].shift(-hold_days)
+        df["exit_close"] = df["close"].shift(-hold_days)
+        pts_col = f"fwd_{hold_days}d_pts"
+        m = safe_eval_condition(df, expr)
+        tr = df[m].dropna(subset=[pts_col, "exit_date"]).copy()
+        tr["net_pts"] = (-tr[pts_col] - 3.0).clip(lower=-120.0) if direction == "short" else (tr[pts_col] - 3.0).clip(lower=-120.0)
+
+        out_cols = ["date", "close", "foreign_yi", "next_open", "exit_date", "exit_close", "net_pts"]
+        tr[out_cols].to_csv(audit_csv_path, index=False, encoding="utf-8-sig")
+
+        lines.append(f"📊 5年總筆數：<b>{len(tr)} 筆</b>（已匯出完整 CSV 至 <code>{audit_csv_path}</code>）")
+        lines.append("📋 <b>最近 12 筆真實交易明細（請對照看盤軟體）：</b>")
+        for _, r in tr.tail(12).iterrows():
+            lines.append(
+                f"• 訊號 <code>{r['date']}</code> (外資{r['foreign_yi']:+.1f}億)\n"
+                f"  └ 進場開盤 <b>{r['next_open']:.0f}</b> ➔ <code>{r['exit_date']}</code> 收 <b>{r['exit_close']:.0f}</b>｜淨損益 <b>{r['net_pts']:+.1f}點</b>"
+            )
+    else:
+        df = build_stock_dataset(get_stock_universe(), start_5y, today_str)
+        df["exit_date"] = df.groupby("code")["date"].shift(-hold_days)
+        df["exit_close"] = df.groupby("code")["close"].shift(-hold_days)
+        ret_col = f"fwd_{hold_days}d_oc"
+        m = safe_eval_condition(df, expr)
+        tr = df[m].dropna(subset=[ret_col, "exit_date"]).sort_values(["date", "code"]).copy()
+        tr["net_ret"] = (-tr[ret_col] - 0.25).clip(lower=-5.0) if direction == "short" else (tr[ret_col] - 0.25).clip(lower=-5.0)
+
+        out_cols = ["date", "code", "close", "ret_1d", "foreign_lots", "next_open", "exit_date", "exit_close", "net_ret"]
+        tr[out_cols].to_csv(audit_csv_path, index=False, encoding="utf-8-sig")
+
+        lines.append(f"📊 5年總筆數：<b>{len(tr)} 筆</b>（已匯出完整 CSV 至 <code>{audit_csv_path}</code>）")
+        lines.append("📋 <b>最近 12 筆真實交易明細（請對照看盤軟體）：</b>")
+        for _, r in tr.tail(12).iterrows():
+            lines.append(
+                f"• <code>{r['date']}</code> <b>{r['code']}</b> (外資{r['foreign_lots']:+.0f}張)\n"
+                f"  └ 進場開 <b>{r['next_open']:.2f}</b> ➔ <code>{r['exit_date']}</code> 收 <b>{r['exit_close']:.2f}</b>｜淨報 <b>{r['net_ret']:+.2f}%</b>"
+            )
+
+    send_telegram_text("\n".join(lines), label="逐筆交易明細稽核報告")
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "daily"
     if mode == "weekly":
         send_weekly_digest()
     elif mode == "retest":
         retest_past_experiments()
+    elif mode == "audit":
+        kw = sys.argv[2] if len(sys.argv) > 2 else "外資流出震盪拉回放空"
+        audit_strategy_trades(kw)
     elif mode == "encrypt_only":
         save_history(load_history())
     else:
