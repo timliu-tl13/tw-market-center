@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 from datetime import datetime, timedelta
@@ -206,23 +207,10 @@ def probe_and_fetch_tx_1m(trade_days):
     if not trade_days:
         return pd.DataFrame()
 
-    test_day = trade_days[-2]
-    p = {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": test_day}
-    if FINMIND_TOKEN:
-        p["token"] = FINMIND_TOKEN
-    try:
-        r = requests.get(FINMIND_URL, params=p, timeout=25).json()
-        if r.get("msg") != "success" or not r.get("data"):
-            print(f"⚠️ FinMind 1分K 回應: {r.get('msg')}")
-            return pd.DataFrame()
-    except Exception as e:
-        print(f"⚠️ FinMind 1分K 連線異常: {e}")
-        return pd.DataFrame()
-
     target_days = trade_days[-260:] if len(trade_days) > 260 else trade_days
     print(f"✅ 開始下載近 {len(target_days)} 個交易日台指期 1 分 K...")
     frames = []
-    for idx, d_str in enumerate(target_days, 1):
+    for d_str in target_days:
         p_d = {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": d_str}
         if FINMIND_TOKEN:
             p_d["token"] = FINMIND_TOKEN
@@ -254,29 +242,39 @@ def probe_and_fetch_tx_1m(trade_days):
 
 def backtest_single_sided_1m_strategies(m_df, futures_df):
     """
-    相容 FinMind 各種時間欄位格式的 1 分 K 逐分鐘回測引擎：
-    支援 `time` 獨立欄位 或 `date` 欄位內含 `YYYY-MM-DD HH:MM:SS` 格式
+    通用欄位與時間解析器：
+    自動尋找任意大小寫的 Time/Date/Minute 欄位並精準抽取 YYYY-MM-DD 與 HH:MM
     """
     if m_df.empty:
         return []
 
     df = m_df.copy()
-    print(f"🔍 1分K快取欄位檢查：{list(df.columns)} | 樣本第一列：{df.iloc[0].to_dict()}")
+    # 統一把所有欄位名稱轉小寫比對
+    col_map = {c: c.lower().strip() for c in df.columns}
+    df = df.rename(columns=col_map)
+    if "high" in df.columns and "max" not in df.columns:
+        df["max"] = df["high"]
+    if "low" in df.columns and "min" not in df.columns:
+        df["min"] = df["low"]
 
-    # 統一解析日期 (d_str: YYYY-MM-DD) 與時間 (t_str: HH:MM)
-    if "time" in df.columns and df["time"].notna().any():
-        df["d_str"] = df["date"].astype(str).str.slice(0, 10)
-        df["t_str"] = df["time"].astype(str).str.slice(0, 5)
+    print(f"🔍 1分K標準化後欄位：{list(df.columns)} | 首筆樣本：{df.iloc[0].to_dict()}")
+
+    # 自動偵測時間欄位（可能是 time, minute, datetime 或合併在 date 裡）
+    time_col = next((c for c in ["time", "minute", "datetime", "ts"] if c in df.columns and df[c].notna().any()), "")
+    if time_col:
+        df["d_str"] = df["date"].astype(str).str.extract(r"(\d{4}-\d{2}-\d{2})", expand=False).fillna("")
+        df["t_str"] = df[time_col].astype(str).str.extract(r"(\d{2}:\d{2})", expand=False).fillna("")
+    elif "date" in df.columns:
+        raw_s = df["date"].astype(str)
+        df["d_str"] = raw_s.str.extract(r"(\d{4}-\d{2}-\d{2})", expand=False).fillna("")
+        df["t_str"] = raw_s.str.extract(r"(\d{2}:\d{2})", expand=False).fillna("")
     else:
-        # 若時間合併在 date 欄位裡（例如 "2026-12-11 08:45:00"）
-        raw_dt = df["date"].astype(str).str.strip()
-        df["d_str"] = raw_dt.str.slice(0, 10)
-        df["t_str"] = raw_dt.str.slice(11, 16)
+        return []
 
     for col in ["open", "max", "min", "close", "volume"]:
         if col in df.columns:
             df[col] = df[col].apply(sfloat)
-    df = df[df["close"] > 0].copy()
+    df = df[(df["close"] > 0) & (df["d_str"] != "") & (df["t_str"] != "")].copy()
 
     # 篩選日盤時段 08:45 ~ 13:45
     day_df = df[(df["t_str"] >= "08:45") & (df["t_str"] <= "13:45")].copy()
@@ -284,15 +282,17 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
     if day_df.empty:
         return []
 
-    # 過濾近月主力合約（保留同分鐘成交量最大者，或合約代碼最接近者）
+    # 過濾近月主力合約（排除價差單 "/" 並保留同分鐘成交量最大者）
     if "contract_date" in day_df.columns:
         day_df["c_clean"] = day_df["contract_date"].astype(str).str.strip()
         day_df = day_df[~day_df["c_clean"].str.contains("/", na=False)].copy()
-        day_df = day_df.sort_values(["d_str", "t_str", "c_clean", "volume"], ascending=[True, True, True, False]).drop_duplicates(
+        day_df = day_df.sort_values(["d_str", "t_str", "volume"], ascending=[True, True, False]).drop_duplicates(
             subset=["d_str", "t_str"], keep="first"
         )
     else:
-        day_df = day_df.sort_values(["d_str", "t_str"]).drop_duplicates(subset=["d_str", "t_str"], keep="first")
+        day_df = day_df.sort_values(["d_str", "t_str", "volume"], ascending=[True, True, False]).drop_duplicates(
+            subset=["d_str", "t_str"], keep="first"
+        )
 
     prev_foreign_map = {}
     if not futures_df.empty and "foreign_yi" in futures_df.columns:
@@ -678,7 +678,7 @@ def main():
                 f"  └ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜均賺 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>"
             )
     else:
-        lines.append("⚠️ 1分K時間欄位解析異常，請檢查 Actions Log 中 🔍 1分K快取欄位檢查訊息。")
+        lines.append("⚠️ 1分K時間欄位解析異常，請檢查 Actions Log 中 🔍 1分K標準化後欄位 訊息。")
 
     send_telegram_text("\n".join(lines), label="ORB與VWAP 1分K單邊實測報告")
 
