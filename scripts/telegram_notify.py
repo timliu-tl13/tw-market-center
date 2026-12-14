@@ -4,6 +4,7 @@ import json
 import hashlib
 from datetime import datetime, timedelta
 import requests
+import time
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
@@ -58,13 +59,18 @@ def send_telegram(text):
         "parse_mode": "HTML",
         "disable_web_page_preview": True
     }
-    resp = requests.post(url, json=payload, timeout=15)
-    if resp.status_code == 200:
-        print("✅ Telegram 訊息發送成功！")
-        return True
-    else:
-        print(f"❌ Telegram 發送失敗: {resp.text}")
-        return False
+    for attempt in range(3):
+        try:
+            resp = requests.post(url, json=payload, timeout=20)
+            if resp.status_code == 200:
+                print("✅ Telegram 訊息發送成功！")
+                return True
+            print(f"⚠️ Telegram 回應異常 (第 {attempt + 1} 次): {resp.status_code} {resp.text[:150]}")
+        except Exception as e:
+            print(f"⚠️ Telegram 連線瞬斷 (第 {attempt + 1} 次重試): {e}")
+        time.sleep(3 * (attempt + 1))
+    print("❌ Telegram 連續 3 次發送失敗，略過通知以確保數據正常存檔。")
+    return False
 
 
 def fetch_yahoo_intraday_quote(code):
