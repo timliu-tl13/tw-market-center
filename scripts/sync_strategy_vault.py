@@ -194,10 +194,6 @@ def get_black_k_evolution_records():
 
 
 def probe_and_fetch_tx_1m(trade_days):
-    """
-    自動探測 FinMind Sponsor 方案期貨 1 分 K 正確參數組合並下載近 260 個交易日資料：
-    嘗試 TaiwanFuturesKBar / TaiwanFuturesMinute 與 TX / TXF / 近月合約代號
-    """
     if os.path.exists(TX_1M_CACHE_PATH):
         try:
             cached = pd.read_parquet(TX_1M_CACHE_PATH)
@@ -211,143 +207,111 @@ def probe_and_fetch_tx_1m(trade_days):
         return pd.DataFrame()
 
     test_day = trade_days[-2]
-    dt_test = datetime.strptime(test_day, "%Y-%m-%d")
-    # 計算近月台指期合約代碼（例如 202612）
-    ym_code = f"TX{dt_test.year}{dt_test.month:02d}"
-
-    candidate_specs = [
-        ("TaiwanFuturesKBar", "TX", {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": test_day}),
-        ("TaiwanFuturesKBar_end", "TX", {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": test_day, "end_date": test_day}),
-        ("TaiwanFuturesKBar_TXF", "TXF", {"dataset": "TaiwanFuturesKBar", "data_id": "TXF", "start_date": test_day}),
-        ("TaiwanFuturesKBar_YM", ym_code, {"dataset": "TaiwanFuturesKBar", "data_id": ym_code, "start_date": test_day}),
-        ("TaiwanFuturesMinute", "TX", {"dataset": "TaiwanFuturesMinute", "data_id": "TX", "start_date": test_day}),
-        ("TaiwanFuturesMinute_end", "TX", {"dataset": "TaiwanFuturesMinute", "data_id": "TX", "start_date": test_day, "end_date": test_day}),
-    ]
-
-    winning_template = None
-    for label, did, base_params in candidate_specs:
-        p = dict(base_params)
-        if FINMIND_TOKEN:
-            p["token"] = FINMIND_TOKEN
-        try:
-            r = requests.get(FINMIND_URL, params=p, timeout=25).json()
-            msg = r.get("msg", "")
-            rows = r.get("data", [])
-            print(f"🔍 FinMind 1分K參數探測 [{label}] -> msg: {msg}, 筆數: {len(rows)}")
-            if msg == "success" and len(rows) > 0:
-                winning_template = (label, base_params)
-                break
-        except Exception as e:
-            print(f"⚠️ 探測 [{label}] 異常: {e}")
-
-    if not winning_template:
-        print("⚠️ 所有期貨 1 分 K 參數組合均未回傳資料，請將上方 🔍 log 訊息貼給 Gemini 檢查。")
+    p = {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": test_day}
+    if FINMIND_TOKEN:
+        p["token"] = FINMIND_TOKEN
+    try:
+        r = requests.get(FINMIND_URL, params=p, timeout=25).json()
+        if r.get("msg") != "success" or not r.get("data"):
+            print(f"⚠️ FinMind 1分K 回應: {r.get('msg')}")
+            return pd.DataFrame()
+    except Exception as e:
+        print(f"⚠️ FinMind 1分K 連線異常: {e}")
         return pd.DataFrame()
 
-    win_label, win_base = winning_template
     target_days = trade_days[-260:] if len(trade_days) > 260 else trade_days
-    print(f"✅ 成功鎖定 FinMind 1分K參數 [{win_label}]，開始下載近 {len(target_days)} 個交易日...")
-
+    print(f"✅ 開始下載近 {len(target_days)} 個交易日台指期 1 分 K...")
     frames = []
     for idx, d_str in enumerate(target_days, 1):
-        p = dict(win_base)
-        p["start_date"] = d_str
-        if "end_date" in p:
-            p["end_date"] = d_str
-        if "YM" in win_label:
-            dt_d = datetime.strptime(d_str, "%Y-%m-%d")
-            p["data_id"] = f"TX{dt_d.year}{dt_d.month:02d}"
+        p_d = {"dataset": "TaiwanFuturesKBar", "data_id": "TX", "start_date": d_str}
         if FINMIND_TOKEN:
-            p["token"] = FINMIND_TOKEN
-
+            p_d["token"] = FINMIND_TOKEN
         for _ in range(3):
             try:
-                resp = requests.get(FINMIND_URL, params=p, timeout=30)
+                resp = requests.get(FINMIND_URL, params=p_d, timeout=30)
                 rj = resp.json()
-                msg = str(rj.get("msg", ""))
-                if msg == "success":
+                if rj.get("msg") == "success":
                     rows = rj.get("data", [])
                     if rows:
-                        part = pd.DataFrame(rows)
-                        frames.append(part)
+                        frames.append(pd.DataFrame(rows))
                     break
-                elif "limit" in msg.lower() or resp.status_code == 429:
-                    print("⏳ 觸及 FinMind 每小時上限，休眠 65 秒...")
+                elif "limit" in str(rj.get("msg", "")).lower() or resp.status_code == 429:
                     time.sleep(65)
                 else:
                     break
             except Exception:
                 time.sleep(1.5)
-
-        if idx % 50 == 0 or idx == len(target_days):
-            print(f"📊 1分K下載進度 [{idx}/{len(target_days)}]")
         time.sleep(0.1)
 
     if not frames:
         return pd.DataFrame()
 
     df = pd.concat(frames, ignore_index=True)
-    # 統一欄位名稱大小寫
-    col_rename = {}
-    for c in df.columns:
-        low_c = c.lower()
-        if low_c in ("date", "time", "open", "max", "min", "close", "volume", "contract_date", "trading_session"):
-            col_rename[c] = low_c
-        elif low_c == "high":
-            col_rename[c] = "max"
-        elif low_c == "low":
-            col_rename[c] = "min"
-    df = df.rename(columns=col_rename)
+    os.makedirs(os.path.dirname(TX_1M_CACHE_PATH), exist_ok=True)
+    df.to_parquet(TX_1M_CACHE_PATH, index=False, compression="snappy")
+    return df
+
+
+def backtest_single_sided_1m_strategies(m_df, futures_df):
+    """
+    相容 FinMind 各種時間欄位格式的 1 分 K 逐分鐘回測引擎：
+    支援 `time` 獨立欄位 或 `date` 欄位內含 `YYYY-MM-DD HH:MM:SS` 格式
+    """
+    if m_df.empty:
+        return []
+
+    df = m_df.copy()
+    print(f"🔍 1分K快取欄位檢查：{list(df.columns)} | 樣本第一列：{df.iloc[0].to_dict()}")
+
+    # 統一解析日期 (d_str: YYYY-MM-DD) 與時間 (t_str: HH:MM)
+    if "time" in df.columns and df["time"].notna().any():
+        df["d_str"] = df["date"].astype(str).str.slice(0, 10)
+        df["t_str"] = df["time"].astype(str).str.slice(0, 5)
+    else:
+        # 若時間合併在 date 欄位裡（例如 "2026-12-11 08:45:00"）
+        raw_dt = df["date"].astype(str).str.strip()
+        df["d_str"] = raw_dt.str.slice(0, 10)
+        df["t_str"] = raw_dt.str.slice(11, 16)
 
     for col in ["open", "max", "min", "close", "volume"]:
         if col in df.columns:
             df[col] = df[col].apply(sfloat)
     df = df[df["close"] > 0].copy()
 
-    os.makedirs(os.path.dirname(TX_1M_CACHE_PATH), exist_ok=True)
-    df.to_parquet(TX_1M_CACHE_PATH, index=False, compression="snappy")
-    print(f"✅ 台指期 1 分 K 下載並快取完成：共 {len(df):,} 根")
-    return df
-
-
-def backtest_single_sided_1m_strategies(m_df, futures_df):
-    """
-    針對【策略一 ORB 1分K】與【策略二 VWAP 順勢 1分K】進行完整單邊拆解回測：
-    1. ORB 15分突破：多空雙向 vs 純做多 vs 純放空 vs 外資賣超日純放空
-    2. VWAP 均價順勢：多空雙向 vs 純做多 vs 純放空 vs 外資賣超日純放空
-    """
-    if m_df.empty or "time" not in m_df.columns:
-        return []
-
-    df = m_df.copy()
-    df["t_str"] = df["time"].astype(str).str.slice(0, 5)
+    # 篩選日盤時段 08:45 ~ 13:45
     day_df = df[(df["t_str"] >= "08:45") & (df["t_str"] <= "13:45")].copy()
+    print(f"📊 篩選日盤 (08:45~13:45) 後剩餘：{len(day_df):,} 根 K 棒（涵蓋 {day_df['d_str'].nunique()} 個交易日）")
     if day_df.empty:
         return []
 
+    # 過濾近月主力合約（保留同分鐘成交量最大者，或合約代碼最接近者）
     if "contract_date" in day_df.columns:
-        day_df = day_df.sort_values(["date", "t_str", "volume"], ascending=[True, True, False]).drop_duplicates(
-            subset=["date", "t_str"], keep="first"
+        day_df["c_clean"] = day_df["contract_date"].astype(str).str.strip()
+        day_df = day_df[~day_df["c_clean"].str.contains("/", na=False)].copy()
+        day_df = day_df.sort_values(["d_str", "t_str", "c_clean", "volume"], ascending=[True, True, True, False]).drop_duplicates(
+            subset=["d_str", "t_str"], keep="first"
         )
     else:
-        day_df = day_df.sort_values(["date", "t_str"]).drop_duplicates(subset=["date", "t_str"], keep="first")
+        day_df = day_df.sort_values(["d_str", "t_str"]).drop_duplicates(subset=["d_str", "t_str"], keep="first")
 
-    # 取得前一日現貨外資買賣超映射表（T-1 日外資買賣超億）
     prev_foreign_map = {}
     if not futures_df.empty and "foreign_yi" in futures_df.columns:
         f_sorted = futures_df.sort_values("date").copy()
         f_sorted["prev_foreign_yi"] = f_sorted["foreign_yi"].shift(1)
-        prev_foreign_map = dict(zip(f_sorted["date"].astype(str), f_sorted["prev_foreign_yi"]))
+        prev_foreign_map = dict(zip(f_sorted["date"].astype(str).str.slice(0, 10), f_sorted["prev_foreign_yi"]))
 
     daily_stats = []
     grouped_days = {}
-    for d_str, grp in day_df.groupby("date"):
+    for d_str, grp in day_df.groupby("d_str"):
         grp = grp.sort_values("t_str").reset_index(drop=True)
-        if len(grp) < 60:
+        if len(grp) < 40:
             continue
         rng = float(grp["max"].max() - grp["min"].min())
         daily_stats.append({"date": str(d_str), "range": rng})
         grouped_days[str(d_str)] = grp
+
+    if len(daily_stats) < 10:
+        return []
 
     stat_df = pd.DataFrame(daily_stats).sort_values("date").reset_index(drop=True)
     stat_df["prev_range"] = stat_df["range"].shift(1)
@@ -355,7 +319,6 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
     prev_range_map = dict(zip(stat_df["date"], stat_df["prev_range"]))
     valid_dates = stat_df["date"].tolist()
 
-    # 儲存 8 組子實驗交易明細
     buckets = {
         "orb_both": [],
         "orb_long": [],
@@ -681,11 +644,8 @@ def main():
     futures_df, _ = build_futures_dataset(start_5y, today_str)
     all_trade_days = sorted(futures_df["date"].astype(str).unique().tolist()) if not futures_df.empty else []
 
-    # 1. 探測並下載真實 FinMind 期貨 1 分 K，拆解 ORB 與 VWAP 順勢的「純做多 / 純放空 / 外資空濾網」
     m_df = probe_and_fetch_tx_1m(all_trade_days)
     single_sided_1m_records = backtest_single_sided_1m_strategies(m_df, futures_df)
-
-    # 2. 深化兩組 3/5 潛力空方策略（生成 v1.0 -> v2.0 演進對照）
     tx_evo_records = deepen_futures_short_strategies(exps, futures_df)
 
     target_families = {
@@ -718,7 +678,7 @@ def main():
                 f"  └ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜均賺 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>"
             )
     else:
-        lines.append("⚠️ 本次 FinMind 1分K 端點探測未取得資料，請檢查 Actions Log 中 🔍 探測回傳訊息。")
+        lines.append("⚠️ 1分K時間欄位解析異常，請檢查 Actions Log 中 🔍 1分K快取欄位檢查訊息。")
 
     send_telegram_text("\n".join(lines), label="ORB與VWAP 1分K單邊實測報告")
 
