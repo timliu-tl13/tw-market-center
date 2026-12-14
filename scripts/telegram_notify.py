@@ -41,7 +41,6 @@ def save_notify_state(state):
 
 
 def make_list_signature(chip_date, prime_list, sniper_list):
-    """計算基準日、打黑K名單與事件狙擊名單指紋，確保同日同內容不重複推播"""
     items = [(str(s.get("c", "")), int(s.get("bs", 0)), round(float(s.get("p", 0)), 2)) for s in prime_list]
     snipers = [str(s.get("c", "")) for s in sniper_list]
     raw = json.dumps({"date": chip_date, "items": items, "snipers": snipers}, ensure_ascii=False, sort_keys=True)
@@ -68,8 +67,131 @@ def send_telegram(text):
         return False
 
 
+def fetch_yahoo_intraday_quote(code):
+    """取得台股即時盤中報價（支援 .TW 上市與 .TWO 上櫃）"""
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0"}
+    for suffix in [".TW", ".TWO"]:
+        try:
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{code}{suffix}?interval=5m&range=1d"
+            r = requests.get(url, headers=headers, timeout=8)
+            if r.status_code != 200:
+                continue
+            res = r.json().get("chart", {}).get("result", [])
+            if not res:
+                continue
+            meta = res[0].get("meta", {})
+            prev_close = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
+            reg_price = float(meta.get("regularMarketPrice") or 0)
+            reg_vol = float(meta.get("regularMarketVolume") or 0) / 1000.0  # 轉張數
+            if prev_close > 0 and reg_price > 0:
+                return {
+                    "prev_close": prev_close,
+                    "price": reg_price,
+                    "vol_lots": reg_vol,
+                    "chg_pct": round((reg_price - prev_close) / prev_close * 100.0, 2)
+                }
+        except Exception:
+            continue
+    return None
+
+
+def run_intraday_black_k_alert():
+    """應用 1：早盤 09:15 盤中打黑K (v5.0) 預估量縮即時點名推播"""
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    state = load_notify_state()
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+
+    if event_name != "workflow_dispatch" and state.get("last_intraday_date") == today_str:
+        print(f"⏭️ {today_str} 早盤 09:15 點名已推播過，自動跳過。")
+        return
+
+    if not os.path.exists(DATA_PATH):
+        print("⚠️ 找不到 market_dashboard_data.json")
+        return
+    with open(DATA_PATH, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    v7 = data.get("v7_stocks", [])
+    quotes_map = data.get("all_quotes", {})
+
+    # 取出前一日打黑K首選前 25 檔（排除有突發利多新聞地雷者）
+    candidates = []
+    for s in v7:
+        if is_excluded(s.get("c", "")):
+            continue
+        bs = int(s.get("bs", 0))
+        chg = float(s.get("chg", 0))
+        d1 = float(s.get("d1", 0))
+        if d1 > -15.0 and chg >= -2.0 and 1 <= bs <= 3:
+            candidates.append(s)
+
+    candidates.sort(key=lambda x: (-float(x.get("vr1", 1.0)), float(x.get("sc", 0))))
+    watch_list = candidates[:25]
+
+    if not watch_list:
+        print("ℹ️ 無昨日打黑K候選名單。")
+        return
+
+    # 計算距離 09:00 已過分鐘數以推估全日預估量
+    mins_elapsed = max(15, min(270, (now_tw.hour - 9) * 60 + now_tw.minute))
+    # 台股早盤前 30 分鐘通常占全日成交量約 22%~28%，以保守權重推算預估量
+    pace_factor = 4.2 if mins_elapsed <= 20 else (270.0 / mins_elapsed)
+
+    hits = []
+    traps = []
+    for s in watch_list:
+        code = str(s["c"])
+        name = str(s["n"])
+        prev_vol = float(s.get("v") or quotes_map.get(code, {}).get("v") or 0)
+        if prev_vol <= 0:
+            continue
+        q = fetch_yahoo_intraday_quote(code)
+        if not q:
+            continue
+        est_vol = q["vol_lots"] * pace_factor
+        est_vr = round(est_vol / prev_vol, 2)
+        chg_pct = q["chg_pct"]
+
+        # 打黑K v5.0 條件：開高 +1.0% ~ +4.5% 且 09:15 預估量 <= 0.75x
+        if 1.0 <= chg_pct <= 4.5 and est_vr <= 0.75:
+            risks = s.get("news_risk", [])
+            item_info = {
+                "c": code, "n": name, "p": q["price"],
+                "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1),
+                "risks": risks
+            }
+            if risks:
+                traps.append(item_info)
+            else:
+                hits.append(item_info)
+
+    lines = [
+        f"⚡ <b>【09:15 盤中打黑K v5.0 即時點名】</b>（{today_str}）",
+        "🎯 條件：開高 <b>+1.0%~+4.5%</b> ＋ 預估量縮 <b>≤ 0.75x</b>",
+        "──────────────────"
+    ]
+    if not hits:
+        lines.append("ℹ️ 早盤目前無同時符合「無量誘多開高」條件之標的（嚴守紀律不硬空）。")
+    else:
+        for idx, h in enumerate(hits, 1):
+            lines.append(
+                f"{idx}. 🔥 <b>{h['c']} {h['n']}</b>（惡化 {h['bs']}分）\n"
+                f"   └ 現價 <b>{h['p']:.2f}</b> (<b>{h['chg']:+.2f}%</b>)｜預估量比 <b>{h['est_vr']:.2f}x</b>"
+            )
+
+    if traps:
+        lines.append("──────────────────")
+        lines.append("⚠️ <b>【突發利多防軋空排除】</b>（新聞偵測地雷，勿空）：")
+        for t in traps:
+            lines.append(f"• {t['c']} {t['n']} ({t['chg']:+.2f}%) -> 關鍵字：{','.join(t['risks'])}")
+
+    if send_telegram("\n".join(lines)):
+        state["last_intraday_date"] = today_str
+        save_notify_state(state)
+
+
 def get_finmind_today_market_and_ohlc():
-    """向 FinMind 取得最新交易日全市場開收盤價、全市場黑K基準比例、加權與櫃買漲跌幅"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     start_str = (now_tw - timedelta(days=10)).strftime("%Y-%m-%d")
     end_str = now_tw.strftime("%Y-%m-%d")
@@ -118,57 +240,14 @@ def get_finmind_today_market_and_ohlc():
     mkt_bk_rate = round(mkt_bk / mkt_tot * 100, 1) if mkt_tot > 0 else 50.0
 
     taiex_chg = None
-    try:
-        p_tx = {"dataset": "TaiwanStockPrice", "data_id": "TAIEX", "start_date": latest_date, "end_date": latest_date}
-        if FINMIND_TOKEN:
-            p_tx["token"] = FINMIND_TOKEN
-        r_tx = requests.get(FINMIND_URL, params=p_tx, timeout=15).json()
-        if r_tx.get("msg") == "success" and r_tx.get("data"):
-            row = r_tx["data"][-1]
-            cp = float(row.get("close", 0) or 0)
-            sp = float(row.get("spread", 0) or 0)
-            prev_c = cp - sp
-            if prev_c > 0:
-                taiex_chg = round(sp / prev_c * 100, 2)
-    except Exception:
-        pass
-
     tpex_chg = None
-    try:
-        p_otc = {"dataset": "TaiwanStockPrice", "data_id": "TPEx", "start_date": latest_date, "end_date": latest_date}
-        if FINMIND_TOKEN:
-            p_otc["token"] = FINMIND_TOKEN
-        r_otc = requests.get(FINMIND_URL, params=p_otc, timeout=15).json()
-        if r_otc.get("msg") == "success" and r_otc.get("data"):
-            row = r_otc["data"][-1]
-            cp = float(row.get("close", 0) or 0)
-            sp = float(row.get("spread", 0) or 0)
-            prev_c = cp - sp
-            if prev_c > 0:
-                tpex_chg = round(sp / prev_c * 100, 2)
-    except Exception:
-        pass
-
-    if tpex_chg is None:
-        try:
-            r_api = requests.get("https://www.tpex.org.tw/openapi/v1/tpex_index", timeout=15).json()
-            if isinstance(r_api, list) and len(r_api) > 0:
-                last_rec = r_api[-1]
-                cp = float(str(last_rec.get("Close") or last_rec.get("Index") or 0).replace(",", ""))
-                sp = float(str(last_rec.get("Change") or 0).replace(",", ""))
-                prev_c = cp - sp
-                if prev_c > 0:
-                    tpex_chg = round(sp / prev_c * 100, 2)
-        except Exception:
-            pass
-
-    if (taiex_chg is None or tpex_chg is None) and os.path.exists(DATA_PATH):
+    if os.path.exists(DATA_PATH):
         try:
             with open(DATA_PATH, "r", encoding="utf-8") as f:
                 ms = json.load(f).get("market_summary", {})
-            if taiex_chg is None and ms.get("twse_chg") is not None:
+            if ms.get("twse_chg") is not None:
                 taiex_chg = float(ms["twse_chg"])
-            if tpex_chg is None and ms.get("tpex_chg") is not None:
+            if ms.get("tpex_chg") is not None:
                 tpex_chg = float(ms["tpex_chg"])
         except Exception:
             pass
@@ -182,7 +261,6 @@ def get_finmind_today_market_and_ohlc():
 
 
 def format_sniper_block(sniper_list):
-    """格式化雙事件狙擊雷達警報區塊（僅當日有觸發標的時才附加顯示）"""
     if not sniper_list:
         return []
     block = [
@@ -203,7 +281,6 @@ def format_sniper_block(sniper_list):
 
 
 def run_night_picks():
-    """晚間推播明日打黑K首選名單（含防重複鎖＋事件狙擊雷達警報）"""
     if not os.path.exists(DATA_PATH):
         print("⚠️ 找不到 market_dashboard_data.json，無法產生推播名單。")
         return
@@ -272,7 +349,7 @@ def run_night_picks():
         and state.get("last_night_chip_date") == chip_date
         and state.get("last_night_signature") == curr_sig
     ):
-        print(f"⏭️ 籌碼基準日 {chip_date} 已推播過相同名單（指紋 {curr_sig}），本次自動跳過不重複發送。")
+        print(f"⏭️ 籌碼基準日 {chip_date} 已推播過相同名單，本次自動跳過。")
         return
 
     sniper_lines = format_sniper_block(sniper_list)
@@ -281,13 +358,12 @@ def run_night_picks():
         msg_lines = [
             "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
             f"📅 籌碼基準日：<code>{chip_date}</code>\n",
-            "🟢 今日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的（明日不建議硬打黑K）。",
+            "🟢 今日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的。",
             *sniper_lines
         ]
         if send_telegram("\n".join(msg_lines)):
             state["last_night_chip_date"] = chip_date
             state["last_night_signature"] = curr_sig
-            state["last_night_sent_at"] = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
             save_notify_state(state)
         return
 
@@ -312,25 +388,25 @@ def run_night_picks():
             tags.append("主力倒")
         if s.get("sit"):
             tags.append("投信賣")
+        risks = s.get("news_risk", [])
+        risk_badge = f" ⚠️[利多防雷:{','.join(risks)}]" if risks else ""
         tag_str = "/".join(tags)
         star = "🔥" if s.get("_is_surge_weak") else "▼"
         lines.append(
-            f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n"
+            f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%){risk_badge}\n"
             f"   └ 惡化 <b>{s['bs']}分</b>｜分散 {s.get('d1', 0):.1f}% [{tag_str}]"
         )
 
     lines.extend(sniper_lines)
     lines.append("──────────────────")
-    lines.append("💡 明日下午 16:15 將自動統計本批標的收黑K成功率")
+    lines.append("💡 明日盤後將自動統計本批標的收黑K成功率")
     if send_telegram("\n".join(lines)):
         state["last_night_chip_date"] = chip_date
         state["last_night_signature"] = curr_sig
-        state["last_night_sent_at"] = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d %H:%M")
         save_notify_state(state)
 
 
 def run_afternoon_verify():
-    """下午 16:15：核對篩選出的打黑K首選今日收盤價、漲跌幅，並依大盤多空動態評估勝率與 Alpha"""
     if not os.path.exists(HISTORY_PATH):
         print("⚠️ 尚無歷史推播紀錄可驗證。")
         return
@@ -347,14 +423,13 @@ def run_afternoon_verify():
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
     state = load_notify_state()
     if event_name != "workflow_dispatch" and state.get("last_verify_date") == latest_date:
-        print(f"⏭️ {latest_date} 盤後驗收已推播過，自動跳過不重複發送。")
+        print(f"⏭️ {latest_date} 盤後驗收已推播過，自動跳過。")
         return
 
     past_dates = [d for d in sorted(history.keys()) if d < latest_date]
     target_pick_date = past_dates[-1] if past_dates else sorted(history.keys())[-1]
     picks = history[target_pick_date]
     if not picks:
-        print(f"ℹ️ {target_pick_date} 無推播標的，今日無需盤後驗收。")
         return
 
     black_k_cnt = 0
@@ -426,7 +501,9 @@ def run_afternoon_verify():
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "night"
-    if mode == "verify":
+    if mode == "intraday":
+        run_intraday_black_k_alert()
+    elif mode == "verify":
         run_afternoon_verify()
     else:
         run_night_picks()
