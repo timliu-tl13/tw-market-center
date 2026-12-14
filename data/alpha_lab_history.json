@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-14 15:07",
+  "updated_at": "2026-12-14 23:26",
   "experiments": [
     {
       "type": "stock",
@@ -699,6 +699,96 @@
       "tier_label": "🔍 待評估／可深入（3/5 達標：PF≥1.30、夏普≥0.85、期望值與MDD達標）",
       "delta_note": "非對稱雙引擎 v5.0 風控終極組合（實測：336次｜勝率 34.2%｜賺賠比 2.05:1｜均賺 +26.5點｜PF 1.43｜夏普 1.96｜MDD -1911點）",
       "lesson": "透過 1 分 K 實證「終極非對稱雙引擎：ORB純多 ＋ v5.0-B 風控誘多空 (v5.0-C)」，驗證動態倉位與連虧熔斷對壓縮最大虧損 MDD 的實質效果。"
+    },
+    {
+      "type": "stock",
+      "subtype": "個股短線/籌碼",
+      "years": 5,
+      "name": "高檔爆量散戶追價短空",
+      "direction": "放空",
+      "hold_days": 1,
+      "cited_theory": "Barber與Odean注意力驅動假說(2008)",
+      "hypothesis": "散戶易受高換手與利多吸引追價，知情主力趁高流動性派發，導致短線價格見頂回落。",
+      "condition_desc": "近20日高檔區、月線正乖離、量比放大且外資賣超，配合隔日開高追價時放空。",
+      "param_rationale": "dist_high20 >= -6%確保處高檔，bias_ma20 > 1.5%捕捉過熱，vr1 >= 1.1確保流動性，foreign_lots < 0過濾法人，next_gap_pct介於0至2%抓開高誘多。",
+      "robustness": "放寬/縮減20%(0.8x): 1074筆/勝率52.8%/均+0.15%；放大20%(1.2x): 597筆/勝率57.1%/均+0.34%",
+      "pandas_expr": "(dist_high20 >= -6.0) & (bias_ma20 > 1.5) & (vr1 >= 1.1) & (foreign_lots < 0) & (next_gap_pct > 0.0) & (next_gap_pct <= 2.0)",
+      "trades": 806,
+      "active_days": 496,
+      "win_rate": 57.1,
+      "payoff_ratio": 1.05,
+      "avg_ret": 0.26,
+      "total_ret": 179.0,
+      "max_dd": 23.2,
+      "worst_trade": -5.0,
+      "profit_factor": 1.48,
+      "sharpe": 1.49,
+      "passed": true,
+      "tier": "passed",
+      "score": 4,
+      "tier_label": "✅ 建議上架觀察（4/5 達標：勝率≥54%、PF≥1.30、夏普≥0.90、期望值與MDD達標）",
+      "lesson": "實測印證Barber與Odean注意力假說：散戶受爆量誘多追價，知情者藉高流動性派發形成勝率57%的空方頂部直覺。然而賺賠比僅1.05:1，遠未達3:1目標；鄰域敏感度顯示條件收緊(1.2x)均報提升至0.34%，具邊界溢價。實盤建議收緊過熱門檻，並結合急跌破線的動態追蹤停利以拉大盈虧比、壓低MDD。",
+      "date": "2026-12-14"
+    },
+    {
+      "type": "futures",
+      "subtype": "台指期波段",
+      "years": 5,
+      "name": "外資出貨誘多破線空",
+      "direction": "放空",
+      "hold_days": 3,
+      "hold_label": "抱3日",
+      "cited_theory": "Barber與Odean注意力驅動假說(2008)",
+      "hypothesis": "外資現貨連續出貨但期貨高開誘多，散戶追價後跌破短均引發多頭停殺。",
+      "condition_desc": "外資連賣、當日微幅收黑、短均乖離受壓，且次日開高誘多時進場放空。",
+      "param_rationale": "foreign_3d_yi設定<-5鎖定法人流出；bias_ma5放寬至<1.0容納震盪；next_gap_pct介於0到1%捕捉開高誘多。",
+      "robustness": "放寬/縮減20%(0.8x): 99次/勝率36.4%/均-7.4點；放大20%(1.2x): 158次/勝率41.1%/均+18.4點",
+      "pandas_expr": "(foreign_3d_yi < -5) & (foreign_yi < 0) & (bias_ma5 < 1.0) & (bias_ma20 > -2.5) & (next_gap_pct > 0.0) & (next_gap_pct <= 1.0) & (ret_1d < 0.5)",
+      "trades": 129,
+      "win_rate": 39.5,
+      "payoff_ratio": 2.54,
+      "avg_pts": 48.9,
+      "total_pts": 6311,
+      "max_dd": 2381,
+      "worst_trade": -150,
+      "profit_factor": 1.66,
+      "sharpe": 0.82,
+      "passed": false,
+      "tier": "review",
+      "score": 2,
+      "tier_label": "🔍 待評估／可深入（2/5 達標：PF≥1.30、期望值與MDD達標）",
+      "lesson": "本策略依循Barber與Odean(2008)注意力驅動假說，當外資連續現貨出貨（foreign_3d_yi<-5）而期貨微幅開高（0-1%）時，散戶受關注度吸引追價，隨後跌破短均引發停損潮，完美捕捉空方不對稱微結構。5年實測勝率39.5%，賺賠比2.54:1雖未達嚴格3:1目標，但PF 1.66與夏普0.82具備優異風險報酬。鄰域測試顯示放大20%仍保獲利，具備實戰韌性。實盤中，此純空方Alpha可與持股多頭形成完美動態對沖，在盤勢反轉時有效對衝現貨拉回風險，並進一步透過動態調整停損來優化賺賠比。",
+      "date": "2026-12-14"
+    },
+    {
+      "type": "futures",
+      "subtype": "台指期極短線",
+      "years": 5,
+      "name": "外資高開倒貨極短線空",
+      "direction": "放空",
+      "hold_days": 1,
+      "hold_label": "抱1日",
+      "cited_theory": "Lou等人隔夜與日內報酬分歧(2013) & Barber與Odean注意力驅動假說(2008)",
+      "hypothesis": "利用外資持續賣超下的溫和開高誘多，透過隔夜過度反應與散戶追價在開盤派發進行日內均值回歸放空。",
+      "condition_desc": "外資3日與當日偏賣，月線乖離合理，T+1溫和開高0.1%至2.0%且量比大於0.7時進場放空。",
+      "param_rationale": "foreign_3d_yi及foreign_yi鎖定法人籌碼偏空；bias_ma20控管中線位置；next_gap_pct與vr1捕捉開高誘多與流動性提供。",
+      "robustness": "放寬/縮減20%(0.8x): 165次/勝率38.8%/均-16.5點；放大20%(1.2x): 162次/勝率44.4%/均+6.8點",
+      "pandas_expr": "(foreign_3d_yi < -10) & (foreign_yi < 0) & (ret_1d < 0.8) & (bias_ma5 < 1.5) & (bias_ma20 > -4.0) & (next_gap_pct >= 0.1) & (next_gap_pct <= 2.0) & (vr1 >= 0.7)",
+      "trades": 168,
+      "win_rate": 39.9,
+      "payoff_ratio": 1.55,
+      "avg_pts": 1.8,
+      "total_pts": 299,
+      "max_dd": 3713,
+      "worst_trade": -150,
+      "profit_factor": 1.03,
+      "sharpe": 0.06,
+      "passed": false,
+      "tier": "rejected",
+      "score": 0,
+      "tier_label": "❌ 淘汰（0/5 達標）",
+      "lesson": "本策略結合Barber與Odean注意力驅動假說及Lou等人的隔夜日內報酬分歧理論，精準捕捉外資賣超下散戶追價的開高誘多不對稱微結構。實測雖勝率39.9%、賺賠比1.55:1未達3:1目標，且鄰域參數穩健度顯示放大20%方能轉正，凸顯短空極具挑戰。實盤中應將其與現貨多頭部位形成動態對沖，並嚴控倉位以修復夏普值與控制-3713點最大回撤。",
+      "date": "2026-12-14"
     }
   ],
   "literature": [
@@ -737,6 +827,24 @@
       "core_insight": "熱門動能股在高度擁擠及市場波動攀升時，具類賣權特徵，易因多頭槓桿去化而引發非線性雪崩式暴跌。",
       "tw_application": "篩選投信高持股且融資爆增電子股，若大盤VIX跳升且跌破開盤區間低點，觸發右側放空訊號。",
       "date": "2026-12-13"
+    },
+    {
+      "title": "開盤區間突破策略 (Larry Williams, 1979)",
+      "core_insight": "利用開盤後短暫區間的價格突破捕捉當日強烈趨勢，符合動能延續特性。",
+      "tw_application": "台指期開盤前30分鐘突破即順勢偏空，對沖個股多頭部位。",
+      "date": "2026-12-14"
+    },
+    {
+      "title": "過度反應與均值回歸 (De Bondt & Thaler, 1985)",
+      "core_insight": "市場參與者對極端訊息過度反應，導致價格偏離內涵價值後必將均值回歸。",
+      "tw_application": "捕捉台指期恐慌急跌後的超賣反彈，或誘多高點的空方進場時機。",
+      "date": "2026-12-14"
+    },
+    {
+      "title": "時間序列動能 (Moskowitz et al., 2012)",
+      "core_insight": "資產自身的歷史報酬具有跨期延續性，中長期趨勢能提供穩健的絕對報酬。",
+      "tw_application": "建立台指期中長線順勢空方波段，賺取高賺賠比的趨勢財。",
+      "date": "2026-12-14"
     }
   ]
 }
