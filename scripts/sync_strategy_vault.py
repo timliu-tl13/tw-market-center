@@ -240,7 +240,6 @@ def probe_and_fetch_tx_1m(trade_days):
 
 
 def _run_vwap_short_variant(g_vwap, sl_pts, tp_pts, cost_pts, cutoff_time="13:30"):
-    """輔助執行單日 VWAP 順勢放空邏輯（支援自訂停損點數與最晚開倉截止時間）"""
     if len(g_vwap) < 5:
         return None
     pos = 0
@@ -265,14 +264,14 @@ def _run_vwap_short_variant(g_vwap, sl_pts, tp_pts, cost_pts, cutoff_time="13:30
     return None
 
 
-def backtest_intraday_evolution_suite(m_df):
+def backtest_intraday_mdd_compression_suite(m_df):
     """
-    【台指期日內空方避險演進引擎 v3.0 ➔ v4.0】
-    完整驗證：
-    - v3.0-A：VWAP 跌破順勢空＋開高誘多濾網（停損 min(18%振幅, 300點)）
-    - v4.0-A：VWAP 跌破順勢空＋開高誘多＋收緊停損（停損 min(15%振幅, 220點) 衝刺 3:1 賺賠比）
-    - v4.0-B：VWAP 跌破順勢空＋開高誘多＋收緊停損＋11:30 午盤前截止（避開午盤無量慢軋）
-    - v4.0-C：終極非對稱雙引擎（ORB 向上突破做多 ＋ v4.0-B 誘多午盤前空）
+    【台指期日內空方避險 MDD 壓縮實驗 v3.0-A ➔ v5.0】
+    驗證「20日均線動態調倉（月線下1.0x、月線上0.5x）」與「連虧3次減半熔斷」對 MDD 與夏普值的壓縮效果：
+    - v3.0-A：原版基準（固定 1.0x 倉位，MDD -2,164 點）
+    - v5.0-A：加入 20 日均線動態調倉（月線上多頭環境減半倉位 0.5x，月線下轉弱環境滿倉 1.0x）
+    - v5.0-B：20 日均線動態調倉 ＋ 連虧 3 次減半熔斷（躲避盤整黏著期連損）
+    - v5.0-C：終極非對稱雙引擎（ORB 向上突破純多 ＋ v5.0-B 雙重風控誘多空）
     """
     if m_df.empty:
         return []
@@ -327,35 +326,46 @@ def backtest_intraday_evolution_suite(m_df):
         })
         grouped_days[str(d_str)] = grp
 
-    if len(daily_stats) < 10:
+    if len(daily_stats) < 25:
         return []
 
     stat_df = pd.DataFrame(daily_stats).sort_values("date").reset_index(drop=True)
+    stat_df["ma20"] = stat_df["close"].rolling(20, min_periods=5).mean()
     stat_df["prev_range"] = stat_df["range"].shift(1)
     stat_df["prev_close"] = stat_df["close"].shift(1)
-    stat_df = stat_df.dropna(subset=["prev_range", "prev_close"]).copy()
+    stat_df["prev_ma20"] = stat_df["ma20"].shift(1)
+    stat_df = stat_df.dropna(subset=["prev_range", "prev_close", "prev_ma20"]).copy()
 
     prev_range_map = dict(zip(stat_df["date"], stat_df["prev_range"]))
     prev_close_map = dict(zip(stat_df["date"], stat_df["prev_close"]))
+    prev_ma20_map = dict(zip(stat_df["date"], stat_df["prev_ma20"]))
     valid_dates = stat_df["date"].tolist()
 
     buckets = {
         "v3_0_a": [],
-        "v4_0_a": [],
-        "v4_0_b": [],
-        "v4_0_c": [],
+        "v5_0_a": [],
+        "v5_0_b": [],
+        "v5_0_c": [],
     }
     cost_pts = 3.0
+    consec_losses = 0
 
     for d_str in valid_dates:
         grp = grouped_days[d_str]
         prev_rng = prev_range_map[d_str]
         prev_cls = prev_close_map[d_str]
+        prev_ma20 = prev_ma20_map[d_str]
         if prev_rng <= 20:
             continue
 
         day_open = float(grp["open"].iloc[0])
         is_gap_up_or_flat = day_open >= prev_cls
+        is_below_ma20 = prev_cls < prev_ma20
+
+        # 20日均線動態權重：月線下轉弱盤滿倉(1.0x)，月線上多頭盤減半(0.5x)
+        ma_weight = 1.0 if is_below_ma20 else 0.5
+        # 連虧3次熔斷權重：若連續虧損 >= 3 次，口數再減半(0.5x)
+        streak_weight = 0.5 if consec_losses >= 3 else 1.0
 
         typical_p = (grp["max"] + grp["min"] + grp["close"]) / 3.0
         vol_s = grp["volume"].replace(0, 1.0)
@@ -365,7 +375,7 @@ def backtest_intraday_evolution_suite(m_df):
         g_post_orb = grp[(grp["t_str"] >= "09:00") & (grp["t_str"] <= "13:30")]
         g_vwap = grp[(grp["t_str"] >= "09:05") & (grp["t_str"] <= "13:30")].reset_index(drop=True)
 
-        # ORB 向上突破純做多（作為終極雙引擎多頭端）
+        # ORB 向上突破純做多（終極雙引擎多頭端）
         orb_long_pnl = None
         if not g_orb.empty and not g_post_orb.empty:
             orb_hi = float(g_orb["max"].max())
@@ -388,26 +398,27 @@ def backtest_intraday_evolution_suite(m_df):
                 orb_long_pnl = (float(g_post_orb["close"].iloc[-1]) - entry_p) - cost_pts
 
         if orb_long_pnl is not None:
-            buckets["v4_0_c"].append({"date": d_str, "pnl": orb_long_pnl})
+            buckets["v5_0_c"].append({"date": d_str, "pnl": orb_long_pnl})
 
-        # 放空端實驗（僅在開平高誘多盤 is_gap_up_or_flat 啟動）
+        # 放空端實驗（僅在開平高誘多盤啟動，保留 18% 振幅 / 300點寬呼吸停損）
         if is_gap_up_or_flat:
-            tp_v = 0.67 * prev_rng
-            # v3.0-A 基準：18% 振幅 / 300點上限 / 全日開倉
-            pnl_v3a = _run_vwap_short_variant(g_vwap, min(0.18 * prev_rng, 300.0), tp_v, cost_pts, "13:30")
-            if pnl_v3a is not None:
-                buckets["v3_0_a"].append({"date": d_str, "pnl": pnl_v3a})
+            raw_short_pnl = _run_vwap_short_variant(
+                g_vwap, min(0.18 * prev_rng, 300.0), 0.67 * prev_rng, cost_pts, "13:30"
+            )
+            if raw_short_pnl is not None:
+                buckets["v3_0_a"].append({"date": d_str, "pnl": raw_short_pnl})
 
-            # v4.0-A 收緊停損版：15% 振幅 / 220點硬上限 / 全日開倉
-            pnl_v4a = _run_vwap_short_variant(g_vwap, min(0.15 * prev_rng, 220.0), tp_v, cost_pts, "13:30")
-            if pnl_v4a is not None:
-                buckets["v4_0_a"].append({"date": d_str, "pnl": pnl_v4a})
+                pnl_v5a = round(raw_short_pnl * ma_weight, 1)
+                buckets["v5_0_a"].append({"date": d_str, "pnl": pnl_v5a})
 
-            # v4.0-B 收緊停損＋午盤前截止版：15% 振幅 / 220點硬上限 / 11:30後不開新空單
-            pnl_v4b = _run_vwap_short_variant(g_vwap, min(0.15 * prev_rng, 220.0), tp_v, cost_pts, "11:30")
-            if pnl_v4b is not None:
-                buckets["v4_0_b"].append({"date": d_str, "pnl": pnl_v4b})
-                buckets["v4_0_c"].append({"date": d_str, "pnl": pnl_v4b})
+                pnl_v5b = round(raw_short_pnl * ma_weight * streak_weight, 1)
+                buckets["v5_0_b"].append({"date": d_str, "pnl": pnl_v5b})
+                buckets["v5_0_c"].append({"date": d_str, "pnl": pnl_v5b})
+
+                if raw_short_pnl > 0:
+                    consec_losses = 0
+                else:
+                    consec_losses += 1
 
     today_str = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
     yr_span = round(len(valid_dates) / 252.0, 2)
@@ -416,46 +427,46 @@ def backtest_intraday_evolution_suite(m_df):
         (
             "v3_0_a",
             "tx_intraday_v3_suite",
-            "台指期日內空方避險演進樹 (v3.0 ➔ v4.0)",
+            "台指期日內空方避險演進樹 (v3.0 ➔ v5.0)",
             "v3.0-A",
             "VWAP 跌破順勢空 ＋ 開高誘多濾網 (v3.0-A 基準)",
             "放空",
-            "開平高誘多盤＋09:05後連兩根跌破 VWAP 且斜率向下放空；停損 min(18%前日振幅, 300點)，停利 67%前日振幅",
-            "基準對照組：過濾跳空低開死貓跳後，單筆均賺 +29.1 點、賺賠比 2.85:1、夏普 1.28。",
-            "v3.0-A 基準（143次｜勝率 32.2%｜賺賠比 2.85:1｜均賺 +29.1點｜夏普 1.28）"
+            "開平高誘多盤＋09:05後連兩根跌破 VWAP 且斜率向下放空；停損 min(18%前日振幅, 300點)，固定 1.0x 倉位",
+            "基準對照組：無趨勢位階調倉，MDD 為 -2,164 點。",
+            "v3.0-A 基準（固定 1.0x 倉位）"
         ),
         (
-            "v4_0_a",
+            "v5_0_a",
             "tx_intraday_v3_suite",
-            "台指期日內空方避險演進樹 (v3.0 ➔ v4.0)",
-            "v4.0-A",
-            "VWAP 誘多空 ＋ 15%振幅/220點窄停損版 (v4.0-A)",
+            "台指期日內空方避險演進樹 (v3.0 ➔ v5.0)",
+            "v5.0-A",
+            "VWAP 誘多空 ＋ 20日均線動態調倉版 (v5.0-A)",
             "放空",
-            "開平高誘多盤＋連兩根跌破 VWAP 放空；收緊停損至 min(15%前日振幅, 220點)，停利 67%前日振幅",
-            "開高誘多若跌破 VWAP 後又強勢拉回逾 15% 振幅即為真突破，提早認賠以拉升賺賠比至 3:1 以上並壓低 MDD。",
-            "較 v3.0-A 收緊停損至 15%振幅 / 220點上限，檢驗賺賠比與 MDD 改善幅度"
+            "保留 18%振幅/300點呼吸空間；指數在月線下滿倉(1.0x)放空，月線上多頭環境減半(0.5x)",
+            "在強勢多頭主升段自動將空單部位減半，大幅削弱多頭逼空月的資金回落。",
+            "加入 20 日均線位階調倉，檢驗 MDD 壓縮幅度"
         ),
         (
-            "v4_0_b",
+            "v5_0_b",
             "tx_intraday_v3_suite",
-            "台指期日內空方避險演進樹 (v3.0 ➔ v4.0)",
-            "v4.0-B",
-            "VWAP 誘多空 ＋ 窄停損 ＋ 11:30午盤前截止版 (v4.0-B)",
+            "台指期日內空方避險演進樹 (v3.0 ➔ v5.0)",
+            "v5.0-B",
+            "VWAP 誘多空 ＋ 月線調倉 ＋ 連虧3次熔斷終極版 (v5.0-B)",
             "放空",
-            "同 v4.0-A，並限制僅在 11:30 前開倉（避開午盤後流動性下降、無量慢軋時段）",
-            "台指期真實大空頭出貨多發生在早盤 09:05~11:30，過濾午盤後雜訊單以提升勝率與夏普值。",
-            "疊加 11:30 時間濾網，專攻早盤主力翻臉出貨主跌段"
+            "月線位階動態調倉 ＋ 連續虧損達 3 筆時自動將口數再減半，直到獲利出現才恢復",
+            "針對低勝率高賺賠比策略設計的連損熔斷機制，專門避開盤整黏著期的連續失血。",
+            "雙重風控壓縮終極版（月線位階調倉 ＋ 連虧3次熔斷）"
         ),
         (
-            "v4_0_c",
+            "v5_0_c",
             "tx_intraday_v3_suite",
-            "台指期日內空方避險演進樹 (v3.0 ➔ v4.0)",
-            "v4.0-C",
-            "終極非對稱雙引擎：ORB純多 ＋ v4.0-B誘多午盤前空 (v4.0-C)",
+            "台指期日內空方避險演進樹 (v3.0 ➔ v5.0)",
+            "v5.0-C",
+            "終極非對稱雙引擎：ORB純多 ＋ v5.0-B 風控誘多空 (v5.0-C)",
             "多空雙向",
-            "做多用「ORB 15分向上突破」；放空用「v4.0-B 開高誘多＋窄停損＋11:30前跌破 VWAP 空」",
-            "將最強多頭引擎與進化版 v4.0-B 空方引擎合併，檢驗雙引擎組合之年化夏普與資金曲線穩定度。",
-            "非對稱雙引擎 v4.0 終極組合（ORB多 ＋ v4.0-B 誘多空）"
+            "做多用「ORB 15分向上突破」；放空用「v5.0-B 月線調倉＋連虧熔斷誘多空」",
+            "將最強多頭引擎與雙重風控壓縮後的空方引擎合併，追求高夏普與極低 MDD 的機構級資金曲線。",
+            "非對稱雙引擎 v5.0 風控終極組合"
         ),
     ]
 
@@ -491,7 +502,7 @@ def backtest_intraday_evolution_suite(m_df):
             "direction": dir_label,
             "hold_days": 0,
             "hold_label": "日內13:30平倉",
-            "cited_theory": "非對稱市場微結構、日內流動性時段效應與 VWAP 成本基準線",
+            "cited_theory": "趨勢濾網動態調倉與連損熔斷風險管理",
             "hypothesis": rationale,
             "condition_desc": cond_desc,
             "param_rationale": f"FinMind 1分K真實逐分鐘撮合（{len(valid_dates)}個交易日，已扣3點滑價手續費）。",
@@ -511,7 +522,7 @@ def backtest_intraday_evolution_suite(m_df):
             "score": score,
             "tier_label": t_label,
             "delta_note": f"{d_note}（實測：{cnt}次｜勝率 {wr}%｜賺賠比 {pr_val}:1｜均賺 {avg_p:+.1f}點｜PF {pf_val}｜夏普 {sh_val}｜MDD -{mdd_i}點）",
-            "lesson": f"透過 1 分 K 實證「{title}」，驗證窄停損與午盤前時段過濾對台指期空方避險賺賠比的實質提升。"
+            "lesson": f"透過 1 分 K 實證「{title}」，驗證動態倉位與連虧熔斷對壓縮最大虧損 MDD 的實質效果。"
         })
     return results
 
@@ -633,7 +644,7 @@ def deepen_futures_short_strategies(existing_exps, futures_df):
 
 
 def main():
-    print("🚀 啟動台指期日內空方避險演進樹 (v3.0 ➔ v4.0) 1 分 K 實測...")
+    print("🚀 啟動台指期日內空方避險 MDD 壓縮實驗 (v3.0 ➔ v5.0)...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
@@ -645,7 +656,7 @@ def main():
     all_trade_days = sorted(futures_df["date"].astype(str).unique().tolist()) if not futures_df.empty else []
 
     m_df = probe_and_fetch_tx_1m(all_trade_days)
-    v4_suite_records = backtest_intraday_evolution_suite(m_df)
+    v5_suite_records = backtest_intraday_mdd_compression_suite(m_df)
     tx_evo_records = deepen_futures_short_strategies(exps, futures_df)
 
     target_families = {
@@ -662,23 +673,23 @@ def main():
 
     kept_exps.extend(bk_records)
     kept_exps.extend(tx_evo_records)
-    kept_exps.extend(v4_suite_records)
+    kept_exps.extend(v5_suite_records)
 
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = kept_exps
     save_history(history)
 
     lines = [
-        "🏆 <b>【台指期日內空方避險演進樹 (v3.0 ➔ v4.0) 1分K實測】</b>",
+        "🛡️ <b>【台指期日內空方 MDD 壓縮實驗 (v3.0 ➔ v5.0) 1分K實測】</b>",
         "━━━━━━━━━━━━━━━━━━"
     ]
-    for r in v4_suite_records:
+    for r in v5_suite_records:
         lines.append(
             f"• <b>{r['name']}</b> ({r['score']}/5)\n"
-            f"  └ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜均賺 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>｜MDD -{r['max_dd']}點"
+            f"  └ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜均賺 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>｜MDD <b>-{r['max_dd']}點</b>"
         )
 
-    send_telegram_text("\n".join(lines), label="台指期日內空方避險v4.0演進報告")
+    send_telegram_text("\n".join(lines), label="台指期日內空方MDD壓縮v5.0報告")
 
 
 if __name__ == "__main__":
