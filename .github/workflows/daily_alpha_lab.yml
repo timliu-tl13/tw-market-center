@@ -9,15 +9,21 @@ on:
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '執行模式 (daily=每日三策略實驗 / sync_vault=匯入演進樹與日內1分K回測 / retest=重測歷史策略 / weekly=週報)'
+        description: '執行模式 (daily=每日三策略 / sync_vault=1分K單邊與演進樹 / audit=輸出逐筆交易明細 / retest=重測 / weekly=週報)'
         required: true
         default: 'daily'
         type: choice
         options:
           - daily
           - sync_vault
+          - audit
           - retest
           - weekly
+      audit_keyword:
+        description: '當選擇 audit 模式時，輸入要抽查的策略名稱關鍵字'
+        required: false
+        default: '外資流出震盪拉回放空'
+        type: string
 
 permissions:
   contents: write
@@ -52,6 +58,8 @@ jobs:
             python scripts/daily_alpha_lab.py weekly
           elif [ "${{ github.event.inputs.task_mode }}" = "sync_vault" ]; then
             python scripts/sync_strategy_vault.py
+          elif [ "${{ github.event.inputs.task_mode }}" = "audit" ]; then
+            python scripts/daily_alpha_lab.py audit "${{ github.event.inputs.audit_keyword }}"
           elif [ "${{ github.event.inputs.task_mode }}" = "retest" ]; then
             python scripts/daily_alpha_lab.py retest
           elif [ "${{ github.event.inputs.task_mode }}" = "weekly" ]; then
@@ -67,5 +75,6 @@ jobs:
           git add -f data/alpha_lab_history.json || true
           git add public/alpha_lab_vault.json || true
           git add -f data/tx_1m_5y.parquet 2>/dev/null || true
+          git add -f data/audit_trade_log.csv 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & evolution tree" && git pull --rebase origin main && git push origin main)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & audit log" && git pull --rebase origin main && git push origin main)
