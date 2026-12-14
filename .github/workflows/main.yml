@@ -2,15 +2,14 @@ name: Daily Market Command Center Update
 
 on:
   schedule:
-    # 1. 下午 16:15 (UTC 08:15)：盤後驗收昨夜打黑K首選成功率並傳送 Telegram
+    # 1. 早盤 09:15 (UTC 01:15)：盤中打黑K v5.0 預估量縮即時點名推播
+    - cron: '15 1 * * 1-5'
+    # 2. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日打黑K勝率
     - cron: '15 8 * * 1-5'
-    # 2. 晚間 19:15、21:15 (UTC 11:15, 13:15)：更新全市場最新盤後籌碼與分點
-    - cron: '15 11 * * 1-5'
-    - cron: '15 13 * * 1-5'
-    # 3. 晚間 22:45 (UTC 14:45)：更新籌碼並推播明日「打黑K首選」名單到 Telegram
-    - cron: '45 14 * * 1-5'
-    # 4. 隔日早盤 08:00 (UTC 00:00)：最後一次核對補抓（僅更新資料，不重複發送通知）
-    - cron: '0 0 * * 1-5'
+    # 3. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收
+    - cron: '30 11 * * 1-5'
+    # 4. 晚間 22:30 (UTC 14:30)：推播明日「打黑K首選」名單到 Telegram
+    - cron: '30 14 * * 1-5'
   workflow_dispatch:
 
 permissions:
@@ -19,6 +18,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -31,7 +31,7 @@ jobs:
       - name: Install dependencies
         run: pip install requests pandas urllib3 pyarrow fastparquet
 
-      - name: Afternoon Verify (16:00-18:59 TW Time)
+      - name: Intraday 09:15 Black K Alert
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -39,16 +39,20 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR_UTC=$(date -u +%H)
-          if [ "$HOUR_UTC" = "08" ] || [ "$HOUR_UTC" = "09" ] || [ "$HOUR_UTC" = "10" ]; then
-            python -u scripts/telegram_notify.py verify
+          if [ "$HOUR_UTC" = "01" ] || [ "$HOUR_UTC" = "02" ]; then
+            python -u scripts/telegram_notify.py intraday
           fi
 
-      - name: Run Cloud Spider
+      - name: Run Cloud Spider (Post-Market & Revenue)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
-        run: python -u scripts/fetch_cloud_chip_data.py
+        run: |
+          HOUR_UTC=$(date -u +%H)
+          if [ "$HOUR_UTC" != "01" ] && [ "$HOUR_UTC" != "02" ]; then
+            python -u scripts/fetch_cloud_chip_data.py
+          fi
 
-      - name: Night Picks Notification (22:45-23:59 TW Time or Manual)
+      - name: Afternoon Verify & Night Picks Notification
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -56,6 +60,9 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR_UTC=$(date -u +%H)
+          if [ "$HOUR_UTC" != "01" ] && [ "$HOUR_UTC" != "02" ]; then
+            python -u scripts/telegram_notify.py verify
+          fi
           if [ "$HOUR_UTC" = "14" ] || [ "$HOUR_UTC" = "15" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python -u scripts/telegram_notify.py night
           fi
@@ -64,7 +71,8 @@ jobs:
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json data/monthly_revenue_5y.parquet || true
-          git commit -m "Auto-update market data & history" || exit 0
+          mkdir -p data public
+          git add public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json data/monthly_revenue_5y.parquet data/pick_track_history.json || true
+          git commit -m "Auto-update market data, revenue & performance tracker" || exit 0
           git pull --rebase origin main || true
           git push origin main
