@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Radar, CalendarRange, Building2, Layers,
   TrendingUp, TrendingDown, Search, SlidersHorizontal, RefreshCw,
   Sparkles, BarChart3, Activity, Crosshair, X, Coins,
-  Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp
+  Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp, Award
 } from 'lucide-react';
 
 const fmtNum = (n, d = 2) =>
@@ -89,11 +89,44 @@ export default function App() {
   const [vaultError, setVaultError] = useState('');
   const [vaultUnlocking, setVaultUnlocking] = useState(false);
   const [unlockedLabData, setUnlockedLabData] = useState(null);
-  const [labCategory, setLabCategory] = useState('ALL');
+  const [labCategory, setLabCategory] = useState('PRODUCTION');
   const [labDirection, setLabDirection] = useState('ALL');
   const [labSort, setLabSort] = useState('date');
   const [labSearch, setLabSearch] = useState('');
   const [expandedCards, setExpandedCards] = useState({});
+
+  // 網頁端自訂「正式定案主力」狀態（記憶於 localStorage，可一鍵切換任何策略為正式定案）
+  const [customProdMap, setCustomProdMap] = useState(() => {
+    try {
+      const saved = localStorage.getItem('alpha_lab_custom_prod_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const getExpKey = (item) => `${item.family_id || ''}_${item.version || ''}_${item.name || ''}`;
+
+  const isExpProduction = (item) => {
+    const k = getExpKey(item);
+    if (Object.prototype.hasOwnProperty.call(customProdMap, k)) {
+      return Boolean(customProdMap[k]);
+    }
+    return item.tier === 'production';
+  };
+
+  const toggleExpProduction = (e, item) => {
+    e.stopPropagation();
+    const k = getExpKey(item);
+    const nextVal = !isExpProduction(item);
+    const updated = { ...customProdMap, [k]: nextVal };
+    setCustomProdMap(updated);
+    try {
+      localStorage.setItem('alpha_lab_custom_prod_v1', JSON.stringify(updated));
+    } catch {
+      // ignore storage quota errors
+    }
+  };
 
   useEffect(() => {
     fetch('/market_dashboard_data.json?t=' + Date.now())
@@ -354,14 +387,15 @@ export default function App() {
     };
   }, [diagQuery, data, evaluatedAllV7, sortedItStreak]);
 
-  // 解密後的實驗室篩選與排序（含核心策略演進樹）
+  // 解密後的實驗室篩選與排序（含 🏆 正式定案主力 與核心策略演進樹）
   const filteredLabExps = useMemo(() => {
     if (!unlockedLabData?.experiments) return [];
     const kw = labSearch.trim().toLowerCase();
     return [...unlockedLabData.experiments]
       .filter((item) => {
+        if (labCategory === 'PRODUCTION' && !isExpProduction(item)) return false;
         if (labCategory === 'EVOLUTION' && !item.family_id) return false;
-        if (labCategory === 'PASSED' && !item.passed) return false;
+        if (labCategory === 'PASSED' && !(item.passed || isExpProduction(item))) return false;
         if (labCategory === 'STOCK' && item.type !== 'stock') return false;
         if (labCategory === 'FUT_SWING' && !(item.type === 'futures' && item.subtype === '台指期波段')) return false;
         if (labCategory === 'FUT_SHORT' && !(item.type === 'futures' && item.subtype !== '台指期波段')) return false;
@@ -384,7 +418,7 @@ export default function App() {
         if (labSort === 'mdd') return Number(a.max_dd ?? 99999) - Number(b.max_dd ?? 99999);
         return String(b.date || '').localeCompare(String(a.date || ''));
       });
-  }, [unlockedLabData, labCategory, labDirection, labSort, labSearch]);
+  }, [unlockedLabData, labCategory, labDirection, labSort, labSearch, customProdMap]);
 
   const filteredLabLit = useMemo(() => {
     if (!unlockedLabData?.literature) return [];
@@ -450,6 +484,8 @@ export default function App() {
     emerald: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
     slate: 'bg-slate-800 text-slate-300 border-slate-700'
   };
+
+  const totalProductionCount = (unlockedLabData?.experiments || []).filter((x) => isExpProduction(x)).length;
 
   return (
     <div className="min-h-screen bg-[#0B0F19] text-slate-100 pb-16">
@@ -749,7 +785,7 @@ export default function App() {
                       <span className="text-xs font-semibold text-purple-300">🔐 私人 AI 量化策略實驗室</span>
                       <span className="text-sm font-bold font-mono text-purple-300">{unlockedLabData ? '已解鎖' : 'AES-256 加密'}</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">核心策略演進樹・三策略5年回測資料庫（需密碼）</p>
+                    <p className="text-[11px] text-slate-400 mt-1">核心策略演進樹・正式定案主力庫（需密碼）</p>
                   </button>
                 </div>
               </div>
@@ -1796,7 +1832,8 @@ export default function App() {
                       AI 量化策略研發實驗室知識庫（AES-256 已解鎖）
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      最後更新：{unlockedLabData.updated_at || '-'} ｜ 累計不重複實驗：
+                      最後更新：{unlockedLabData.updated_at || '-'} ｜ 正式定案主力：
+                      <strong className="text-amber-300"> {totalProductionCount} 支</strong> ｜ 累計不重複實驗：
                       <strong className="text-slate-200"> {(unlockedLabData.experiments || []).length} 組</strong> ｜ 經典論文筆記：
                       <strong className="text-slate-200"> {(unlockedLabData.literature || []).length} 篇</strong>
                     </p>
@@ -1812,14 +1849,14 @@ export default function App() {
                 {/* 4 張總覽統計卡片 */}
                 {(() => {
                   const exps = unlockedLabData.experiments || [];
-                  const passedCnt = exps.filter((x) => x.passed).length;
+                  const passedCnt = exps.filter((x) => x.passed || isExpProduction(x)).length;
                   const bestSharpe = exps.reduce((mx, x) => Math.max(mx, Number(x.sharpe ?? -99)), -99);
                   const bestPf = exps.reduce((mx, x) => Math.max(mx, Number(x.profit_factor ?? 0)), 0);
                   return (
                     <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
-                        <div className="text-xs text-slate-400">累計實驗策略總數</div>
-                        <div className="text-2xl font-bold font-mono text-white mt-1">{exps.length} 組</div>
+                      <div className="bg-slate-900/90 border border-amber-500/40 rounded-xl p-3.5">
+                        <div className="text-xs text-amber-300 font-semibold">🏆 正式定案主力（可上線）</div>
+                        <div className="text-2xl font-bold font-mono text-amber-400 mt-1">{totalProductionCount} 支</div>
                       </div>
                       <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3.5">
                         <div className="text-xs text-emerald-300">✅ 建議上架觀察（精選池）</div>
@@ -1831,9 +1868,9 @@ export default function App() {
                           {bestSharpe > -90 ? fmtNum(bestSharpe, 2) : '-'} / {bestPf > 0 ? fmtNum(bestPf, 2) : '-'}
                         </div>
                       </div>
-                      <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-3.5">
-                        <div className="text-xs text-amber-300">📖 累計經典理論導讀</div>
-                        <div className="text-2xl font-bold font-mono text-amber-400 mt-1">{(unlockedLabData.literature || []).length} 篇</div>
+                      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
+                        <div className="text-xs text-slate-400">📖 累計經典理論導讀</div>
+                        <div className="text-2xl font-bold font-mono text-slate-200 mt-1">{(unlockedLabData.literature || []).length} 篇</div>
                       </div>
                     </div>
                   );
@@ -1843,6 +1880,7 @@ export default function App() {
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     {[
+                      { id: 'PRODUCTION', label: `🏆 正式定案主力 (${totalProductionCount})` },
                       { id: 'ALL', label: '全部策略' },
                       { id: 'EVOLUTION', label: '🧬 核心策略演進樹' },
                       { id: 'PASSED', label: '✅ 建議上架觀察' },
@@ -1856,7 +1894,9 @@ export default function App() {
                         onClick={() => setLabCategory(cat.id)}
                         className={`px-3 py-1.5 rounded-lg border font-medium transition ${
                           labCategory === cat.id
-                            ? 'bg-purple-500/25 text-purple-200 border-purple-400/50'
+                            ? cat.id === 'PRODUCTION'
+                              ? 'bg-amber-500/25 text-amber-200 border-amber-400/60 font-bold'
+                              : 'bg-purple-500/25 text-purple-200 border-purple-400/50'
                             : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
                         }`}
                       >
@@ -1930,18 +1970,23 @@ export default function App() {
                   <div className="space-y-3">
                     {filteredLabExps.length === 0 ? (
                       <div className="bg-slate-900/80 border border-slate-800 rounded-xl py-12 text-center text-xs text-slate-400">
-                        目前篩選條件下無符合的實驗策略
+                        目前篩選條件下無符合的實驗策略（可點擊任一策略卡片上的「⭐ 設為正式定案」加入此清單）
                       </div>
                     ) : (
                       filteredLabExps.map((item, idx) => {
                         const isStock = item.type === 'stock';
                         const isOpen = !!expandedCards[idx];
+                        const isProd = isExpProduction(item);
                         const hLabel = item.hold_label || `抱${item.hold_days || 1}日`;
                         return (
                           <div
                             key={idx}
-                            className={`bg-slate-900/95 border rounded-xl p-4 transition ${
-                              item.passed ? 'border-emerald-500/40' : 'border-slate-800'
+                            className={`rounded-xl p-4 transition border ${
+                              isProd
+                                ? 'bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/25 border-amber-500/50 shadow-lg shadow-amber-950/20'
+                                : item.passed
+                                ? 'bg-slate-900/95 border-emerald-500/40'
+                                : 'bg-slate-900/95 border-slate-800'
                             }`}
                           >
                             <div
@@ -1970,14 +2015,32 @@ export default function App() {
                                   }`}>
                                     {item.direction}・{hLabel}
                                   </span>
-                                  {item.passed ? (
-                                    <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold">
-                                      ✅ 建議上架觀察
-                                    </span>
-                                  ) : (
-                                    <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[11px]">
-                                      ❌ 淘汰經驗
-                                    </span>
+
+                                  {/* 網頁端一鍵手動切換正式定案按鈕 */}
+                                  <button
+                                    type="button"
+                                    onClick={(e) => toggleExpProduction(e, item)}
+                                    title="點擊可隨時將此策略設為「正式定案主力」或取消定案（自動記憶於本機瀏覽器）"
+                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold transition cursor-pointer ${
+                                      isProd
+                                        ? 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-sm'
+                                        : 'bg-slate-800 text-slate-300 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700'
+                                    }`}
+                                  >
+                                    <Award className="w-3 h-3" />
+                                    {isProd ? '🏆 正式定案主力（點擊取消）' : '⭐ 設為正式定案'}
+                                  </button>
+
+                                  {!isProd && (
+                                    item.passed ? (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold">
+                                        ✅ 建議上架觀察
+                                      </span>
+                                    ) : (
+                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[11px]">
+                                        ❌ 淘汰經驗
+                                      </span>
+                                    )
                                   )}
                                 </div>
                                 <h3 className="text-base font-bold text-white">{item.name}</h3>
@@ -1998,6 +2061,12 @@ export default function App() {
                                   <span className="text-slate-500 block text-[10px]">勝率</span>
                                   <strong className={item.win_rate >= 54 ? 'text-rose-400' : 'text-slate-200'}>{item.win_rate}%</strong>
                                 </div>
+                                {item.payoff_ratio !== undefined && (
+                                  <div>
+                                    <span className="text-slate-500 block text-[10px]">賺賠比</span>
+                                    <strong className="text-amber-300">{item.payoff_ratio}:1</strong>
+                                  </div>
+                                )}
                                 <div>
                                   <span className="text-slate-500 block text-[10px]">{isStock ? '均報酬' : '均點數'}</span>
                                   <strong className={pctColor(isStock ? item.avg_ret : item.avg_pts)}>
