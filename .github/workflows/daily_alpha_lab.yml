@@ -76,5 +76,6 @@ jobs:
           git add public/alpha_lab_vault.json || true
           git add -f data/tx_1m_5y.parquet 2>/dev/null || true
           git add -f data/audit_trade_log.csv 2>/dev/null || true
+          git add -f data/stock_5y_cache.parquet 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & audit log" && git pull --rebase origin main && git push origin main)
