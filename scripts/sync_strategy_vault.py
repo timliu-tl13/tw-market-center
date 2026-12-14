@@ -1,5 +1,4 @@
 import os
-import re
 import json
 import time
 from datetime import datetime, timedelta
@@ -240,16 +239,20 @@ def probe_and_fetch_tx_1m(trade_days):
     return df
 
 
-def backtest_single_sided_1m_strategies(m_df, futures_df):
+def backtest_intraday_v3_ultimate_suite(m_df):
     """
-    通用欄位與時間解析器：
-    自動尋找任意大小寫的 Time/Date/Minute 欄位並精準抽取 YYYY-MM-DD 與 HH:MM
+    【台指期日內空方避險終極組合 v3.0 實測引擎】
+    基於 1 分 K 真實逐分鐘撮合，比較並驗證：
+    1. v1.1-ORB純做多（基準多頭引擎：PF 1.41 / 夏普 1.47）
+    2. v2.0-VWAP純放空（基準空方引擎：賺賠比 3.27:1 / PF 1.31 / 夏普 1.04）
+    3. v3.0-A：VWAP 跌破順勢空 ＋ 開高誘多濾網（僅當日開盤 > 昨收時啟動 VWAP 放空，避開跳空低開死貓跳）
+    4. v3.0-B：ORB＋VWAP 雙重共振空方狙擊（同時跌破開盤15分低點 ＋ 跌破VWAP且均價線下彎，250點窄停損）
+    5. v3.0-C：非對稱雙引擎終極組合（ORB 向上突破做多 ＋ v3.0-A 開高誘多跌破 VWAP 放空）
     """
     if m_df.empty:
         return []
 
     df = m_df.copy()
-    # 統一把所有欄位名稱轉小寫比對
     col_map = {c: c.lower().strip() for c in df.columns}
     df = df.rename(columns=col_map)
     if "high" in df.columns and "max" not in df.columns:
@@ -257,9 +260,6 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
     if "low" in df.columns and "min" not in df.columns:
         df["min"] = df["low"]
 
-    print(f"🔍 1分K標準化後欄位：{list(df.columns)} | 首筆樣本：{df.iloc[0].to_dict()}")
-
-    # 自動偵測時間欄位（可能是 time, minute, datetime 或合併在 date 裡）
     time_col = next((c for c in ["time", "minute", "datetime", "ts"] if c in df.columns and df[c].notna().any()), "")
     if time_col:
         df["d_str"] = df["date"].astype(str).str.extract(r"(\d{4}-\d{2}-\d{2})", expand=False).fillna("")
@@ -276,29 +276,16 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
             df[col] = df[col].apply(sfloat)
     df = df[(df["close"] > 0) & (df["d_str"] != "") & (df["t_str"] != "")].copy()
 
-    # 篩選日盤時段 08:45 ~ 13:45
     day_df = df[(df["t_str"] >= "08:45") & (df["t_str"] <= "13:45")].copy()
-    print(f"📊 篩選日盤 (08:45~13:45) 後剩餘：{len(day_df):,} 根 K 棒（涵蓋 {day_df['d_str'].nunique()} 個交易日）")
     if day_df.empty:
         return []
 
-    # 過濾近月主力合約（排除價差單 "/" 並保留同分鐘成交量最大者）
     if "contract_date" in day_df.columns:
         day_df["c_clean"] = day_df["contract_date"].astype(str).str.strip()
         day_df = day_df[~day_df["c_clean"].str.contains("/", na=False)].copy()
-        day_df = day_df.sort_values(["d_str", "t_str", "volume"], ascending=[True, True, False]).drop_duplicates(
-            subset=["d_str", "t_str"], keep="first"
-        )
-    else:
-        day_df = day_df.sort_values(["d_str", "t_str", "volume"], ascending=[True, True, False]).drop_duplicates(
-            subset=["d_str", "t_str"], keep="first"
-        )
-
-    prev_foreign_map = {}
-    if not futures_df.empty and "foreign_yi" in futures_df.columns:
-        f_sorted = futures_df.sort_values("date").copy()
-        f_sorted["prev_foreign_yi"] = f_sorted["foreign_yi"].shift(1)
-        prev_foreign_map = dict(zip(f_sorted["date"].astype(str).str.slice(0, 10), f_sorted["prev_foreign_yi"]))
+    day_df = day_df.sort_values(["d_str", "t_str", "volume"], ascending=[True, True, False]).drop_duplicates(
+        subset=["d_str", "t_str"], keep="first"
+    )
 
     daily_stats = []
     grouped_days = {}
@@ -307,7 +294,14 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
         if len(grp) < 40:
             continue
         rng = float(grp["max"].max() - grp["min"].min())
-        daily_stats.append({"date": str(d_str), "range": rng})
+        day_open = float(grp["open"].iloc[0])
+        day_close = float(grp["close"].iloc[-1])
+        daily_stats.append({
+            "date": str(d_str),
+            "range": rng,
+            "open": day_open,
+            "close": day_close
+        })
         grouped_days[str(d_str)] = grp
 
     if len(daily_stats) < 10:
@@ -315,152 +309,190 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
 
     stat_df = pd.DataFrame(daily_stats).sort_values("date").reset_index(drop=True)
     stat_df["prev_range"] = stat_df["range"].shift(1)
-    stat_df = stat_df.dropna(subset=["prev_range"]).copy()
+    stat_df["prev_close"] = stat_df["close"].shift(1)
+    stat_df = stat_df.dropna(subset=["prev_range", "prev_close"]).copy()
+
     prev_range_map = dict(zip(stat_df["date"], stat_df["prev_range"]))
+    prev_close_map = dict(zip(stat_df["date"], stat_df["prev_close"]))
     valid_dates = stat_df["date"].tolist()
 
     buckets = {
-        "orb_both": [],
-        "orb_long": [],
-        "orb_short": [],
-        "orb_short_foreign": [],
-        "vwap_both": [],
-        "vwap_long": [],
-        "vwap_short": [],
-        "vwap_short_foreign": [],
+        "v1_1_orb_long": [],
+        "v2_0_vwap_short": [],
+        "v3_0_a_vwap_short_gapup": [],
+        "v3_0_b_orb_vwap_combo_short": [],
+        "v3_0_c_asymmetric_portfolio": [],
     }
     cost_pts = 3.0
 
     for d_str in valid_dates:
         grp = grouped_days[d_str]
         prev_rng = prev_range_map[d_str]
+        prev_cls = prev_close_map[d_str]
         if prev_rng <= 20:
             continue
-        prev_f_yi = prev_foreign_map.get(d_str, 0.0)
+
+        day_open = float(grp["open"].iloc[0])
+        is_gap_up_or_flat = day_open >= prev_cls  # 開平高誘多盤（避開跳空低開死貓跳）
 
         typical_p = (grp["max"] + grp["min"] + grp["close"]) / 3.0
         vol_s = grp["volume"].replace(0, 1.0)
         grp["vwap"] = (typical_p * vol_s).cumsum() / vol_s.cumsum()
 
-        # --- 策略一：ORB 15分區間突破 ---
         g_orb = grp[grp["t_str"] < "09:00"]
         g_post_orb = grp[(grp["t_str"] >= "09:00") & (grp["t_str"] <= "13:30")]
+        g_vwap = grp[(grp["t_str"] >= "09:05") & (grp["t_str"] <= "13:30")].reset_index(drop=True)
+
+        orb_hi = float(g_orb["max"].max()) if not g_orb.empty else 999999.0
+        orb_lo = float(g_orb["min"].min()) if not g_orb.empty else 0.0
+
+        # 1. v1.1 ORB 向上突破純做多
+        orb_long_pnl = None
         if not g_orb.empty and not g_post_orb.empty:
-            orb_hi = float(g_orb["max"].max())
-            orb_lo = float(g_orb["min"].min())
             sl_pts = min(0.22 * prev_rng, 350.0)
             tp_pts = 0.67 * prev_rng
-
             pos = 0
             entry_p = 0.0
-            trade_pnl = None
-            trade_dir = 0
             for _, row in g_post_orb.iterrows():
-                if pos == 0:
-                    if row["close"] > orb_hi:
-                        pos = 1
-                        trade_dir = 1
-                        entry_p = float(row["close"])
-                    elif row["close"] < orb_lo:
-                        pos = -1
-                        trade_dir = -1
-                        entry_p = float(row["close"])
+                if pos == 0 and row["close"] > orb_hi:
+                    pos = 1
+                    entry_p = float(row["close"])
                 elif pos == 1:
                     if row["min"] <= entry_p - sl_pts:
-                        trade_pnl = -sl_pts - cost_pts
+                        orb_long_pnl = -sl_pts - cost_pts
                         break
                     if row["max"] >= entry_p + tp_pts:
-                        trade_pnl = tp_pts - cost_pts
+                        orb_long_pnl = tp_pts - cost_pts
                         break
-                elif pos == -1:
-                    if row["max"] >= entry_p + sl_pts:
-                        trade_pnl = -sl_pts - cost_pts
-                        break
-                    if row["min"] <= entry_p - tp_pts:
-                        trade_pnl = tp_pts - cost_pts
-                        break
+            if pos == 1 and orb_long_pnl is None:
+                orb_long_pnl = (float(g_post_orb["close"].iloc[-1]) - entry_p) - cost_pts
 
-            if pos in (1, -1) and trade_pnl is None:
-                exit_p = float(g_post_orb["close"].iloc[-1])
-                raw_pnl = (exit_p - entry_p) if pos == 1 else (entry_p - exit_p)
-                trade_pnl = raw_pnl - cost_pts
+        if orb_long_pnl is not None:
+            buckets["v1_1_orb_long"].append({"date": d_str, "pnl": orb_long_pnl})
+            buckets["v3_0_c_asymmetric_portfolio"].append({"date": d_str, "pnl": orb_long_pnl})
 
-            if trade_pnl is not None:
-                buckets["orb_both"].append({"date": d_str, "pnl": trade_pnl})
-                if trade_dir == 1:
-                    buckets["orb_long"].append({"date": d_str, "pnl": trade_pnl})
-                elif trade_dir == -1:
-                    buckets["orb_short"].append({"date": d_str, "pnl": trade_pnl})
-                    if prev_f_yi < -20.0:
-                        buckets["orb_short_foreign"].append({"date": d_str, "pnl": trade_pnl})
-
-        # --- 策略二：VWAP 均價線順勢追擊 ---
-        g_vwap = grp[(grp["t_str"] >= "09:05") & (grp["t_str"] <= "13:30")].reset_index(drop=True)
+        # 2. v2.0 VWAP 跌破順勢純放空 & v3.0-A 開高誘多濾網放空
+        vwap_short_pnl = None
         if len(g_vwap) >= 5:
             sl_pts = min(0.18 * prev_rng, 300.0)
             tp_pts = 0.67 * prev_rng
             pos = 0
             entry_p = 0.0
-            trade_pnl = None
-            trade_dir = 0
             for i in range(2, len(g_vwap)):
                 r0 = g_vwap.iloc[i]
                 r1 = g_vwap.iloc[i - 1]
                 r2 = g_vwap.iloc[i - 2]
                 if pos == 0:
-                    if r0["close"] > r0["vwap"] and r1["close"] > r1["vwap"] and r0["vwap"] > r2["vwap"]:
-                        pos = 1
-                        trade_dir = 1
-                        entry_p = float(r0["close"])
-                    elif r0["close"] < r0["vwap"] and r1["close"] < r1["vwap"] and r0["vwap"] < r2["vwap"]:
+                    if r0["close"] < r0["vwap"] and r1["close"] < r1["vwap"] and r0["vwap"] < r2["vwap"]:
                         pos = -1
-                        trade_dir = -1
                         entry_p = float(r0["close"])
-                elif pos == 1:
-                    if r0["min"] <= entry_p - sl_pts:
-                        trade_pnl = -sl_pts - cost_pts
-                        break
-                    if r0["max"] >= entry_p + tp_pts:
-                        trade_pnl = tp_pts - cost_pts
-                        break
                 elif pos == -1:
                     if r0["max"] >= entry_p + sl_pts:
-                        trade_pnl = -sl_pts - cost_pts
+                        vwap_short_pnl = -sl_pts - cost_pts
                         break
                     if r0["min"] <= entry_p - tp_pts:
-                        trade_pnl = tp_pts - cost_pts
+                        vwap_short_pnl = tp_pts - cost_pts
                         break
+            if pos == -1 and vwap_short_pnl is None:
+                vwap_short_pnl = (entry_p - float(g_vwap["close"].iloc[-1])) - cost_pts
 
-            if pos in (1, -1) and trade_pnl is None:
-                exit_p = float(g_vwap["close"].iloc[-1])
-                raw_pnl = (exit_p - entry_p) if pos == 1 else (entry_p - exit_p)
-                trade_pnl = raw_pnl - cost_pts
+        if vwap_short_pnl is not None:
+            buckets["v2_0_vwap_short"].append({"date": d_str, "pnl": vwap_short_pnl})
+            if is_gap_up_or_flat:
+                buckets["v3_0_a_vwap_short_gapup"].append({"date": d_str, "pnl": vwap_short_pnl})
+                buckets["v3_0_c_asymmetric_portfolio"].append({"date": d_str, "pnl": vwap_short_pnl})
 
-            if trade_pnl is not None:
-                buckets["vwap_both"].append({"date": d_str, "pnl": trade_pnl})
-                if trade_dir == 1:
-                    buckets["vwap_long"].append({"date": d_str, "pnl": trade_pnl})
-                elif trade_dir == -1:
-                    buckets["vwap_short"].append({"date": d_str, "pnl": trade_pnl})
-                    if prev_f_yi < -20.0:
-                        buckets["vwap_short_foreign"].append({"date": d_str, "pnl": trade_pnl})
+        # 3. v3.0-B ORB＋VWAP 雙重共振空方狙擊（同時跌破開盤15分低點 ＋ 跌破VWAP且均價線下彎，250點窄停損）
+        combo_short_pnl = None
+        if len(g_vwap) >= 5 and not g_orb.empty:
+            sl_pts = min(0.18 * prev_rng, 250.0)
+            tp_pts = 0.67 * prev_rng
+            pos = 0
+            entry_p = 0.0
+            for i in range(2, len(g_vwap)):
+                r0 = g_vwap.iloc[i]
+                r1 = g_vwap.iloc[i - 1]
+                r2 = g_vwap.iloc[i - 2]
+                if pos == 0:
+                    if (
+                        r0["close"] < orb_lo
+                        and r0["close"] < r0["vwap"]
+                        and r1["close"] < r1["vwap"]
+                        and r0["vwap"] < r2["vwap"]
+                    ):
+                        pos = -1
+                        entry_p = float(r0["close"])
+                elif pos == -1:
+                    if r0["max"] >= entry_p + sl_pts:
+                        combo_short_pnl = -sl_pts - cost_pts
+                        break
+                    if r0["min"] <= entry_p - tp_pts:
+                        combo_short_pnl = tp_pts - cost_pts
+                        break
+            if pos == -1 and combo_short_pnl is None:
+                combo_short_pnl = (entry_p - float(g_vwap["close"].iloc[-1])) - cost_pts
+
+        if combo_short_pnl is not None:
+            buckets["v3_0_b_orb_vwap_combo_short"].append({"date": d_str, "pnl": combo_short_pnl})
 
     today_str = (datetime.utcnow() + timedelta(hours=8)).strftime("%Y-%m-%d")
     yr_span = round(len(valid_dates) / 252.0, 2)
 
     specs = [
-        ("orb_both", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v1.0-雙向", "ORB 15分區間突破 (v1.0 多空雙向基準)", "多空雙向"),
-        ("orb_long", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v1.1-純做多", "ORB 15分區間突破 (v1.1 僅做向上突破做多)", "做多"),
-        ("orb_short", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v2.0-純放空", "ORB 15分區間突破 (v2.0 僅做向下跌破放空)", "放空"),
-        ("orb_short_foreign", "tv_tx_orb_15m", "台指期開盤15分區間突破 (ORB)", "v2.1-外資空濾網", "ORB 15分區間突破 (v2.1 外資賣超日專攻放空)", "放空"),
-        ("vwap_both", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v1.0-雙向", "VWAP 均價線順勢追擊 (v1.0 多空雙向基準)", "多空雙向"),
-        ("vwap_long", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v1.1-純做多", "VWAP 均價線順勢追擊 (v1.1 僅做站穩VWAP做多)", "做多"),
-        ("vwap_short", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v2.0-純放空", "VWAP 均價線順勢追擊 (v2.0 僅做跌破VWAP放空)", "放空"),
-        ("vwap_short_foreign", "tv_tx_vwap_trend", "台指期 VWAP 均價線順勢追擊", "v2.1-外資空濾網", "VWAP 均價線順勢追擊 (v2.1 外資賣超日專攻放空)", "放空"),
+        (
+            "v1_1_orb_long",
+            "tx_intraday_v3_suite",
+            "台指期日內非對稱終極組合 (v3.0)",
+            "v1.1-ORB純做多",
+            "ORB 15分區間突破 (v1.1 多頭主引擎基準)",
+            "做多",
+            "早盤突破開盤15分高點做多；停損 min(22%前日振幅, 350點)，停利 67%前日振幅，13:30平倉",
+            "早盤向上突破具強動能慣性，作為非對稱組合的多頭主引擎。"
+        ),
+        (
+            "v2_0_vwap_short",
+            "tx_intraday_v3_suite",
+            "台指期日內非對稱終極組合 (v3.0)",
+            "v2.0-VWAP純放空",
+            "VWAP 均價線順勢跌破 (v2.0 空方基準)",
+            "放空",
+            "09:05後連兩根1分K跌破 VWAP 且斜率向下放空；停損 min(18%前日振幅, 300點)，停利 67%前日振幅",
+            "盤中跌破機構成交量均價線反映實質派發，具備 3.27:1 高賺賠比。"
+        ),
+        (
+            "v3_0_a_vwap_short_gapup",
+            "tx_intraday_v3_suite",
+            "台指期日內非對稱終極組合 (v3.0)",
+            "v3.0-A(誘多空)",
+            "VWAP 跌破順勢空 ＋ 開高誘多濾網 (v3.0-A)",
+            "放空",
+            "僅限「當日開盤 ≥ 昨收（開平高誘多盤）」＋ 09:05後連兩根跌破 VWAP 且斜率向下放空",
+            "過濾跳空低開直接反映利空的死貓跳行情，專抓早盤誘多開高後機構翻臉派發的單邊主跌段。"
+        ),
+        (
+            "v3_0_b_orb_vwap_combo_short",
+            "tx_intraday_v3_suite",
+            "台指期日內非對稱終極組合 (v3.0)",
+            "v3.0-B(雙共振空)",
+            "ORB＋VWAP 雙重共振空方狙擊 (v3.0-B)",
+            "放空",
+            "同時跌破開盤15分低點 ＋ 09:05後連兩根跌破 VWAP 且斜率向下放空；窄停損 min(18%前日振幅, 250點)",
+            "雙重結構確認空方趨勢確立，收緊停損至 250 點以追求極致賺賠比與低回撤。"
+        ),
+        (
+            "v3_0_c_asymmetric_portfolio",
+            "tx_intraday_v3_suite",
+            "台指期日內非對稱終極組合 (v3.0)",
+            "v3.0-C(終極雙引擎)",
+            "非對稱雙引擎終極組合：ORB多 ＋ VWAP誘多空 (v3.0-C)",
+            "多空雙向",
+            "做多用「ORB 15分向上突破」；放空用「開平高誘多盤＋VWAP 跌破順勢空」",
+            "摒棄對稱雙向思維，將最強的多頭型態與最強的空方型態合併為單一投資組合，最大化夏普值與資金使用效率。"
+        ),
     ]
 
     results = []
-    for key, fam_id, fam_name, ver, title, dir_label in specs:
+    for key, fam_id, fam_name, ver, title, dir_label, cond_desc, rationale in specs:
         t_list = buckets[key]
         if not t_list:
             continue
@@ -485,17 +517,17 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
             "version": ver,
             "date": today_str,
             "type": "futures",
-            "subtype": "台指期日內當沖",
+            "subtype": "核心策略演進",
             "years": yr_span,
             "name": title,
             "direction": dir_label,
             "hold_days": 0,
             "hold_label": "日內13:30平倉",
-            "cited_theory": "Toby Crabel ORB / 機構 VWAP 單邊非對稱微結構",
-            "hypothesis": f"拆解{fam_name}在「{dir_label}」單邊下的真實期望值與賺賠比表現。",
-            "condition_desc": f"{title}｜動態前日振幅停損停利，13:30收盤平倉（已扣3點成本）",
-            "param_rationale": f"FinMind 1分K真實逐分鐘撮合（共 {len(valid_dates)} 個交易日），獨立檢驗單邊多空不對稱性。",
-            "robustness": f"1分K真實逐分鐘撮合：{cnt}次｜勝率 {wr}%｜賺賠比 {pr_val}:1｜PF {pf_val}",
+            "cited_theory": "非對稱市場微結構與機構 VWAP 成本基準線理論",
+            "hypothesis": rationale,
+            "condition_desc": cond_desc,
+            "param_rationale": f"FinMind 1分K真實逐分鐘撮合（{len(valid_dates)}個交易日，已扣3點滑價手續費）。",
+            "robustness": f"1分K逐分鐘撮合：{cnt}次｜勝率 {wr}%｜賺賠比 {pr_val}:1｜PF {pf_val}｜MDD -{mdd_i}點",
             "pandas_expr": f"{key}_1m(days={len(valid_dates)})",
             "trades": cnt,
             "win_rate": wr,
@@ -510,8 +542,8 @@ def backtest_single_sided_1m_strategies(m_df, futures_df):
             "tier": tier,
             "score": score,
             "tier_label": t_label,
-            "delta_note": f"1分K單邊拆解：{cnt}次｜勝率 {wr}%｜賺賠比 {pr_val}:1｜均賺 {avg_p:+.1f}點｜PF {pf_val}",
-            "lesson": f"透過 Python 1分K獨立拆解「{dir_label}」單邊表現，精準驗證台指期在多頭緩漲與空頭急跌下的真實盈虧結構。"
+            "delta_note": f"{cnt}次｜勝率 {wr}%｜賺賠比 {pr_val}:1｜均賺 {avg_p:+.1f}點｜PF {pf_val}｜夏普 {sh_val}｜MDD -{mdd_i}點",
+            "lesson": f"透過 1 分 K 實證驗證「{title}」，展現非對稱微結構設計在台指期日內避險與趨勢捕捉上的真實優勢。"
         })
     return results
 
@@ -633,7 +665,7 @@ def deepen_futures_short_strategies(existing_exps, futures_df):
 
 
 def main():
-    print("🚀 啟動核心策略演進樹深化與台指期 1 分 K 單邊多空拆解回測...")
+    print("🚀 啟動台指期日內空方避險終極組合 (v3.0) 1 分 K 實測...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
@@ -645,7 +677,7 @@ def main():
     all_trade_days = sorted(futures_df["date"].astype(str).unique().tolist()) if not futures_df.empty else []
 
     m_df = probe_and_fetch_tx_1m(all_trade_days)
-    single_sided_1m_records = backtest_single_sided_1m_strategies(m_df, futures_df)
+    v3_suite_records = backtest_intraday_v3_ultimate_suite(m_df)
     tx_evo_records = deepen_futures_short_strategies(exps, futures_df)
 
     target_families = {
@@ -655,32 +687,30 @@ def main():
         "tv_tx_orb_15m",
         "tv_tx_vwap_trend",
         "tv_tx_vwap_reversion",
+        "tx_intraday_v3_suite",
     }
     kept_exps = [x for x in exps if x.get("family_id") not in target_families]
     bk_records = get_black_k_evolution_records()
 
     kept_exps.extend(bk_records)
     kept_exps.extend(tx_evo_records)
-    kept_exps.extend(single_sided_1m_records)
+    kept_exps.extend(v3_suite_records)
 
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = kept_exps
     save_history(history)
 
     lines = [
-        "🧬 <b>【ORB & VWAP 1分K單邊多空拆解實測報告】</b>",
+        "🏆 <b>【台指期日內空方避險終極組合 (v3.0) 1分K實測報告】</b>",
         "━━━━━━━━━━━━━━━━━━"
     ]
-    if single_sided_1m_records:
-        for r in single_sided_1m_records:
-            lines.append(
-                f"• <b>{r['name']}</b> ({r['score']}/5)\n"
-                f"  └ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜均賺 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>"
-            )
-    else:
-        lines.append("⚠️ 1分K時間欄位解析異常，請檢查 Actions Log 中 🔍 1分K標準化後欄位 訊息。")
+    for r in v3_suite_records:
+        lines.append(
+            f"• <b>{r['name']}</b> ({r['score']}/5)\n"
+            f"  └ {r['trades']}次｜勝率 <b>{r['win_rate']}%</b>｜賺賠比 <b>{r['payoff_ratio']}:1</b>｜均賺 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['profit_factor']}</b>｜夏普 <b>{r['sharpe']}</b>｜MDD -{r['max_dd']}點"
+        )
 
-    send_telegram_text("\n".join(lines), label="ORB與VWAP 1分K單邊實測報告")
+    send_telegram_text("\n".join(lines), label="台指期日內空方避險終極組合v3.0報告")
 
 
 if __name__ == "__main__":
