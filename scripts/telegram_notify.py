@@ -108,6 +108,10 @@ def run_intraday_black_k_alert():
     state = load_notify_state()
     event_name = os.environ.get("GITHUB_EVENT_NAME", "")
 
+    if event_name != "workflow_dispatch" and (now_tw.hour > 9 or (now_tw.hour == 9 and now_tw.minute > 45)):
+        print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 已超過 09:45 早盤最佳時段，自動略過不發過期點名。")
+        return
+    
     if event_name != "workflow_dispatch" and state.get("last_intraday_date") == today_str:
         print(f"⏭️ {today_str} 早盤 09:15 點名已推播過，自動跳過。")
         return
