@@ -492,7 +492,7 @@ def resolve_available_gemini_models():
 
     excluded_keywords = (
         "tts", "audio", "image", "vision", "embedding",
-        "robotics", "computer-use", "aqa", "gemini-2.", "gemini-1."
+        "robotics", "computer-use", "aqa", "gemini-2.", "gemini-1.", "lite"
     )
     discovered = []
     try:
@@ -514,8 +514,8 @@ def resolve_available_gemini_models():
 
     priority_candidates = [
         "gemini-3.8-flash",
-        "gemini-3.8-pro",
         "gemini-flash-latest",
+        "gemini-3.8-pro",
         "gemini-pro-latest"
     ]
     ordered = []
@@ -530,7 +530,7 @@ def resolve_available_gemini_models():
             ordered.append(d)
 
     if not ordered:
-        ordered = ["gemini-3.8-flash", "gemini-flash-latest", "gemini-pro-latest"]
+        ordered = ["gemini-flash-latest", "gemini-pro-latest"]
 
     _CACHED_MODELS = ordered[:4]
     return _CACHED_MODELS
@@ -553,7 +553,7 @@ def call_gemini_json(prompt):
         }
         for attempt in range(4):
             try:
-                r = requests.post(url, json=payload, timeout=65)
+                r = requests.post(url, json=payload, timeout=75)
                 if r.status_code == 200:
                     data = r.json()
                     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
@@ -563,11 +563,13 @@ def call_gemini_json(prompt):
                 if r.status_code == 404:
                     break
                 if r.status_code in (429, 500, 502, 503, 504):
-                    time.sleep(5 * (attempt + 1))
+                    wait_sec = 10 * (attempt + 1)
+                    print(f"⚠️ {model_name} 暫時忙碌 ({r.status_code})，等待 {wait_sec} 秒後重試...")
+                    time.sleep(wait_sec)
                     continue
             except Exception as e:
                 last_err = f"[{model_name}] {str(e)}"
-            time.sleep(3)
+            time.sleep(4)
     raise RuntimeError(f"Gemini API 呼叫失敗: {last_err}")
 
 
@@ -1057,48 +1059,57 @@ def run_daily():
     save_history(history)
     print(f"📖 今日完成研讀 {len(new_lit)} 則新經典量化文獻（累計 {len(past_literature)} 篇，已斷點存檔）")
 
-    # 步驟 2：個股實驗並立即斷點存檔
+    # 步驟 2：個股實驗並立即斷點存檔（單項 API 滿載時優雅跳過，不影響整體提交）
     universe = get_stock_universe()
     stock_df = build_stock_dataset(universe, start_5y, today_str)
     stock_res = None
     if not stock_df.empty:
-        stock_res = design_and_backtest_stock(stock_df, past_titles, past_literature, profile_text)
-        if stock_res:
-            stock_res["date"] = today_str
-            past_experiments.append(stock_res)
-            past_titles.append(f"stock: {stock_res['name']} ({stock_res['pandas_expr']})")
-            history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
-            history["experiments"] = past_experiments
-            save_history(history)
-            print(f"📈 [1/3 個股實驗完成] {stock_res['name']} | {stock_res['tier_label']}")
+        try:
+            stock_res = design_and_backtest_stock(stock_df, past_titles, past_literature, profile_text)
+            if stock_res:
+                stock_res["date"] = today_str
+                past_experiments.append(stock_res)
+                past_titles.append(f"stock: {stock_res['name']} ({stock_res['pandas_expr']})")
+                history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+                history["experiments"] = past_experiments
+                save_history(history)
+                print(f"📈 [1/3 個股實驗完成] {stock_res['name']} | {stock_res['tier_label']}")
+        except Exception as e:
+            print(f"⚠️ 個股實驗暫時跳過（API 忙碌或異常）：{e}")
 
     # 步驟 3：台指期波段與短線放空實驗並立即斷點存檔
     futures_df, has_1m = build_futures_dataset(start_5y, today_str)
     fut_swing_res = None
     fut_short_res = None
     if not futures_df.empty:
-        fut_swing_res = design_and_backtest_futures(
-            futures_df, past_titles, past_literature, profile_text, mode="swing", has_1m=has_1m
-        )
-        if fut_swing_res:
-            fut_swing_res["date"] = today_str
-            past_experiments.append(fut_swing_res)
-            past_titles.append(f"futures/swing: {fut_swing_res['name']} ({fut_swing_res['pandas_expr']})")
-            history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
-            history["experiments"] = past_experiments
-            save_history(history)
-            print(f"🌊 [2/3 台指期波段放空完成] {fut_swing_res['name']} | {fut_swing_res['tier_label']}")
+        try:
+            fut_swing_res = design_and_backtest_futures(
+                futures_df, past_titles, past_literature, profile_text, mode="swing", has_1m=has_1m
+            )
+            if fut_swing_res:
+                fut_swing_res["date"] = today_str
+                past_experiments.append(fut_swing_res)
+                past_titles.append(f"futures/swing: {fut_swing_res['name']} ({fut_swing_res['pandas_expr']})")
+                history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+                history["experiments"] = past_experiments
+                save_history(history)
+                print(f"🌊 [2/3 台指期波段放空完成] {fut_swing_res['name']} | {fut_swing_res['tier_label']}")
+        except Exception as e:
+            print(f"⚠️ 台指期波段實驗暫時跳過（API 忙碌或異常）：{e}")
 
-        fut_short_res = design_and_backtest_futures(
-            futures_df, past_titles, past_literature, profile_text, mode="short_term", has_1m=has_1m
-        )
-        if fut_short_res:
-            fut_short_res["date"] = today_str
-            past_experiments.append(fut_short_res)
-            history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
-            history["experiments"] = past_experiments
-            save_history(history)
-            print(f"⚡ [3/3 台指期短線放空完成] {fut_short_res['name']} | {fut_short_res['tier_label']}")
+        try:
+            fut_short_res = design_and_backtest_futures(
+                futures_df, past_titles, past_literature, profile_text, mode="short_term", has_1m=has_1m
+            )
+            if fut_short_res:
+                fut_short_res["date"] = today_str
+                past_experiments.append(fut_short_res)
+                history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+                history["experiments"] = past_experiments
+                save_history(history)
+                print(f"⚡ [3/3 台指期短線放空完成] {fut_short_res['name']} | {fut_short_res['tier_label']}")
+        except Exception as e:
+            print(f"⚠️ 台指期短線實驗暫時跳過（API 忙碌或異常）：{e}")
 
     if new_lit or stock_res or fut_swing_res or fut_short_res:
         send_daily_report(
