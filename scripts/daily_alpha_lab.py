@@ -928,17 +928,46 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 
 def send_telegram_text(msg_text, label="日報"):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
-        print("⚠️ 未設定 Telegram Token 或 Chat ID，跳過推播。")
-        return
+        print(f"⚠️ 未設定 Telegram Token 或 Chat ID，跳過推播 [{label}]。")
+        return False
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
-    try:
-        r = requests.post(url, json={"chat_id": TG_CHAT_ID, "text": msg_text, "parse_mode": "HTML"}, timeout=20)
-        if r.status_code == 200:
-            print(f"📨 Telegram {label}發送成功！")
-        else:
-            print(f"⚠️ Telegram {label}發送失敗: {r.text}")
-    except Exception as e:
-        print(f"⚠️ Telegram {label}發送異常: {e}")
+    safe_html = (
+        msg_text.replace("<b>", "__B_OPEN__")
+        .replace("</b>", "__B_CLOSE__")
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("__B_OPEN__", "<b>")
+        .replace("__B_CLOSE__", "</b>")
+    )
+    for chunk in [safe_html[i:i + 3800] for i in range(0, len(safe_html), 3800)]:
+        payload = {
+            "chat_id": TG_CHAT_ID,
+            "text": chunk,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True
+        }
+        sent = False
+        for attempt in range(3):
+            try:
+                r = requests.post(url, json=payload, timeout=20)
+                if r.status_code == 200:
+                    sent = True
+                    break
+                if r.status_code == 400 and "parse entities" in r.text:
+                    plain_text = chunk.replace("<b>", "").replace("</b>", "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                    r2 = requests.post(url, json={"chat_id": TG_CHAT_ID, "text": plain_text, "disable_web_page_preview": True}, timeout=20)
+                    if r2.status_code == 200:
+                        sent = True
+                        break
+                print(f"⚠️ Telegram [{label}] 發送失敗: {r.text[:140]}")
+            except Exception as e:
+                print(f"⚠️ Telegram [{label}] 發送異常: {e}")
+            time.sleep(3)
+        if not sent:
+            return False
+    print(f"📨 Telegram {label}發送成功！")
+    return True
 
 
 def format_futures_card(res, title_prefix):
