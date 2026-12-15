@@ -10,6 +10,16 @@ import pandas as pd
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
+# ==============================================================================
+# FinMind 方案設定：Sponsor ($999/月)
+# - 每小時 API 請求上限：6,000 次/小時
+# - 支援完整即時無延遲基本面（單月營收/財報）、三大法人、融資券、分點日報與分鐘K
+# ==============================================================================
+FINMIND_PLAN = "Sponsor"
+FINMIND_HOURLY_QUOTA = 6000
+MAX_API_CALLS_PER_RUN = 3500
+SCAN_TOP_N_STOCKS = 400
+
 FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 OUTPUT_PATH = "public/market_dashboard_data.json"
@@ -23,7 +33,6 @@ HEADERS = {
 }
 
 API_CALL_COUNT = 0
-MAX_API_CALLS_PER_RUN = 480
 
 
 def sfloat(val, default=0.0):
@@ -75,9 +84,9 @@ def fetch_finmind(dataset, data_id="", start_date="", end_date="", ignore_budget
                 return pd.DataFrame(data.get("data", []))
             msg = str(data.get("msg", ""))
             if "limit" in msg.lower():
-                print("⚠️ FinMind 達到每小時請求上限，保留預算給後續存檔。")
-                API_CALL_COUNT = MAX_API_CALLS_PER_RUN
-                return pd.DataFrame()
+                print("⚠️ FinMind 暫時觸發頻率保護，暫停 15 秒後重試...")
+                time.sleep(15)
+                continue
             return pd.DataFrame()
         except Exception:
             time.sleep(2)
@@ -135,22 +144,25 @@ def check_news_anti_trap(code, name):
         return []
 
 
-def fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev):
-    """直接向 FinMind 查詢全市場最新單月營收（支援雲端機房 IP，1 次請求取回全市場）"""
-    # 往前推 45 天確保涵蓋最新申報期（每月 1~10 號公告上月營收）
-    query_start = (now_tw - timedelta(days=45)).strftime("%Y-%m-%d")
-    df_rev = fetch_finmind("TaiwanStockMonthRevenue", start_date=query_start, ignore_budget=True)
+def fetch_sponsor_monthly_revenue(stocks_map, now_tw, existing_rev):
+    """發揮 FinMind Sponsor 方案權限：分段精準抓取最新申報期、上月與去年同月營收，避免單次筆數截斷"""
+    end_str = now_tw.strftime("%Y-%m-%d")
+    # 1. 精準抓取近 75 天全市場最新公告營收（完整涵蓋最新一期 2026-11 與前一期 2026-10）
+    recent_start = (now_tw - timedelta(days=75)).strftime("%Y-%m-%d")
+    df_recent = fetch_finmind("TaiwanStockMonthRevenue", start_date=recent_start, end_date=end_str, ignore_budget=True)
 
-    # 若 45 天內因假期或延遲無資料，放寬至 75 天再查一次
-    if df_rev.empty:
-        query_start_75 = (now_tw - timedelta(days=75)).strftime("%Y-%m-%d")
-        df_rev = fetch_finmind("TaiwanStockMonthRevenue", start_date=query_start_75, ignore_budget=True)
+    # 2. 精準抓取去年同月公告區間，用來計算精準 YoY%
+    yoy_start = (now_tw - timedelta(days=405)).strftime("%Y-%m-%d")
+    yoy_end = (now_tw - timedelta(days=330)).strftime("%Y-%m-%d")
+    df_yoy = fetch_finmind("TaiwanStockMonthRevenue", start_date=yoy_start, end_date=yoy_end, ignore_budget=True)
 
-    if df_rev.empty:
+    frames = [d for d in [df_recent, df_yoy] if not d.empty]
+    if not frames:
         print("⚠️ FinMind 單月營收暫無回傳資料，保留既有紀錄。")
         return existing_rev
 
-    # 載入本地 5 年歷史營收最大月營收基準（用來判定是否創歷史新高 ATH）
+    df_rev = pd.concat(frames, ignore_index=True)
+
     hist_max_map = {}
     if os.path.exists(REV_CACHE_PATH):
         try:
@@ -179,22 +191,25 @@ def fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev):
     target_ym_str = f"{target_y}-{target_m:02d}"
 
     prev_ym_num = (target_y - 1) * 100 + 12 if target_m == 1 else target_y * 100 + (target_m - 1)
-    prev_m_map = df_rev[df_rev["ym_val"] == prev_ym_num].set_index("code")["rev_ntd"].to_dict()
+    last_y_num = (target_y - 1) * 100 + target_m
 
-    # 去年同月營收（再往前抓 13 個月補齊 YoY 計算基準）
-    yoy_start = (now_tw - timedelta(days=410)).strftime("%Y-%m-%d")
-    yoy_end = (now_tw - timedelta(days=330)).strftime("%Y-%m-%d")
-    df_last_y = fetch_finmind("TaiwanStockMonthRevenue", start_date=yoy_start, end_date=yoy_end, ignore_budget=True)
-    last_y_map = {}
-    if not df_last_y.empty:
-        df_last_y["code"] = df_last_y["stock_id"].astype(str).str.strip()
-        df_last_y["rev_ntd"] = df_last_y["revenue"].apply(sfloat)
-        df_last_y["ym_val"] = df_last_y["revenue_year"].apply(sint) * 100 + df_last_y["revenue_month"].apply(sint)
-        last_y_num = (target_y - 1) * 100 + target_m
-        last_y_map = df_last_y[df_last_y["ym_val"] == last_y_num].set_index("code")["rev_ntd"].to_dict()
+    prev_m_map = (
+        df_rev[df_rev["ym_val"] == prev_ym_num]
+        .sort_values("ann_date")
+        .drop_duplicates("code", keep="last")
+        .set_index("code")["rev_ntd"]
+        .to_dict()
+    )
+    last_y_map = (
+        df_rev[df_rev["ym_val"] == last_y_num]
+        .sort_values("ann_date")
+        .drop_duplicates("code", keep="last")
+        .set_index("code")["rev_ntd"]
+        .to_dict()
+    )
 
     curr_df = df_rev[df_rev["ym_val"] == latest_ym_num].sort_values("ann_date").drop_duplicates("code", keep="last")
-    latest_ann_date = str(curr_df["ann_date"].max()) if not curr_df.empty else now_tw.strftime("%Y-%m-%d")
+    latest_ann_date = str(curr_df["ann_date"].max()) if not curr_df.empty else end_str
 
     rev_records = []
     rev_stock_map = {}
@@ -264,7 +279,7 @@ def fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev):
         reverse=True
     )[:25]
 
-    print(f"💰 FinMind 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_df)} 檔！")
+    print(f"💰 FinMind [{FINMIND_PLAN}] 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_df)} 檔｜MoM榜 {len(top_mom)} 檔｜YoY榜 {len(top_yoy)} 檔！")
     return {
         "target_ym": target_ym_str,
         "latest_ann_date": latest_ann_date,
@@ -387,7 +402,7 @@ def update_pick_performance_tracker(latest_date, stocks_map, active_v7):
 
 
 def main():
-    print("🚀 啟動台股多空戰情指揮中心全自動爬蟲（官方OpenAPI月營收＋新聞防雷＋實盤績效追蹤）...")
+    print(f"🚀 啟動台股多空戰情指揮中心全自動爬蟲（FinMind {FINMIND_PLAN} 方案｜額度 {FINMIND_HOURLY_QUOTA}/hr）...")
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_cal_str = (now_tw - timedelta(days=120)).strftime("%Y-%m-%d")
@@ -664,7 +679,7 @@ def main():
     # 10. 投信連買認養清單 & 投信剛買
     fresh_candidates = []
     streak_candidates = []
-    sorted_it_buyers = sorted(today_it_buyers, key=lambda x: x[1], reverse=True)[:45]
+    sorted_it_buyers = sorted(today_it_buyers, key=lambda x: x[1], reverse=True)[:80]
 
     for code, today_lots in sorted_it_buyers:
         st = stocks_map[code]
@@ -825,18 +840,18 @@ def main():
                 m_top_liq = sorted(gainers, key=lambda x: x["m_curr"], reverse=True)[:25]
                 m_bot_liq = sorted(losers, key=lambda x: x["m_curr"])[:25]
 
-    # 14. 主力分點深度掃描（精準鎖定成交金額前 150 大活躍股）
+    # 14. 主力分點深度掃描（Sponsor 方案：涵蓋全市場前 400 大活躍股）
     candidate_list = sorted(
         [
             s for s in stocks_map.values()
-            if s["v"] > 1500 and s["amt_yi"] >= 1.0
+            if s["v"] > 1000 and s["amt_yi"] >= 0.5
             and not s["c"].startswith(("28", "58", "60"))
         ],
         key=lambda x: x["amt_yi"],
         reverse=True
     )
-    scan_targets = candidate_list[:150]
-    print(f"📊 流動性合格共 {len(candidate_list)} 檔，本次高效掃描前 {len(scan_targets)} 大活躍股...")
+    scan_targets = candidate_list[:SCAN_TOP_N_STOCKS]
+    print(f"📊 流動性合格共 {len(candidate_list)} 檔，Sponsor 方案本次完整掃描前 {len(scan_targets)} 檔...")
 
     actual_chip_date = ""
     for d_test in reversed(recent_5_days):
@@ -856,7 +871,7 @@ def main():
         target_5_days = [d for d in recent_5_days if d <= actual_chip_date][-5:]
         for st in scan_targets:
             if API_CALL_COUNT >= MAX_API_CALLS_PER_RUN:
-                print(f"⚠️ 已達單次 API 安全預算 ({API_CALL_COUNT})，提前完成分點掃描 ({len(v7_stocks)} 檔)。")
+                print(f"⚠️ 已達單次執行預算 ({API_CALL_COUNT})，完成分點掃描 ({len(v7_stocks)} 檔)。")
                 break
 
             code, vol, close_p, open_p, chg_pct = st["c"], st["v"], st["p"], st["o"], st["chg"]
@@ -1008,11 +1023,11 @@ def main():
                 "sc": sc, "adv": adv, "news_risk": []
             })
 
-    # 對打黑 K 候選前 25 檔執行「應用 2：突發利多新聞防雷掃描」
+    # 對打黑 K 候選前 30 檔執行突發利多新聞防雷掃描
     black_k_top = sorted(
         [x for x in v7_stocks if x["d1"] > -15.0 and x["chg"] >= -2.0 and 1 <= x["bs"] <= 3],
         key=lambda x: (-x["vr1"], x["sc"])
-    )[:25]
+    )[:30]
     for item in black_k_top:
         risks = check_news_anti_trap(item["c"], item["n"])
         if risks:
@@ -1059,7 +1074,7 @@ def main():
         except Exception as e:
             print(f"⚠️ 細產業週月報酬計算警告: {e}")
 
-    # 16. 單月營收全市場追蹤（直接向證交所與櫃買中心官方 OpenAPI 抓取，1 秒全市場完成）
+    # 16. 單月營收全市場追蹤（Sponsor 方案分段精準查詢）
     existing_rev = existing_data.get("monthly_revenue", {
         "target_ym": "",
         "latest_ann_date": "",
@@ -1072,12 +1087,12 @@ def main():
         "top_yoy": [],
         "stock_map": {}
     })
-    monthly_revenue = fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev)
+    monthly_revenue = fetch_sponsor_monthly_revenue(stocks_map, now_tw, existing_rev)
 
     active_v7 = v7_stocks if len(v7_stocks) > 0 else existing_data.get("v7_stocks", [])
     v7_trade_date = actual_chip_date if len(v7_stocks) > 0 else existing_data.get("v7_trade_date", latest_date)
 
-    # 應用 8：更新歷史選股 T+1 / T+3 真實績效自動追蹤榜
+    # 更新歷史選股 T+1 / T+3 真實績效自動追蹤榜
     pick_tracker = update_pick_performance_tracker(latest_date, stocks_map, active_v7)
 
     sd_breakout = sorted(
@@ -1130,7 +1145,7 @@ def main():
     os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
     with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"🎉 更新完成！大盤基準日: {latest_date} | 籌碼基準日: {v7_trade_date} | API總請求: {API_CALL_COUNT}")
+    print(f"🎉 更新完成！大盤基準日: {latest_date} | 籌碼基準日: {v7_trade_date} | API總請求: {API_CALL_COUNT} / {FINMIND_HOURLY_QUOTA}")
 
 
 if __name__ == "__main__":
