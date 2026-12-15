@@ -2,8 +2,8 @@ name: Daily Market Command Center Update
 
 on:
   schedule:
-    # 1. 早盤 09:15 (UTC 01:15)：盤中打黑K v5.0 預估量縮即時點名推播
-    - cron: '15 1 * * 1-5'
+    # 1. 早盤 09:05 (UTC 01:05)：提前排隊，捕捉 09:15~09:30 打黑K v5.0 預估量縮點名
+    - cron: '5 1 * * 1-5'
     # 2. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日打黑K勝率
     - cron: '15 8 * * 1-5'
     # 3. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收
@@ -38,9 +38,11 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          HOUR_UTC=$(date -u +%H)
-          if [ "$HOUR_UTC" = "01" ] || [ "$HOUR_UTC" = "02" ]; then
-            python -u scripts/telegram_notify.py intraday
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            HOUR_UTC=$(date -u +%H)
+            if [ "$HOUR_UTC" = "01" ]; then
+              python -u scripts/telegram_notify.py intraday
+            fi
           fi
 
       - name: Run Cloud Spider (Post-Market & Revenue)
@@ -48,7 +50,7 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
           HOUR_UTC=$(date -u +%H)
-          if [ "$HOUR_UTC" != "01" ] && [ "$HOUR_UTC" != "02" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$HOUR_UTC" != "01" ]; then
             python -u scripts/fetch_cloud_chip_data.py
           fi
 
@@ -60,7 +62,7 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR_UTC=$(date -u +%H)
-          if [ "$HOUR_UTC" != "01" ] && [ "$HOUR_UTC" != "02" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$HOUR_UTC" != "01" ]; then
             python -u scripts/telegram_notify.py verify
           fi
           if [ "$HOUR_UTC" = "14" ] || [ "$HOUR_UTC" = "15" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -72,7 +74,7 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           mkdir -p data public
-          git add public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json data/monthly_revenue_5y.parquet data/pick_track_history.json || true
+          git add -f public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json data/monthly_revenue_5y.parquet data/pick_track_history.json 2>/dev/null || true
           git commit -m "Auto-update market data, revenue & performance tracker" || exit 0
           git pull --rebase origin main || true
           git push origin main
