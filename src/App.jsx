@@ -508,7 +508,7 @@ export default function App() {
     { id: 'sector', label: '技術突破', icon: Layers },
     { id: 'rev', label: '單月營收', icon: Coins },
     { id: 'lab', label: unlockedLabData ? '🔓 策略實驗室' : '🔒 策略實驗室', icon: FlaskConical },
-    { id: 'risk', label: isVaultUnlocked ? '🛡️ 部位與覆盤' : '🔒 部位與覆盤', icon: ShieldAlert }
+    { id: 'risk', label: isVaultUnlocked ? '部位表' : '🔒 部位表', icon: ShieldAlert }
   ];
 
   const monthStrongList = (data.m_top_liq || []).filter((s) => Number(s.amt_yi) >= 0.5 && Number(s.m_curr) > 0).slice(0, 25);
