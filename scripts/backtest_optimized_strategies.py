@@ -182,8 +182,14 @@ def run_optimized_backtests():
         sdf["month"] = sdf["dt_obj"].dt.month
         sdf["day"] = sdf["dt_obj"].dt.day
         sdf["ret_20d"] = (sdf["close"] / sdf.groupby("code")["close"].shift(20) - 1.0) * 100
-        # 計算 10 日平均真實波幅百分比 (ATR%)，用於過濾過度妖股
-        sdf["daily_amp_pct"] = (sdf["high"] - sdf["low"]) / sdf["close"].shift(1).replace(0, np.nan) * 100
+
+        # 計算 10 日平均真實波幅百分比 (ATR%)，相容 max/min 欄位命名
+        if "max" in sdf.columns and "min" in sdf.columns:
+            sdf["daily_amp_pct"] = (sdf["max"] - sdf["min"]) / sdf["close"].shift(1).replace(0, np.nan) * 100
+        elif "high" in sdf.columns and "low" in sdf.columns:
+            sdf["daily_amp_pct"] = (sdf["high"] - sdf["low"]) / sdf["close"].shift(1).replace(0, np.nan) * 100
+        else:
+            sdf["daily_amp_pct"] = sdf["ret_1d"].abs() * 1.4
         sdf["atr10_pct"] = sdf.groupby("code")["daily_amp_pct"].transform(lambda s: s.rolling(10).mean()).fillna(3.0)
 
         # 1. Wave_Long 波段多頭演進樹 (v1.0 -> v2.0 -> v3.0 完整波動率濾網進化版)
