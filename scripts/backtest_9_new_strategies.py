@@ -201,6 +201,7 @@ def run_batch_9_strategies():
         sdf["month"] = sdf["dt_obj"].dt.month
         sdf["day"] = sdf["dt_obj"].dt.day
         sdf["ret_20d"] = (sdf["close"] / sdf.groupby("code")["close"].shift(20) - 1.0) * 100
+        sdf["margin_chg"] = sdf["margin_util"] - sdf.groupby("code")["margin_util"].shift(3)
 
         stock_specs = [
             {
