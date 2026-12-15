@@ -68,18 +68,7 @@ async function decryptVaultData(password, rawJsonStr) {
   return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 
-// 7 大定案量化策略清單
-const QUANT_STRATEGY_OPTIONS = [
-  '① 個股隔日打黑 K v5.0（空）',
-  '② Wave_Long v1.0 雙均線帶量突破（多）',
-  '③ Wave_Long v3.0 投信認養量縮/漲停基因（多）',
-  '④ 股東會除權息前土洋雙買量縮（多）',
-  '⑤ 營收公布前法人潛伏量縮（多）',
-  '⑥ 台指期外資誘多波段空 × 體制共振（空）',
-  '⑦ 台指期法人賣超＋正價差隔日空（當沖）'
-];
-
-// 主觀交易與紀律分類
+// 主觀交易與紀律分類（永久常駐選項）
 const SUBJECTIVE_STRATEGY_OPTIONS = [
   '📚 主觀基本面（產業研究／估值波段）',
   '🔍 主觀技術籌碼（盤面掃描／型態轉強）',
@@ -97,25 +86,31 @@ const EXIT_PATTERN_OPTIONS = [
 ];
 
 const DEFAULT_JOURNAL_STATE = {
-  totalCapital: 2000000, // 預設總交易資金 200 萬
-  tmfHedgeLots: 0,       // 目前已放空微台指 (TMF) 避險口數
-  openPositions: [],     // 庫存部位
-  closedTrades: []       // 已平倉歷史交易紀錄
+  totalCapital: 2000000,
+  tmfHedgeLots: 0,
+  openPositions: [],
+  closedTrades: []
 };
 
 export default function RiskJournalVault({
   sharedPassword = '',
   onUnlockSuccess,
   regimeData = null,
-  stockPriceMap = {}
+  stockPriceMap = {},
+  productionStrategies = []
 }) {
   const [passwordInput, setPasswordInput] = useState(sharedPassword || '');
   const [activePassword, setActivePassword] = useState(sharedPassword || '');
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [journal, setJournal] = useState(DEFAULT_JOURNAL_STATE);
-  // 預設顯示「庫存部位 (open)」放在最前面
-  const [activeSubTab, setActiveSubTab] = useState('open'); // open | overview | closed
+  const [activeSubTab, setActiveSubTab] = useState('open');
+
+  // 合併所有可用選項（動態定案策略 + 主觀操作模式）
+  const availableStrategyOptions = useMemo(() => {
+    const uniqueQuant = Array.from(new Set(productionStrategies));
+    return [...uniqueQuant, ...SUBJECTIVE_STRATEGY_OPTIONS];
+  }, [productionStrategies]);
 
   // 新增部位表單狀態
   const [newPos, setNewPos] = useState({
@@ -126,9 +121,21 @@ export default function RiskJournalVault({
     qty: 1,
     entryPrice: '',
     stopLossPrice: '',
-    strategy: QUANT_STRATEGY_OPTIONS[2],
+    strategy: '',
     note: ''
   });
+
+  // 當動態定案策略清單載入或被下線移除時，確保表單預設選取有效項目
+  useEffect(() => {
+    if (availableStrategyOptions.length > 0) {
+      setNewPos((prev) => {
+        if (!prev.strategy || !availableStrategyOptions.includes(prev.strategy)) {
+          return { ...prev, strategy: availableStrategyOptions[0] };
+        }
+        return prev;
+      });
+    }
+  }, [availableStrategyOptions]);
 
   // 平倉結算視窗狀態
   const [closingItem, setClosingItem] = useState(null);
@@ -176,12 +183,10 @@ export default function RiskJournalVault({
     localStorage.setItem(STORAGE_KEY, cipherStr);
   };
 
-  // 大盤體制參數解析（預設 4 / 16 分，上限 45%）
   const regimeScore = regimeData?.today?.score ?? 4;
   const maxAllowedPct = regimeData?.today?.max_exposure_pct ?? (regimeScore <= 8 ? 45 : regimeScore <= 10 ? 70 : 100);
   const regimeLabel = regimeData?.today?.label ?? '🔴 系統性空頭防禦期';
 
-  // 四段式停損停利公式
   const calcFourTierLevels = (entry, direction) => {
     const p = Number(entry);
     if (!p || p <= 0) return null;
@@ -195,13 +200,14 @@ export default function RiskJournalVault({
     };
   };
 
-  // 新增庫存部位
+  // 新增庫存部位（將當下選取的策略字串寫入該筆紀錄快照）
   const handleAddOpenPosition = async (e) => {
     e.preventDefault();
     const ep = parseFloat(newPos.entryPrice);
     const qty = parseFloat(newPos.qty);
     if (!newPos.code || !ep || !qty) return;
 
+    const chosenStrategy = newPos.strategy || availableStrategyOptions[0] || '未指定策略';
     const autoSl = newPos.stopLossPrice
       ? parseFloat(newPos.stopLossPrice)
       : +(ep * (newPos.direction === '做多' ? 0.955 : 1.045)).toFixed(2);
@@ -209,6 +215,7 @@ export default function RiskJournalVault({
     const item = {
       id: Date.now().toString(),
       ...newPos,
+      strategy: chosenStrategy,
       entryPrice: ep,
       stopLossPrice: autoSl,
       qty,
@@ -230,7 +237,7 @@ export default function RiskJournalVault({
     });
   };
 
-  // 確認平倉並寫入已實現損益與操作模式歸因
+  // 確認平倉並保留完整歷史策略快照
   const handleConfirmClose = async () => {
     if (!closingItem || !closePrice) return;
     const cp = parseFloat(closePrice);
@@ -281,7 +288,6 @@ export default function RiskJournalVault({
     setCloseReview('');
   };
 
-  // 匯出 AES-256 加密備份檔
   const handleExportEncryptedBackup = () => {
     const raw = localStorage.getItem(STORAGE_KEY) || '{}';
     const blob = new Blob([raw], { type: 'application/json' });
@@ -293,7 +299,6 @@ export default function RiskJournalVault({
     URL.revokeObjectURL(url);
   };
 
-  // 統計數據計算
   const analytics = useMemo(() => {
     const sortedClosed = [...journal.closedTrades].sort((a, b) =>
       (a.closeDate || '').localeCompare(b.closeDate || '')
@@ -322,11 +327,19 @@ export default function RiskJournalVault({
         ? +(sortedClosed.reduce((acc, t) => acc + (t.rMultiple || 0), 0) / totalClosed).toFixed(2)
         : 0;
 
+    // 歷史所有使用過的策略（即使該策略已從策略實驗室下線，依然完整保留統計）
     const byStrategy = {};
     sortedClosed.forEach((t) => {
       const k = t.strategy || '未分類';
       if (!byStrategy[k]) {
-        byStrategy[k] = { name: k, count: 0, wins: 0, pnl: 0, rSum: 0 };
+        byStrategy[k] = {
+          name: k,
+          count: 0,
+          wins: 0,
+          pnl: 0,
+          rSum: 0,
+          isRetired: k.startsWith('🤖') && !productionStrategies.includes(k)
+        };
       }
       byStrategy[k].count += 1;
       if (t.netPnl > 0) byStrategy[k].wins += 1;
@@ -376,7 +389,7 @@ export default function RiskJournalVault({
       netExposurePct,
       suggestedExtraTmf
     };
-  }, [journal, stockPriceMap, maxAllowedPct]);
+  }, [journal, stockPriceMap, maxAllowedPct, productionStrategies]);
 
   if (!isUnlocked) {
     return (
@@ -413,6 +426,8 @@ export default function RiskJournalVault({
       </div>
     );
   }
+
+  const uniqueQuantList = Array.from(new Set(productionStrategies));
 
   return (
     <div className="space-y-6">
@@ -516,7 +531,7 @@ export default function RiskJournalVault({
         </div>
       </div>
 
-      {/* 子分頁切換：「庫存部位」移到最前面 */}
+      {/* 子分頁切換 */}
       <div className="flex gap-2 border-b border-slate-800 pb-2">
         {[
           { id: 'open', label: `📦 庫存部位 (${journal.openPositions.length})` },
@@ -599,8 +614,14 @@ export default function RiskJournalVault({
               onChange={(e) => setNewPos({ ...newPos, strategy: e.target.value })}
               className="col-span-2 px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-amber-300"
             >
-              <optgroup label="🤖 量化策略訊號">
-                {QUANT_STRATEGY_OPTIONS.map((opt) => (
+              <optgroup
+                label={
+                  uniqueQuantList.length > 0
+                    ? `🏆 策略實驗室已定案主力 (${uniqueQuantList.length} 支)`
+                    : '🏆 策略實驗室定案主力（請先於策略實驗室定案）'
+                }
+              >
+                {uniqueQuantList.map((opt) => (
                   <option key={opt} value={opt}>
                     {opt}
                   </option>
@@ -631,7 +652,7 @@ export default function RiskJournalVault({
                   <th className="p-3">進場價 / 現價</th>
                   <th className="p-3">硬停損 (-4.5%)</th>
                   <th className="p-3">四段式停利目標 (+5% / +10% / +18%)</th>
-                  <th className="p-3">進場操作模式</th>
+                  <th className="p-3">進場操作模式（歷史快照）</th>
                   <th className="p-3 text-right">操作</th>
                 </tr>
               </thead>
@@ -646,6 +667,8 @@ export default function RiskJournalVault({
                   journal.openPositions.map((p) => {
                     const levels = calcFourTierLevels(p.entryPrice, p.direction);
                     const live = stockPriceMap[p.code]?.close;
+                    const isRetired =
+                      p.strategy?.startsWith('🤖') && !uniqueQuantList.includes(p.strategy);
                     return (
                       <tr key={p.id} className="hover:bg-slate-800/40">
                         <td className="p-3 font-mono">
@@ -674,7 +697,14 @@ export default function RiskJournalVault({
                         <td className="p-3 font-mono text-rose-300">
                           {levels ? `${levels.tp1} / ${levels.tp2} / ${levels.tp3}` : '-'}
                         </td>
-                        <td className="p-3 text-slate-300">{p.strategy}</td>
+                        <td className="p-3 text-slate-300">
+                          <span>{p.strategy}</span>
+                          {isRetired && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px]">
+                              已下線封存
+                            </span>
+                          )}
+                        </td>
                         <td className="p-3 text-right">
                           <button
                             onClick={() => {
@@ -756,7 +786,14 @@ export default function RiskJournalVault({
                       className="p-3 bg-slate-950/80 border border-slate-800 rounded-xl flex items-center justify-between text-xs"
                     >
                       <div>
-                        <div className="font-bold text-slate-200">{s.name}</div>
+                        <div className="font-bold text-slate-200 flex items-center gap-1.5">
+                          <span>{s.name}</span>
+                          {s.isRetired && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px]">
+                              已下線
+                            </span>
+                          )}
+                        </div>
                         <div className="text-slate-400 mt-0.5">
                           {s.count} 筆｜勝率 {((s.wins / s.count) * 100).toFixed(0)}%｜均 R：
                           {(s.rSum / s.count).toFixed(2)}R
@@ -813,7 +850,7 @@ export default function RiskJournalVault({
       )}
 
       {/* ==================================================================== */}
-      {/* 分頁 C：歷史已平倉覆盤日誌                                           */}
+      {/* 分頁 C：歷史已平倉覆盤日誌（完整保留當時策略快照）                   */}
       {/* ==================================================================== */}
       {activeSubTab === 'closed' && (
         <div className="overflow-x-auto bg-slate-900/90 border border-slate-800 rounded-2xl">
@@ -824,7 +861,7 @@ export default function RiskJournalVault({
                 <th className="p-3">標的 / 方向</th>
                 <th className="p-3">進場 ➔ 出場</th>
                 <th className="p-3">淨損益 / R倍數</th>
-                <th className="p-3">進場操作模式</th>
+                <th className="p-3">進場操作模式（歷史快照）</th>
                 <th className="p-3">出場操作模式歸因</th>
               </tr>
             </thead>
@@ -836,29 +873,40 @@ export default function RiskJournalVault({
                   </td>
                 </tr>
               ) : (
-                journal.closedTrades.map((t) => (
-                  <tr key={t.id} className="hover:bg-slate-800/40">
-                    <td className="p-3 font-mono text-slate-300">{t.closeDate}</td>
-                    <td className="p-3 font-bold text-slate-100">
-                      {t.code} ({t.direction} {t.qty})
-                    </td>
-                    <td className="p-3 font-mono text-slate-300">
-                      {t.entryPrice} ➔ {t.closePrice} ({t.retPct >= 0 ? '+' : ''}
-                      {t.retPct}%)
-                    </td>
-                    <td
-                      className={`p-3 font-mono font-bold ${
-                        t.netPnl >= 0 ? 'text-rose-400' : 'text-emerald-400'
-                      }`}
-                    >
-                      {t.netPnl >= 0 ? '+' : ''}
-                      {t.netPnl.toLocaleString()} 元 ({t.rMultiple >= 0 ? '+' : ''}
-                      {t.rMultiple}R)
-                    </td>
-                    <td className="p-3 text-amber-300">{t.strategy}</td>
-                    <td className="p-3 text-cyan-300">{t.exitPattern}</td>
-                  </tr>
-                ))
+                journal.closedTrades.map((t) => {
+                  const isRetired =
+                    t.strategy?.startsWith('🤖') && !uniqueQuantList.includes(t.strategy);
+                  return (
+                    <tr key={t.id} className="hover:bg-slate-800/40">
+                      <td className="p-3 font-mono text-slate-300">{t.closeDate}</td>
+                      <td className="p-3 font-bold text-slate-100">
+                        {t.code} ({t.direction} {t.qty})
+                      </td>
+                      <td className="p-3 font-mono text-slate-300">
+                        {t.entryPrice} ➔ {t.closePrice} ({t.retPct >= 0 ? '+' : ''}
+                        {t.retPct}%)
+                      </td>
+                      <td
+                        className={`p-3 font-mono font-bold ${
+                          t.netPnl >= 0 ? 'text-rose-400' : 'text-emerald-400'
+                        }`}
+                      >
+                        {t.netPnl >= 0 ? '+' : ''}
+                        {t.netPnl.toLocaleString()} 元 ({t.rMultiple >= 0 ? '+' : ''}
+                        {t.rMultiple}R)
+                      </td>
+                      <td className="p-3 text-amber-300">
+                        <span>{t.strategy}</span>
+                        {isRetired && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700 text-[10px]">
+                            已下線
+                          </span>
+                        )}
+                      </td>
+                      <td className="p-3 text-cyan-300">{t.exitPattern}</td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
