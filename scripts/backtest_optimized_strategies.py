@@ -183,7 +183,6 @@ def run_optimized_backtests():
         sdf["day"] = sdf["dt_obj"].dt.day
         sdf["ret_20d"] = (sdf["close"] / sdf.groupby("code")["close"].shift(20) - 1.0) * 100
 
-        # 計算 10 日平均真實波幅百分比 (ATR%)，相容 max/min 欄位命名
         if "max" in sdf.columns and "min" in sdf.columns:
             sdf["daily_amp_pct"] = (sdf["max"] - sdf["min"]) / sdf["close"].shift(1).replace(0, np.nan) * 100
         elif "high" in sdf.columns and "low" in sdf.columns:
@@ -192,7 +191,7 @@ def run_optimized_backtests():
             sdf["daily_amp_pct"] = sdf["ret_1d"].abs() * 1.4
         sdf["atr10_pct"] = sdf.groupby("code")["daily_amp_pct"].transform(lambda s: s.rolling(10).mean()).fillna(3.0)
 
-        # 1. Wave_Long 波段多頭演進樹 (v1.0 -> v2.0 -> v3.0 完整波動率濾網進化版)
+        # 1. Wave_Long 波段多頭演進樹 (v1.0 -> v2.0 -> v3.0)
         wave_variants = [
             {
                 "version": "v1.0",
@@ -255,7 +254,7 @@ def run_optimized_backtests():
             })
             wave_reports.append(f"• <b>{v['name']}</b>\n  └ {cnt}筆｜勝率 <b>{wr}%</b>｜賺賠比 {pr}:1｜均報 <b>{avg_r:+.2f}%</b>｜PF <b>{pf}</b>｜夏普 <b>{sh}</b>｜{t_label}")
 
-        # 2. 個股待優化策略 v2.0 進化版（季底作帳提純版 + 漲停開高量縮空硬停損法人過濾版）
+        # 2. 個股待優化策略 v2.0 進化版
         opt_stock_specs = [
             {
                 "family_id": "stock_quarter_end_window",
@@ -384,3 +383,18 @@ def run_optimized_backtests():
         "━━━━━━━━━━━━━━━━━━",
         "<b>📈 一、Wave_Long 波段多頭演進樹（v1.0 ➔ v3.0）</b>",
         *(wave_reports or ["暫無合格樣本"]),
+        "━━━━━━━━━━━━━━━━━━",
+        "<b>🔧 二、個股待優化策略 v2.0 進化結果</b>",
+        *(stock_opt_reports or ["暫無合格樣本"]),
+        "━━━━━━━━━━━━━━━━━━",
+        "<b>⚡ 三、台指期待優化策略 v2.0 進化結果</b>",
+        *(fut_opt_reports or ["暫無合格樣本"]),
+        "━━━━━━━━━━━━━━━━━━",
+        "🔐 全部進化版本已寫入 AES-256 加密策略實驗室金庫！"
+    ]
+    send_telegram_text("\n".join(msg_lines), label="策略v2.0進化回測戰報")
+    print("🎉 所有進化策略回測完成！")
+
+
+if __name__ == "__main__":
+    run_optimized_backtests()
