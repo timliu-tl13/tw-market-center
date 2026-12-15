@@ -201,7 +201,6 @@ def run_batch_9_strategies():
         sdf["month"] = sdf["dt_obj"].dt.month
         sdf["day"] = sdf["dt_obj"].dt.day
         sdf["ret_20d"] = (sdf["close"] / sdf.groupby("code")["close"].shift(20) - 1.0) * 100
-        sdf["margin_chg"] = sdf["margin_util"] - sdf.groupby("code")["margin_util"].shift(3)
 
         stock_specs = [
             {
@@ -219,16 +218,16 @@ def run_batch_9_strategies():
             },
             {
                 "family_id": "stock_short_squeeze_season",
-                "family_name": "股東會除權息前資減價穩法人鎖碼波段",
-                "name": "個股新策②：股東會除權息前資減價穩＋投信卡位多（抱5日）",
+                "family_name": "股東會除權息前外資投信雙買量縮波段",
+                "name": "個股新策②：股東會除權息前土洋雙買＋量縮點火多（抱5日）",
                 "direction": "做多",
                 "hold_days": 5,
                 "fwd_col": "fwd_5d_oc",
-                "theory": "Diamond & Verrecchia (1987) 融券強制回補約束與籌碼沉澱效應",
-                "hypothesis": "每年3~6月股東會與除權息強制回補旺季，融資餘額減少、使用率低且法人買超標的具備強勁軋空與填息動能。",
-                "condition_desc": "3~6月回補旺季 + 融資餘額減少(margin_chg<0) + 融資使用率<30% + 投信3日買超 + 站穩月線（抱5日）",
-                "param_rationale": "融資減少且使用率<30%確保籌碼乾淨無浮額，搭配投信買超與量比>=1.2x確認資金點火。",
-                "expr": "(month.isin([3, 4, 5, 6])) & (margin_chg < 0) & (margin_util < 30.0) & (trust_3d_lots > 50) & (bias_ma20 > 0) & (vr5 >= 1.2)"
+                "theory": "Diamond & Verrecchia (1987) 融券強制回補約束與雙法人鎖碼效應",
+                "hypothesis": "每年3~6月股東會與除權息強制回補旺季，外資與投信同步買超且量縮整理後放量，具備強勁軋空與填息動能。",
+                "condition_desc": "3~6月回補旺季 + 外資3日>100張且投信3日>50張 + 3日量縮<=0.90x + 站穩月線與季線（抱5日）",
+                "param_rationale": "外資與投信同步買超鎖碼籌碼，搭配3日量縮<=0.90x確保浮額洗淨。",
+                "expr": "(month.isin([3, 4, 5, 6])) & (foreign_3d_lots > 100) & (trust_3d_lots > 50) & (vol_contraction_3d <= 0.90) & (bias_ma20 > 0) & (bias_ma60 > 0)"
             },
             {
                 "family_id": "stock_pre_revenue_stealth",
