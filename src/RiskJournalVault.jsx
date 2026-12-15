@@ -68,16 +68,23 @@ async function decryptVaultData(password, rawJsonStr) {
   return JSON.parse(new TextDecoder().decode(plainBuf));
 }
 
-// 7 大定案主力策略清單 + 計畫外操作標籤
-const STRATEGY_OPTIONS = [
+// 7 大定案量化策略清單
+const QUANT_STRATEGY_OPTIONS = [
   '① 個股隔日打黑 K v5.0（空）',
   '② Wave_Long v1.0 雙均線帶量突破（多）',
   '③ Wave_Long v3.0 投信認養量縮/漲停基因（多）',
   '④ 股東會除權息前土洋雙買量縮（多）',
   '⑤ 營收公布前法人潛伏量縮（多）',
   '⑥ 台指期外資誘多波段空 × 體制共振（空）',
-  '⑦ 台指期法人賣超＋正價差隔日空（當沖）',
-  '⚠️ 計畫外手動／衝動單（待檢討）'
+  '⑦ 台指期法人賣超＋正價差隔日空（當沖）'
+];
+
+// 主觀交易與紀律分類
+const SUBJECTIVE_STRATEGY_OPTIONS = [
+  '📚 主觀基本面（產業研究／估值波段）',
+  '🔍 主觀技術籌碼（盤面掃描／型態轉強）',
+  '📰 主觀消息催化（營收財報／題材利多）',
+  '⚠️ 計畫外衝動單（無依據追高／待檢討）'
 ];
 
 const EXIT_PATTERN_OPTIONS = [
@@ -92,7 +99,7 @@ const EXIT_PATTERN_OPTIONS = [
 const DEFAULT_JOURNAL_STATE = {
   totalCapital: 2000000, // 預設總交易資金 200 萬
   tmfHedgeLots: 0,       // 目前已放空微台指 (TMF) 避險口數
-  openPositions: [],     // 持有中部位
+  openPositions: [],     // 庫存部位
   closedTrades: []       // 已平倉歷史交易紀錄
 };
 
@@ -107,7 +114,8 @@ export default function RiskJournalVault({
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [journal, setJournal] = useState(DEFAULT_JOURNAL_STATE);
-  const [activeSubTab, setActiveSubTab] = useState('overview'); // overview | open | closed
+  // 預設顯示「庫存部位 (open)」放在最前面
+  const [activeSubTab, setActiveSubTab] = useState('open'); // open | overview | closed
 
   // 新增部位表單狀態
   const [newPos, setNewPos] = useState({
@@ -118,7 +126,7 @@ export default function RiskJournalVault({
     qty: 1,
     entryPrice: '',
     stopLossPrice: '',
-    strategy: STRATEGY_OPTIONS[2],
+    strategy: QUANT_STRATEGY_OPTIONS[2],
     note: ''
   });
 
@@ -148,7 +156,6 @@ export default function RiskJournalVault({
         const decrypted = await decryptVaultData(pwd, savedCipher);
         setJournal({ ...DEFAULT_JOURNAL_STATE, ...decrypted });
       } else {
-        // 首次使用：以該密碼初始化加密金庫
         const cipherStr = await encryptVaultData(pwd, DEFAULT_JOURNAL_STATE);
         localStorage.setItem(STORAGE_KEY, cipherStr);
         setJournal(DEFAULT_JOURNAL_STATE);
@@ -158,7 +165,7 @@ export default function RiskJournalVault({
       setErrorMsg('');
       if (onUnlockSuccess) onUnlockSuccess(pwd);
     } catch (e) {
-      if (!silent) setErrorMsg('❌ 密碼錯誤，無法解密實戰風控金庫');
+      if (!silent) setErrorMsg('❌ 密碼錯誤，無法解密部位表金庫');
     }
   };
 
@@ -174,21 +181,21 @@ export default function RiskJournalVault({
   const maxAllowedPct = regimeData?.today?.max_exposure_pct ?? (regimeScore <= 8 ? 45 : regimeScore <= 10 ? 70 : 100);
   const regimeLabel = regimeData?.today?.label ?? '🔴 系統性空頭防禦期';
 
-  // 四段式停損停利公式（對齊你的 Excel 風控邏輯）
+  // 四段式停損停利公式
   const calcFourTierLevels = (entry, direction) => {
     const p = Number(entry);
     if (!p || p <= 0) return null;
     const isLong = direction === '做多';
     const sign = isLong ? 1 : -1;
     return {
-      stopLoss: +(p * (1 - sign * 0.045)).toFixed(2),   // 硬停損 -4.5%
-      tp1: +(p * (1 + sign * 0.05)).toFixed(2),         // 第一段減碼 +5%
-      tp2: +(p * (1 + sign * 0.10)).toFixed(2),         // 第二段移動停利 +10%
-      tp3: +(p * (1 + sign * 0.18)).toFixed(2)          // 第三段波段目標 +18%
+      stopLoss: +(p * (1 - sign * 0.045)).toFixed(2),
+      tp1: +(p * (1 + sign * 0.05)).toFixed(2),
+      tp2: +(p * (1 + sign * 0.10)).toFixed(2),
+      tp3: +(p * (1 + sign * 0.18)).toFixed(2)
     };
   };
 
-  // 新增持有中部位
+  // 新增庫存部位
   const handleAddOpenPosition = async (e) => {
     e.preventDefault();
     const ep = parseFloat(newPos.entryPrice);
@@ -232,7 +239,6 @@ export default function RiskJournalVault({
     const isLong = closingItem.direction === '做多';
     const isFutures = closingItem.code.toUpperCase().startsWith('TX') || closingItem.code.toUpperCase().startsWith('TMF');
 
-    // 計算淨損益（個股 1 張 = 1000 股，扣約 0.45% 交易稅與手續費；微台指 1 點 10 元，小台 50 元）
     let netPnl = 0;
     let retPct = 0;
     if (isFutures) {
@@ -247,7 +253,6 @@ export default function RiskJournalVault({
       retPct = +(((isLong ? cp - ep : ep - cp) / ep - 0.0044) * 100).toFixed(2);
     }
 
-    // 計算 R 倍數（實際損益 / 進場設定之 1R 風險金額）
     const riskPerUnit = Math.abs(ep - (closingItem.stopLossPrice || ep * 0.955));
     const oneR = isFutures
       ? riskPerUnit * (closingItem.code.toUpperCase().startsWith('TMF') ? 10 : 50) * qty
@@ -288,7 +293,7 @@ export default function RiskJournalVault({
     URL.revokeObjectURL(url);
   };
 
-  // 統計數據計算（淨值曲線、回撤、策略歸因、部位曝險）
+  // 統計數據計算
   const analytics = useMemo(() => {
     const sortedClosed = [...journal.closedTrades].sort((a, b) =>
       (a.closeDate || '').localeCompare(b.closeDate || '')
@@ -317,7 +322,6 @@ export default function RiskJournalVault({
         ? +(sortedClosed.reduce((acc, t) => acc + (t.rMultiple || 0), 0) / totalClosed).toFixed(2)
         : 0;
 
-    // 依策略模式歸因
     const byStrategy = {};
     sortedClosed.forEach((t) => {
       const k = t.strategy || '未分類';
@@ -331,7 +335,6 @@ export default function RiskJournalVault({
     });
     const strategyStats = Object.values(byStrategy).sort((a, b) => b.pnl - a.pnl);
 
-    // 依出場模式歸因
     const byExit = {};
     sortedClosed.forEach((t) => {
       const k = t.exitPattern || '未標記';
@@ -344,7 +347,6 @@ export default function RiskJournalVault({
     });
     const exitStats = Object.values(byExit).sort((a, b) => b.pnl - a.pnl);
 
-    // 現貨多頭總市值與曝險比率
     const longStockValue = journal.openPositions
       .filter((p) => p.direction === '做多' && !p.code.toUpperCase().startsWith('T'))
       .reduce((acc, p) => {
@@ -354,11 +356,9 @@ export default function RiskJournalVault({
 
     const cap = Number(journal.totalCapital) || 2000000;
     const grossLongPct = +((longStockValue / cap) * 100).toFixed(1);
-    // 每口微台指(TMF)約當 22 萬名目價值（22,000點 * 10元）
     const hedgeValue = (Number(journal.tmfHedgeLots) || 0) * 220000;
     const netExposurePct = +(((longStockValue - hedgeValue) / cap) * 100).toFixed(1);
 
-    // 若淨多頭曝險超過大盤體制上限，計算建議加空幾口微台指 (TMF)
     const maxAllowedValue = cap * (maxAllowedPct / 100);
     const excessValue = Math.max(0, longStockValue - hedgeValue - maxAllowedValue);
     const suggestedExtraTmf = Math.ceil(excessValue / 220000);
@@ -378,15 +378,12 @@ export default function RiskJournalVault({
     };
   }, [journal, stockPriceMap, maxAllowedPct]);
 
-  // ==========================================================================
-  // 未解鎖狀態：顯示加密金庫鎖定畫面
-  // ==========================================================================
   if (!isUnlocked) {
     return (
       <div className="max-w-md mx-auto my-12 p-6 bg-slate-900/90 border border-amber-500/40 rounded-2xl shadow-2xl text-center">
         <div className="text-4xl mb-3">🛡️🔐</div>
         <h2 className="text-xl font-bold text-amber-300 mb-2">
-          實戰覆盤與風控中心（AES-256 加密鎖定）
+          部位表（AES-256 加密鎖定）
         </h2>
         <p className="text-xs text-slate-400 mb-5 leading-relaxed">
           此頁面包含您的真實資金淨值、庫存部位、微台指對沖口數與操作模式歸因，所有資料皆以密碼在本地端加密儲存。請輸入與「策略實驗室」相同之金庫密碼解鎖：
@@ -410,16 +407,13 @@ export default function RiskJournalVault({
             type="submit"
             className="w-full py-2.5 bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-bold rounded-xl transition"
           >
-            🔓 解鎖私人風控與覆盤中心
+            🔓 解鎖私人部位表
           </button>
         </form>
       </div>
     );
   }
 
-  // ==========================================================================
-  // 已解鎖狀態：完整戰情與實盤覆盤儀表板
-  // ==========================================================================
   return (
     <div className="space-y-6">
       {/* 頂部安全鎖定列與資金設定 */}
@@ -522,11 +516,11 @@ export default function RiskJournalVault({
         </div>
       </div>
 
-      {/* 子分頁切換 */}
+      {/* 子分頁切換：「庫存部位」移到最前面 */}
       <div className="flex gap-2 border-b border-slate-800 pb-2">
         {[
+          { id: 'open', label: `📦 庫存部位 (${journal.openPositions.length})` },
           { id: 'overview', label: '📈 損益折線圖與操作模式歸因' },
-          { id: 'open', label: `📦 持有中部位與四段停損停利 (${journal.openPositions.length})` },
           { id: 'closed', label: `🧾 歷史平倉覆盤日誌 (${journal.closedTrades.length})` }
         ].map((tab) => (
           <button
@@ -544,18 +538,176 @@ export default function RiskJournalVault({
       </div>
 
       {/* ==================================================================== */}
-      {/* 分頁 A：損益折線圖與操作模式歸因統計                                 */}
+      {/* 分頁 A（最前面）：庫存部位與四段式風控監控表                           */}
+      {/* ==================================================================== */}
+      {activeSubTab === 'open' && (
+        <div className="space-y-5">
+          <form
+            onSubmit={handleAddOpenPosition}
+            className="p-4 bg-slate-900/90 border border-slate-800 rounded-2xl grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs"
+          >
+            <input
+              type="date"
+              value={newPos.date}
+              onChange={(e) => setNewPos({ ...newPos, date: e.target.value })}
+              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
+            />
+            <input
+              type="text"
+              placeholder="代號 (如 2330 / TMF)"
+              value={newPos.code}
+              onChange={(e) => setNewPos({ ...newPos, code: e.target.value.trim() })}
+              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
+              required
+            />
+            <select
+              value={newPos.direction}
+              onChange={(e) => setNewPos({ ...newPos, direction: e.target.value })}
+              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
+            >
+              <option value="做多">做多</option>
+              <option value="放空">放空</option>
+            </select>
+            <input
+              type="number"
+              step="0.5"
+              placeholder="張數/口數"
+              value={newPos.qty}
+              onChange={(e) => setNewPos({ ...newPos, qty: e.target.value })}
+              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
+              required
+            />
+            <input
+              type="number"
+              step="0.01"
+              placeholder="進場均價"
+              value={newPos.entryPrice}
+              onChange={(e) => setNewPos({ ...newPos, entryPrice: e.target.value })}
+              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
+              required
+            />
+            <input
+              type="number"
+              step="0.01"
+              placeholder="停損價(空=自動-4.5%)"
+              value={newPos.stopLossPrice}
+              onChange={(e) => setNewPos({ ...newPos, stopLossPrice: e.target.value })}
+              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
+            />
+            <select
+              value={newPos.strategy}
+              onChange={(e) => setNewPos({ ...newPos, strategy: e.target.value })}
+              className="col-span-2 px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-amber-300"
+            >
+              <optgroup label="🤖 量化策略訊號">
+                {QUANT_STRATEGY_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="🧠 主觀判斷與紀律分類">
+                {SUBJECTIVE_STRATEGY_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <button
+              type="submit"
+              className="col-span-2 sm:col-span-4 lg:col-span-8 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg transition"
+            >
+              ➕ 登錄庫存部位（自動紀錄當時大盤體制 {regimeScore}/16 分）
+            </button>
+          </form>
+
+          <div className="overflow-x-auto bg-slate-900/90 border border-slate-800 rounded-2xl">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th className="p-3">進場日 / 體制</th>
+                  <th className="p-3">標的 / 方向</th>
+                  <th className="p-3">進場價 / 現價</th>
+                  <th className="p-3">硬停損 (-4.5%)</th>
+                  <th className="p-3">四段式停利目標 (+5% / +10% / +18%)</th>
+                  <th className="p-3">進場操作模式</th>
+                  <th className="p-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {journal.openPositions.length === 0 ? (
+                  <tr>
+                    <td colSpan="7" className="p-6 text-center text-slate-500">
+                      目前無庫存部位
+                    </td>
+                  </tr>
+                ) : (
+                  journal.openPositions.map((p) => {
+                    const levels = calcFourTierLevels(p.entryPrice, p.direction);
+                    const live = stockPriceMap[p.code]?.close;
+                    return (
+                      <tr key={p.id} className="hover:bg-slate-800/40">
+                        <td className="p-3 font-mono">
+                          <div>{p.date}</div>
+                          <div className="text-[11px] text-amber-400">體制 {p.regimeAtEntry}/16</div>
+                        </td>
+                        <td className="p-3 font-bold">
+                          <span className="text-slate-100">{p.code}</span>{' '}
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[11px] ${
+                              p.direction === '做多'
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-emerald-500/20 text-emerald-300'
+                            }`}
+                          >
+                            {p.direction} {p.qty}
+                          </span>
+                        </td>
+                        <td className="p-3 font-mono">
+                          <div>成本: {p.entryPrice}</div>
+                          {live && <div className="text-cyan-300">現價: {live}</div>}
+                        </td>
+                        <td className="p-3 font-mono text-emerald-400 font-bold">
+                          {p.stopLossPrice || levels?.stopLoss}
+                        </td>
+                        <td className="p-3 font-mono text-rose-300">
+                          {levels ? `${levels.tp1} / ${levels.tp2} / ${levels.tp3}` : '-'}
+                        </td>
+                        <td className="p-3 text-slate-300">{p.strategy}</td>
+                        <td className="p-3 text-right">
+                          <button
+                            onClick={() => {
+                              setClosingItem(p);
+                              setClosePrice(live || p.entryPrice);
+                            }}
+                            className="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-lg"
+                          >
+                            平倉覆盤
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================================================== */}
+      {/* 分頁 B：損益折線圖與操作模式歸因統計                                 */}
       {/* ==================================================================== */}
       {activeSubTab === 'overview' && (
         <div className="space-y-6">
-          {/* 雙曲線淨值與水下回撤折線圖 */}
           <div className="p-5 bg-slate-900/90 border border-slate-800 rounded-2xl">
             <h3 className="text-sm font-bold text-slate-200 mb-4">
               📈 實盤累計淨損益走勢與最大回撤水下圖（Equity & Drawdown Curve）
             </h3>
             {analytics.equityCurve.length === 0 ? (
               <div className="h-56 flex items-center justify-center text-xs text-slate-500">
-                尚無已平倉交易紀錄，請至「持有中部位」新增並完成首筆平倉即可自動繪製折線圖。
+                尚無已平倉交易紀錄，請至「庫存部位」新增並完成首筆平倉即可自動繪製折線圖。
               </div>
             ) : (
               <div className="h-72 w-full">
@@ -589,14 +741,13 @@ export default function RiskJournalVault({
             )}
           </div>
 
-          {/* 策略來源 vs 出場操作模式歸因雙榜 */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="p-5 bg-slate-900/90 border border-slate-800 rounded-2xl">
               <h3 className="text-sm font-bold text-amber-300 mb-3">
-                🏆 進場策略來源歸因（哪一招最賺錢？）
+                🏆 進場操作模式歸因（量化策略 vs 主觀研究／消息哪種最賺？）
               </h3>
               {analytics.strategyStats.length === 0 ? (
-                <p className="text-xs text-slate-500">累積平倉紀錄後自動統計各策略真實勝率與期望值。</p>
+                <p className="text-xs text-slate-500">累積平倉紀錄後自動統計各操作模式真實勝率與期望值。</p>
               ) : (
                 <div className="space-y-2.5">
                   {analytics.strategyStats.map((s) => (
@@ -662,158 +813,6 @@ export default function RiskJournalVault({
       )}
 
       {/* ==================================================================== */}
-      {/* 分頁 B：新增部位與持有中四段式風控監控表                             */}
-      {/* ==================================================================== */}
-      {activeSubTab === 'open' && (
-        <div className="space-y-5">
-          {/* 新增進場部位表單 */}
-          <form
-            onSubmit={handleAddOpenPosition}
-            className="p-4 bg-slate-900/90 border border-slate-800 rounded-2xl grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 text-xs"
-          >
-            <input
-              type="date"
-              value={newPos.date}
-              onChange={(e) => setNewPos({ ...newPos, date: e.target.value })}
-              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
-            />
-            <input
-              type="text"
-              placeholder="代號 (如 2330 / TMF)"
-              value={newPos.code}
-              onChange={(e) => setNewPos({ ...newPos, code: e.target.value.trim() })}
-              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
-              required
-            />
-            <select
-              value={newPos.direction}
-              onChange={(e) => setNewPos({ ...newPos, direction: e.target.value })}
-              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
-            >
-              <option value="做多">做多</option>
-              <option value="放空">放空</option>
-            </select>
-            <input
-              type="number"
-              step="0.5"
-              placeholder="張數/口數"
-              value={newPos.qty}
-              onChange={(e) => setNewPos({ ...newPos, qty: e.target.value })}
-              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
-              required
-            />
-            <input
-              type="number"
-              step="0.01"
-              placeholder="進場均價"
-              value={newPos.entryPrice}
-              onChange={(e) => setNewPos({ ...newPos, entryPrice: e.target.value })}
-              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
-              required
-            />
-            <input
-              type="number"
-              step="0.01"
-              placeholder="停損價(空=自動-4.5%)"
-              value={newPos.stopLossPrice}
-              onChange={(e) => setNewPos({ ...newPos, stopLossPrice: e.target.value })}
-              className="px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-200"
-            />
-            <select
-              value={newPos.strategy}
-              onChange={(e) => setNewPos({ ...newPos, strategy: e.target.value })}
-              className="col-span-2 px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-amber-300"
-            >
-              {STRATEGY_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>
-                  {opt}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="col-span-2 sm:col-span-4 lg:col-span-8 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg transition"
-            >
-              ➕ 登錄進場部位（自動紀錄當時大盤體制 {regimeScore}/16 分）
-            </button>
-          </form>
-
-          {/* 持有中部位清單與四段式停損停利試算 */}
-          <div className="overflow-x-auto bg-slate-900/90 border border-slate-800 rounded-2xl">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="p-3">進場日 / 體制</th>
-                  <th className="p-3">標的 / 方向</th>
-                  <th className="p-3">進場價 / 現價</th>
-                  <th className="p-3">硬停損 (-4.5%)</th>
-                  <th className="p-3">四段式停利目標 (+5% / +10% / +18%)</th>
-                  <th className="p-3">進場策略標籤</th>
-                  <th className="p-3 text-right">操作</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {journal.openPositions.length === 0 ? (
-                  <tr>
-                    <td colSpan="7" className="p-6 text-center text-slate-500">
-                      目前無持有中部位
-                    </td>
-                  </tr>
-                ) : (
-                  journal.openPositions.map((p) => {
-                    const levels = calcFourTierLevels(p.entryPrice, p.direction);
-                    const live = stockPriceMap[p.code]?.close;
-                    return (
-                      <tr key={p.id} className="hover:bg-slate-800/40">
-                        <td className="p-3 font-mono">
-                          <div>{p.date}</div>
-                          <div className="text-[11px] text-amber-400">體制 {p.regimeAtEntry}/16</div>
-                        </td>
-                        <td className="p-3 font-bold">
-                          <span className="text-slate-100">{p.code}</span>{' '}
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[11px] ${
-                              p.direction === '做多'
-                                ? 'bg-rose-500/20 text-rose-300'
-                                : 'bg-emerald-500/20 text-emerald-300'
-                            }`}
-                          >
-                            {p.direction} {p.qty}
-                          </span>
-                        </td>
-                        <td className="p-3 font-mono">
-                          <div>成本: {p.entryPrice}</div>
-                          {live && <div className="text-cyan-300">現價: {live}</div>}
-                        </td>
-                        <td className="p-3 font-mono text-emerald-400 font-bold">
-                          {p.stopLossPrice || levels?.stopLoss}
-                        </td>
-                        <td className="p-3 font-mono text-rose-300">
-                          {levels ? `${levels.tp1} / ${levels.tp2} / ${levels.tp3}` : '-'}
-                        </td>
-                        <td className="p-3 text-slate-300">{p.strategy}</td>
-                        <td className="p-3 text-right">
-                          <button
-                            onClick={() => {
-                              setClosingItem(p);
-                              setClosePrice(live || p.entryPrice);
-                            }}
-                            className="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-white font-bold rounded-lg"
-                          >
-                            平倉覆盤
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* ==================================================================== */}
       {/* 分頁 C：歷史已平倉覆盤日誌                                           */}
       {/* ==================================================================== */}
       {activeSubTab === 'closed' && (
@@ -825,7 +824,7 @@ export default function RiskJournalVault({
                 <th className="p-3">標的 / 方向</th>
                 <th className="p-3">進場 ➔ 出場</th>
                 <th className="p-3">淨損益 / R倍數</th>
-                <th className="p-3">進場策略來源</th>
+                <th className="p-3">進場操作模式</th>
                 <th className="p-3">出場操作模式歸因</th>
               </tr>
             </thead>
