@@ -218,16 +218,16 @@ def run_batch_9_strategies():
             },
             {
                 "family_id": "stock_short_squeeze_season",
-                "family_name": "股東會除權息前高券資比軋空波段",
-                "name": "個股新策②：股東會除權息前高券資比軋空多（抱5日）",
+                "family_name": "股東會除權息前資減價穩法人鎖碼波段",
+                "name": "個股新策②：股東會除權息前資減價穩＋投信卡位多（抱5日）",
                 "direction": "做多",
                 "hold_days": 5,
                 "fwd_col": "fwd_5d_oc",
-                "theory": "Diamond & Verrecchia (1987) 融券強制回補約束與軋空溢價",
-                "hypothesis": "每年3~6月股東會與除權息融券強制回補旺季，高券資比且站穩月線標的易引發空單回補推升。",
-                "condition_desc": "3~6月回補旺季 + 券資比>22% + 融資使用率<35% + 站穩月線且量比>=1.2x（抱5日）",
-                "param_rationale": "券資比>22%確保空單擁擠度，融資<35%排除散戶過度槓桿籌碼凌亂股。",
-                "expr": "(month.isin([3, 4, 5, 6])) & (short_margin_ratio > 22.0) & (margin_util < 35.0) & (bias_ma20 > 0) & (vr5 >= 1.2)"
+                "theory": "Diamond & Verrecchia (1987) 融券強制回補約束與籌碼沉澱效應",
+                "hypothesis": "每年3~6月股東會與除權息強制回補旺季，融資餘額減少、使用率低且法人買超標的具備強勁軋空與填息動能。",
+                "condition_desc": "3~6月回補旺季 + 融資餘額減少(margin_chg<0) + 融資使用率<30% + 投信3日買超 + 站穩月線（抱5日）",
+                "param_rationale": "融資減少且使用率<30%確保籌碼乾淨無浮額，搭配投信買超與量比>=1.2x確認資金點火。",
+                "expr": "(month.isin([3, 4, 5, 6])) & (margin_chg < 0) & (margin_util < 30.0) & (trust_3d_lots > 50) & (bias_ma20 > 0) & (vr5 >= 1.2)"
             },
             {
                 "family_id": "stock_pre_revenue_stealth",
