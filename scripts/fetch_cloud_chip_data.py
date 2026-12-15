@@ -136,17 +136,18 @@ def check_news_anti_trap(code, name):
 
 
 def fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev):
-    """直接向證交所與櫃買中心官方 OpenAPI 抓取全市場最新單月營收（免 FinMind 限流、1 秒完成）"""
-    twse_rev = get_json("https://opendata.twse.com.tw/v1/opendata/t187ap05_L") or []
-    tpex_rev = get_json("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O") or []
-    all_rows = []
-    if isinstance(twse_rev, list):
-        all_rows.extend(twse_rev)
-    if isinstance(tpex_rev, list):
-        all_rows.extend(tpex_rev)
+    """直接向 FinMind 查詢全市場最新單月營收（支援雲端機房 IP，1 次請求取回全市場）"""
+    # 往前推 45 天確保涵蓋最新申報期（每月 1~10 號公告上月營收）
+    query_start = (now_tw - timedelta(days=45)).strftime("%Y-%m-%d")
+    df_rev = fetch_finmind("TaiwanStockMonthRevenue", start_date=query_start, ignore_budget=True)
 
-    if not all_rows:
-        print("⚠️ 官方 OpenAPI 單月營收暫無回應，保留既有資料。")
+    # 若 45 天內因假期或延遲無資料，放寬至 75 天再查一次
+    if df_rev.empty:
+        query_start_75 = (now_tw - timedelta(days=75)).strftime("%Y-%m-%d")
+        df_rev = fetch_finmind("TaiwanStockMonthRevenue", start_date=query_start_75, ignore_budget=True)
+
+    if df_rev.empty:
+        print("⚠️ FinMind 單月營收暫無回傳資料，保留既有紀錄。")
         return existing_rev
 
     # 載入本地 5 年歷史營收最大月營收基準（用來判定是否創歷史新高 ATH）
@@ -161,85 +162,62 @@ def fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev):
         except Exception:
             pass
 
-    parsed_items = []
-    latest_ym_num = 0
-    target_ym_str = ""
+    df_rev["code"] = df_rev["stock_id"].astype(str).str.strip()
+    df_rev["rev_ntd"] = df_rev["revenue"].apply(sfloat)
+    df_rev["ry"] = df_rev["revenue_year"].apply(sint)
+    df_rev["rm"] = df_rev["revenue_month"].apply(sint)
+    df_rev["ann_date"] = df_rev["date"].astype(str).str.strip()
+    df_rev = df_rev[(df_rev["rev_ntd"] > 0) & (df_rev["code"].isin(stocks_map.keys()))].copy()
 
-    for r in all_rows:
-        code = str(r.get("公司代號") or r.get("SecuritiesCompanyCode") or r.get("Code") or "").strip()
-        if len(code) != 4 or code not in stocks_map:
-            continue
-
-        ym_raw = str(r.get("資料年月") or r.get("YearMonth") or "").strip()
-        ym_digits = "".join(ch for ch in ym_raw if ch.isdigit())
-        if len(ym_digits) >= 4:
-            roc_y = int(ym_digits[:-2])
-            ad_y = roc_y + 1911 if roc_y < 1911 else roc_y
-            m_num = int(ym_digits[-2:])
-            ym_val = ad_y * 100 + m_num
-            ym_label = f"{ad_y}-{m_num:02d}"
-        else:
-            ym_val = 0
-            ym_label = ""
-
-        # 官方欄位單位為「仟元」，乘以 1000 轉為「元」
-        rev_k = sfloat(r.get("營業收入-當月營收") or r.get("當月營收") or r.get("MonthlyRevenue"))
-        if rev_k <= 0:
-            continue
-        rev_ntd = rev_k * 1000.0
-        rev_yi = round(rev_k / 1e5, 2)
-
-        mom_raw = r.get("營業收入-上月比較增減(%)") or r.get("上月比較增減(%)") or r.get("MoM")
-        yoy_raw = r.get("營業收入-去年同月增減(%)") or r.get("去年同月增減(%)") or r.get("YoY")
-        mom_pct = round(sfloat(mom_raw), 2) if str(mom_raw or "").strip() not in ("", "-", "--", "不適用", "N/A") else None
-        yoy_pct = round(sfloat(yoy_raw), 2) if str(yoy_raw or "").strip() not in ("", "-", "--", "不適用", "N/A") else None
-
-        ann_raw = str(r.get("出表日期") or r.get("Date") or "").strip()
-        ann_digits = "".join(ch for ch in ann_raw if ch.isdigit())
-        if len(ann_digits) == 7:
-            ann_date = f"{int(ann_digits[:3]) + 1911}-{ann_digits[3:5]}-{ann_digits[5:7]}"
-        elif len(ann_digits) == 8:
-            ann_date = f"{ann_digits[:4]}-{ann_digits[4:6]}-{ann_digits[6:8]}"
-        else:
-            ann_date = now_tw.strftime("%Y-%m-%d")
-
-        if ym_val > latest_ym_num:
-            latest_ym_num = ym_val
-            target_ym_str = ym_label
-
-        parsed_items.append({
-            "c": code,
-            "ym_val": ym_val,
-            "ym": ym_label,
-            "rev_ntd": rev_ntd,
-            "rev_yi": rev_yi,
-            "mom": mom_pct,
-            "yoy": yoy_pct,
-            "ann_date": ann_date
-        })
-
-    if not parsed_items:
+    if df_rev.empty:
         return existing_rev
 
-    # 僅保留最新申報期月份（若部分公司尚未申報完畢也一併納入最新期別）
-    curr_items = [x for x in parsed_items if x["ym_val"] == latest_ym_num] if latest_ym_num > 0 else parsed_items
-    latest_ann_date = max((x["ann_date"] for x in curr_items), default=now_tw.strftime("%Y-%m-%d"))
+    df_rev["ym_val"] = df_rev["ry"] * 100 + df_rev["rm"]
+    latest_ym_num = int(df_rev["ym_val"].max())
+    target_y = latest_ym_num // 100
+    target_m = latest_ym_num % 100
+    target_ym_str = f"{target_y}-{target_m:02d}"
+
+    prev_ym_num = (target_y - 1) * 100 + 12 if target_m == 1 else target_y * 100 + (target_m - 1)
+    prev_m_map = df_rev[df_rev["ym_val"] == prev_ym_num].set_index("code")["rev_ntd"].to_dict()
+
+    # 去年同月營收（再往前抓 13 個月補齊 YoY 計算基準）
+    yoy_start = (now_tw - timedelta(days=410)).strftime("%Y-%m-%d")
+    yoy_end = (now_tw - timedelta(days=330)).strftime("%Y-%m-%d")
+    df_last_y = fetch_finmind("TaiwanStockMonthRevenue", start_date=yoy_start, end_date=yoy_end, ignore_budget=True)
+    last_y_map = {}
+    if not df_last_y.empty:
+        df_last_y["code"] = df_last_y["stock_id"].astype(str).str.strip()
+        df_last_y["rev_ntd"] = df_last_y["revenue"].apply(sfloat)
+        df_last_y["ym_val"] = df_last_y["revenue_year"].apply(sint) * 100 + df_last_y["revenue_month"].apply(sint)
+        last_y_num = (target_y - 1) * 100 + target_m
+        last_y_map = df_last_y[df_last_y["ym_val"] == last_y_num].set_index("code")["rev_ntd"].to_dict()
+
+    curr_df = df_rev[df_rev["ym_val"] == latest_ym_num].sort_values("ann_date").drop_duplicates("code", keep="last")
+    latest_ann_date = str(curr_df["ann_date"].max()) if not curr_df.empty else now_tw.strftime("%Y-%m-%d")
 
     rev_records = []
     rev_stock_map = {}
-    for x in curr_items:
-        c = x["c"]
+    for _, r in curr_df.iterrows():
+        c = r["code"]
         st = stocks_map[c]
+        rev_ntd = float(r["rev_ntd"])
+        rev_yi = round(rev_ntd / 1e8, 2)
+        pm_val = float(prev_m_map.get(c, 0))
+        ly_val = float(last_y_map.get(c, 0))
         h_max = float(hist_max_map.get(c, 0))
-        is_ath = bool(h_max > 0 and x["rev_ntd"] > h_max)
+
+        mom_pct = round((rev_ntd - pm_val) / pm_val * 100, 2) if pm_val > 0 else None
+        yoy_pct = round((rev_ntd - ly_val) / ly_val * 100, 2) if ly_val > 0 else None
+        is_ath = bool(h_max > 0 and rev_ntd > h_max)
 
         rev_stock_map[c] = {
-            "ym": x["ym"] or target_ym_str,
-            "rev_yi": x["rev_yi"],
-            "mom": x["mom"],
-            "yoy": x["yoy"],
+            "ym": target_ym_str,
+            "rev_yi": rev_yi,
+            "mom": mom_pct,
+            "yoy": yoy_pct,
             "ath": is_ath,
-            "ann": x["ann_date"]
+            "ann": r["ann_date"]
         }
 
         if st["amt_yi"] >= 0.5:
@@ -249,11 +227,11 @@ def fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev):
                 "p": st["p"],
                 "chg": st["chg"],
                 "amt_yi": st["amt_yi"],
-                "rev_yi": x["rev_yi"],
-                "mom": x["mom"],
-                "yoy": x["yoy"],
+                "rev_yi": rev_yi,
+                "mom": mom_pct,
+                "yoy": yoy_pct,
                 "ath": is_ath,
-                "ann_date": x["ann_date"]
+                "ann_date": r["ann_date"]
             })
 
     is_before_10th = now_tw.day <= 10
@@ -286,12 +264,12 @@ def fetch_official_monthly_revenue(stocks_map, now_tw, existing_rev):
         reverse=True
     )[:25]
 
-    print(f"💰 官方 OpenAPI 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_items)} 檔！")
+    print(f"💰 FinMind 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_df)} 檔！")
     return {
         "target_ym": target_ym_str,
         "latest_ann_date": latest_ann_date,
         "is_before_10th": is_before_10th,
-        "total_reported": len(curr_items),
+        "total_reported": len(curr_df),
         "daily_new_ath": daily_new_ath,
         "daily_new_mom": daily_new_mom,
         "daily_new_yoy": daily_new_yoy,
