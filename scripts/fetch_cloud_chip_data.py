@@ -3,6 +3,7 @@ import json
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import requests
 import urllib3
@@ -145,23 +146,13 @@ def check_news_anti_trap(code, name):
 
 
 def fetch_sponsor_monthly_revenue(stocks_map, now_tw, existing_rev):
-    """發揮 FinMind Sponsor 方案權限：分段精準抓取最新申報期、上月與去年同月營收，避免單次筆數截斷"""
+    """使用 Sponsor 方案並行帶 data_id 查詢所有合格流動性個股（完整取回最新單月營收、上月與去年同月）"""
     end_str = now_tw.strftime("%Y-%m-%d")
-    # 1. 精準抓取近 75 天全市場最新公告營收（完整涵蓋最新一期 2026-11 與前一期 2026-10）
-    recent_start = (now_tw - timedelta(days=75)).strftime("%Y-%m-%d")
-    df_recent = fetch_finmind("TaiwanStockMonthRevenue", start_date=recent_start, end_date=end_str, ignore_budget=True)
+    start_str = (now_tw - timedelta(days=430)).strftime("%Y-%m-%d")
 
-    # 2. 精準抓取去年同月公告區間，用來計算精準 YoY%
-    yoy_start = (now_tw - timedelta(days=405)).strftime("%Y-%m-%d")
-    yoy_end = (now_tw - timedelta(days=330)).strftime("%Y-%m-%d")
-    df_yoy = fetch_finmind("TaiwanStockMonthRevenue", start_date=yoy_start, end_date=yoy_end, ignore_budget=True)
-
-    frames = [d for d in [df_recent, df_yoy] if not d.empty]
-    if not frames:
-        print("⚠️ FinMind 單月營收暫無回傳資料，保留既有紀錄。")
+    target_codes = [c for c, st in stocks_map.items() if st.get("amt_yi", 0) >= 0.5]
+    if not target_codes:
         return existing_rev
-
-    df_rev = pd.concat(frames, ignore_index=True)
 
     hist_max_map = {}
     if os.path.exists(REV_CACHE_PATH):
@@ -174,80 +165,95 @@ def fetch_sponsor_monthly_revenue(stocks_map, now_tw, existing_rev):
         except Exception:
             pass
 
-    df_rev["code"] = df_rev["stock_id"].astype(str).str.strip()
-    df_rev["rev_ntd"] = df_rev["revenue"].apply(sfloat)
-    df_rev["ry"] = df_rev["revenue_year"].apply(sint)
-    df_rev["rm"] = df_rev["revenue_month"].apply(sint)
-    df_rev["ann_date"] = df_rev["date"].astype(str).str.strip()
-    df_rev = df_rev[(df_rev["rev_ntd"] > 0) & (df_rev["code"].isin(stocks_map.keys()))].copy()
+    def _fetch_one(code):
+        df_one = fetch_finmind("TaiwanStockMonthRevenue", data_id=code, start_date=start_str, end_date=end_str, ignore_budget=True)
+        if df_one.empty:
+            return None
+        df_one["rev_ntd"] = df_one["revenue"].apply(sfloat)
+        df_one["ry"] = df_one["revenue_year"].apply(sint)
+        df_one["rm"] = df_one["revenue_month"].apply(sint)
+        df_one["ann_date"] = df_one["date"].astype(str).str.strip()
+        df_one = df_one[df_one["rev_ntd"] > 0].copy()
+        if df_one.empty:
+            return None
+        df_one["ym_val"] = df_one["ry"] * 100 + df_one["rm"]
+        df_one = df_one.sort_values("ann_date").drop_duplicates("ym_val", keep="last").sort_values("ym_val")
+        last_r = df_one.iloc[-1]
+        latest_ym = int(last_r["ym_val"])
+        ty, tm = latest_ym // 100, latest_ym % 100
+        prev_ym = (ty - 1) * 100 + 12 if tm == 1 else ty * 100 + (tm - 1)
+        last_y_ym = (ty - 1) * 100 + tm
 
-    if df_rev.empty:
+        rev_ntd = float(last_r["rev_ntd"])
+        pm_rows = df_one[df_one["ym_val"] == prev_ym]
+        ly_rows = df_one[df_one["ym_val"] == last_y_ym]
+        pm_val = float(pm_rows.iloc[-1]["rev_ntd"]) if not pm_rows.empty else 0.0
+        ly_val = float(ly_rows.iloc[-1]["rev_ntd"]) if not ly_rows.empty else 0.0
+
+        before_df = df_one[df_one["ym_val"] < latest_ym]
+        local_max = float(before_df["rev_ntd"].max()) if not before_df.empty else 0.0
+        h_max = max(float(hist_max_map.get(code, 0)), local_max)
+
+        return {
+            "c": code,
+            "ym_val": latest_ym,
+            "ym": f"{ty}-{tm:02d}",
+            "rev_yi": round(rev_ntd / 1e8, 2),
+            "mom": round((rev_ntd - pm_val) / pm_val * 100, 2) if pm_val > 0 else None,
+            "yoy": round((rev_ntd - ly_val) / ly_val * 100, 2) if ly_val > 0 else None,
+            "ath": bool(h_max > 0 and rev_ntd > h_max),
+            "ann_date": str(last_r["ann_date"])
+        }
+
+    results = []
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        futures = {ex.submit(_fetch_one, c): c for c in target_codes}
+        for fut in as_completed(futures):
+            try:
+                res = fut.result()
+                if res:
+                    results.append(res)
+            except Exception:
+                pass
+
+    if not results:
+        print("⚠️ 並行單月營收查詢無回傳資料，保留既有紀錄。")
         return existing_rev
 
-    df_rev["ym_val"] = df_rev["ry"] * 100 + df_rev["rm"]
-    latest_ym_num = int(df_rev["ym_val"].max())
-    target_y = latest_ym_num // 100
-    target_m = latest_ym_num % 100
-    target_ym_str = f"{target_y}-{target_m:02d}"
+    ym_counts = {}
+    for r in results:
+        ym_counts[r["ym_val"]] = ym_counts.get(r["ym_val"], 0) + 1
+    target_ym_val = max(ym_counts.keys(), key=lambda k: (ym_counts[k] >= 50, k))
+    target_ym_str = f"{target_ym_val // 100}-{target_ym_val % 100:02d}"
 
-    prev_ym_num = (target_y - 1) * 100 + 12 if target_m == 1 else target_y * 100 + (target_m - 1)
-    last_y_num = (target_y - 1) * 100 + target_m
-
-    prev_m_map = (
-        df_rev[df_rev["ym_val"] == prev_ym_num]
-        .sort_values("ann_date")
-        .drop_duplicates("code", keep="last")
-        .set_index("code")["rev_ntd"]
-        .to_dict()
-    )
-    last_y_map = (
-        df_rev[df_rev["ym_val"] == last_y_num]
-        .sort_values("ann_date")
-        .drop_duplicates("code", keep="last")
-        .set_index("code")["rev_ntd"]
-        .to_dict()
-    )
-
-    curr_df = df_rev[df_rev["ym_val"] == latest_ym_num].sort_values("ann_date").drop_duplicates("code", keep="last")
-    latest_ann_date = str(curr_df["ann_date"].max()) if not curr_df.empty else end_str
+    curr_items = [r for r in results if r["ym_val"] == target_ym_val]
+    latest_ann_date = max((r["ann_date"] for r in curr_items), default=end_str)
 
     rev_records = []
     rev_stock_map = {}
-    for _, r in curr_df.iterrows():
-        c = r["code"]
+    for r in curr_items:
+        c = r["c"]
         st = stocks_map[c]
-        rev_ntd = float(r["rev_ntd"])
-        rev_yi = round(rev_ntd / 1e8, 2)
-        pm_val = float(prev_m_map.get(c, 0))
-        ly_val = float(last_y_map.get(c, 0))
-        h_max = float(hist_max_map.get(c, 0))
-
-        mom_pct = round((rev_ntd - pm_val) / pm_val * 100, 2) if pm_val > 0 else None
-        yoy_pct = round((rev_ntd - ly_val) / ly_val * 100, 2) if ly_val > 0 else None
-        is_ath = bool(h_max > 0 and rev_ntd > h_max)
-
         rev_stock_map[c] = {
-            "ym": target_ym_str,
-            "rev_yi": rev_yi,
-            "mom": mom_pct,
-            "yoy": yoy_pct,
-            "ath": is_ath,
+            "ym": r["ym"],
+            "rev_yi": r["rev_yi"],
+            "mom": r["mom"],
+            "yoy": r["yoy"],
+            "ath": r["ath"],
             "ann": r["ann_date"]
         }
-
-        if st["amt_yi"] >= 0.5:
-            rev_records.append({
-                "c": c,
-                "n": st["n"],
-                "p": st["p"],
-                "chg": st["chg"],
-                "amt_yi": st["amt_yi"],
-                "rev_yi": rev_yi,
-                "mom": mom_pct,
-                "yoy": yoy_pct,
-                "ath": is_ath,
-                "ann_date": r["ann_date"]
-            })
+        rev_records.append({
+            "c": c,
+            "n": st["n"],
+            "p": st["p"],
+            "chg": st["chg"],
+            "amt_yi": st["amt_yi"],
+            "rev_yi": r["rev_yi"],
+            "mom": r["mom"],
+            "yoy": r["yoy"],
+            "ath": r["ath"],
+            "ann_date": r["ann_date"]
+        })
 
     is_before_10th = now_tw.day <= 10
     daily_new_recs = [x for x in rev_records if x["ann_date"] == latest_ann_date] if is_before_10th else []
@@ -279,12 +285,12 @@ def fetch_sponsor_monthly_revenue(stocks_map, now_tw, existing_rev):
         reverse=True
     )[:25]
 
-    print(f"💰 FinMind [{FINMIND_PLAN}] 單月營收 ({target_ym_str}) 更新完成：已公告 {len(curr_df)} 檔｜MoM榜 {len(top_mom)} 檔｜YoY榜 {len(top_yoy)} 檔！")
+    print(f"💰 FinMind [Sponsor並行] 單月營收 ({target_ym_str}) 完成：已公告 {len(curr_items)} 檔｜MoM榜 {len(top_mom)} 檔｜YoY榜 {len(top_yoy)} 檔！")
     return {
         "target_ym": target_ym_str,
         "latest_ann_date": latest_ann_date,
         "is_before_10th": is_before_10th,
-        "total_reported": len(curr_df),
+        "total_reported": len(curr_items),
         "daily_new_ath": daily_new_ath,
         "daily_new_mom": daily_new_mom,
         "daily_new_yoy": daily_new_yoy,
@@ -1074,7 +1080,7 @@ def main():
         except Exception as e:
             print(f"⚠️ 細產業週月報酬計算警告: {e}")
 
-    # 16. 單月營收全市場追蹤（Sponsor 方案分段精準查詢）
+    # 16. 單月營收全市場追蹤（Sponsor 方案並行帶 data_id 精準查詢）
     existing_rev = existing_data.get("monthly_revenue", {
         "target_ym": "",
         "latest_ann_date": "",
