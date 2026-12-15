@@ -74,7 +74,5 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           mkdir -p data public
-          git add -f public/market_dashboard_data.json public/black_k_history.json public/tg_notify_state.json data/monthly_revenue_5y.parquet data/pick_track_history.json 2>/dev/null || true
-          git commit -m "Auto-update market data, revenue & performance tracker" || exit 0
-          git pull --rebase origin main || true
-          git push origin main
+          git add -A public data
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update market data, revenue & performance tracker" && git pull --rebase origin main && git push origin main)
