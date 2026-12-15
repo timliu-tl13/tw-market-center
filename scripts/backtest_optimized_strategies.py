@@ -274,9 +274,9 @@ def run_optimized_backtests():
                 "version": "v2.0",
                 "name": "個股優化②：漲停基因排除法人鎖碼＋開高量縮短空 v2.0（抱1日）",
                 "direction": "放空", "hold_days": 1, "fwd_col": "fwd_1d_oc", "stop_loss": -4.0,
-                "hypothesis": "排除前日外資與投信大買鎖碼股，專空散戶隔日沖拉抬之漲停股；次日無量開高0.5%~3.5%進場放空並設-4%硬停損。",
-                "condition_desc": "前日漲停但外資<=200張且投信<=100張 + 次日開高0.5%~3.5% + 量縮vr1<=1.2 + 硬停損-4%（抱1日）",
-                "expr": "(prev_limit_up == 1) & (is_limit_up == 0) & (foreign_1d_lots <= 200) & (trust_1d_lots <= 100) & (ret_1d >= 0.5) & (ret_1d <= 3.5) & (vr1 <= 1.20)",
+                "hypothesis": "排除近3日外資與投信大買鎖碼股，專空散戶隔日沖拉抬之漲停股；次日無量開高0.5%~3.5%進場放空並設-4%硬停損。",
+                "condition_desc": "前日漲停但外資3日<=300張且投信3日<=150張 + 次日開高0.5%~3.5% + 量縮vr1<=1.2 + 硬停損-4%（抱1日）",
+                "expr": "(prev_limit_up == 1) & (is_limit_up == 0) & (foreign_3d_lots <= 300) & (trust_3d_lots <= 150) & (ret_1d >= 0.5) & (ret_1d <= 3.5) & (vr1 <= 1.20)",
                 "delta_note": "排除法人大買鎖碼股並加入-4%硬停損，根治初版MDD高達-68.8%的尾部風險"
             }
         ]
@@ -384,18 +384,3 @@ def run_optimized_backtests():
         "━━━━━━━━━━━━━━━━━━",
         "<b>📈 一、Wave_Long 波段多頭演進樹（v1.0 ➔ v3.0）</b>",
         *(wave_reports or ["暫無合格樣本"]),
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>🔧 二、個股待優化策略 v2.0 進化結果</b>",
-        *(stock_opt_reports or ["暫無合格樣本"]),
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>⚡ 三、台指期待優化策略 v2.0 進化結果</b>",
-        *(fut_opt_reports or ["暫無合格樣本"]),
-        "━━━━━━━━━━━━━━━━━━",
-        "🔐 全部進化版本已寫入 AES-256 加密策略實驗室金庫！"
-    ]
-    send_telegram_text("\n".join(msg_lines), label="策略v2.0進化回測戰報")
-    print("🎉 所有進化策略回測完成！")
-
-
-if __name__ == "__main__":
-    run_optimized_backtests()
