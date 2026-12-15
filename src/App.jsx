@@ -822,12 +822,16 @@ export default function App() {
                     <p className="text-[11px] text-slate-400 mt-1">自動掃描併購/處置/漲停新聞地雷・排除軋空陷阱</p>
                   </button>
 
-                  <button onClick={() => setActiveTab('risk')} className="text-left p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/35 hover:border-amber-400 transition">
+                  <button onClick={() => setActiveTab('lab')} className="text-left p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 hover:border-purple-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-amber-300">🛡️ 實戰覆盤與風控中心</span>
-                      <span className="text-sm font-bold font-mono text-amber-300">{isVaultUnlocked ? '已解鎖' : 'AES-256 加密'}</span>
+                      <span className="text-xs font-semibold text-purple-300">🏆 量化體制 ＆ 定案主力庫</span>
+                      <span className="text-lg font-bold font-mono text-amber-400">
+                        {regimeData?.today?.score ?? 4}/16分・{unlockedLabData ? `${totalProductionCount}支上線` : '7支定案'}
+                      </span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">損益折線圖・操作模式歸因・體制微台指避險試算</p>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      建議持股上限 {regimeData?.today?.max_exposure_pct ?? 45}%・點擊進入策略實驗室
+                    </p>
                   </button>
                 </div>
               </div>
