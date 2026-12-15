@@ -1,4 +1,4 @@
-name: Run Market Regime & Resonance Backtest
+name: Run Market Regime & Strategy Backtest
 
 on:
   workflow_dispatch:
@@ -6,9 +6,11 @@ on:
       script_target:
         description: '選擇要執行的量化回測腳本'
         required: true
-        default: 'resonance'
+        default: 'batch_9'
         type: choice
         options:
+          - batch_9
+          - wave_long
           - resonance
           - regime
 
@@ -18,7 +20,7 @@ permissions:
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -29,24 +31,29 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install requests pandas numpy pyarrow fastparquet
+        run: pip install requests pandas numpy pyarrow fastparquet cryptography
 
       - name: Run Selected Backtest Script
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          ALPHA_VAULT_PASSWORD: ${{ secrets.ALPHA_VAULT_PASSWORD }}
         run: |
           if [ "${{ github.event.inputs.script_target }}" = "regime" ]; then
             python -u scripts/backtest_market_regime.py
-          else
+          elif [ "${{ github.event.inputs.script_target }}" = "resonance" ]; then
             python -u scripts/backtest_regime_short_resonance.py
+          elif [ "${{ github.event.inputs.script_target }}" = "wave_long" ]; then
+            python -u scripts/backtest_wave_long.py
+          else
+            python -u scripts/backtest_9_new_strategies.py
           fi
 
       - name: Commit and Push Backtest Result
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          mkdir -p public
-          git add -f public/market_regime_backtest.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update backtest result" && git pull --rebase origin main && git push origin main)
+          mkdir -p public data
+          git add -A public data
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update strategy backtest results" && git pull --rebase origin main && git push origin main)
