@@ -141,17 +141,28 @@ def run_market_regime_backtest():
     cache_path = "data/stock_5y_cache.parquet"
     if os.path.exists(cache_path):
         sdf = pd.read_parquet(cache_path)
-        sdf["close"] = sdf["close"].apply(sfloat)
-        sdf["open"] = sdf["open"].apply(sfloat)
-        sdf = sdf.sort_values(["stock_id", "date"])
-        sdf["s_ma20"] = sdf.groupby("stock_id")["close"].transform(lambda s: s.rolling(20).mean())
-        sdf["above_ma20"] = (sdf["close"] > sdf["s_ma20"]).astype(int)
-        sdf["is_red"] = (sdf["close"] > sdf["open"]).astype(int)
-        brd = sdf.groupby("date").agg(
-            pct_above_ma20=("above_ma20", "mean"),
-            pct_red=("is_red", "mean")
-        ).reset_index()
-        df = df.merge(brd, on="date", how="left")
+        id_col = "code" if "code" in sdf.columns else ("stock_id" if "stock_id" in sdf.columns else None)
+        if id_col and "date" in sdf.columns and "close" in sdf.columns:
+            sdf["close"] = sdf["close"].apply(sfloat)
+            sdf = sdf.sort_values([id_col, "date"])
+            if "bias_ma20" in sdf.columns:
+                sdf["above_ma20"] = (sdf["bias_ma20"].apply(sfloat) > 0).astype(int)
+            else:
+                sdf["s_ma20"] = sdf.groupby(id_col)["close"].transform(lambda s: s.rolling(20).mean())
+                sdf["above_ma20"] = (sdf["close"] > sdf["s_ma20"]).astype(int)
+
+            if "open" in sdf.columns:
+                sdf["is_red"] = (sdf["close"] > sdf["open"].apply(sfloat)).astype(int)
+            elif "ret_1d" in sdf.columns:
+                sdf["is_red"] = (sdf["ret_1d"].apply(sfloat) > 0).astype(int)
+            else:
+                sdf["is_red"] = sdf["above_ma20"]
+
+            brd = sdf.groupby("date").agg(
+                pct_above_ma20=("above_ma20", "mean"),
+                pct_red=("is_red", "mean")
+            ).reset_index()
+            df = df.merge(brd, on="date", how="left")
     else:
         df["pct_above_ma20"] = np.where(df["close"] > df["ma20"], 0.58, 0.35)
         df["pct_red"] = np.where(df["ret_1d"] > 0, 0.55, 0.40)
