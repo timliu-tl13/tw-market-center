@@ -19,6 +19,7 @@ on:
           - audit
           - retest
           - weekly
+          - Wave_long
       audit_keyword:
         description: '當選擇 audit 模式時，輸入要抽查的策略名稱關鍵字'
         required: false
@@ -64,6 +65,8 @@ jobs:
             python scripts/daily_alpha_lab.py retest
           elif [ "${{ github.event.inputs.task_mode }}" = "weekly" ]; then
             python scripts/daily_alpha_lab.py weekly
+          elif [ "${{ github.event.inputs.task_mode }}" = "wave_long" ]; then
+            python scripts/backtest_wave_long.py
           else
             python scripts/daily_alpha_lab.py daily
           fi
