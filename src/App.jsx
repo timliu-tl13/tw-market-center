@@ -2243,6 +2243,9 @@ export default function App() {
             }}
             regimeData={regimeData}
             stockPriceMap={stockPriceMap}
+            productionStrategies={(unlockedLabData?.experiments || [])
+              .filter((item) => isExpProduction(item))
+              .map((item) => `🤖 ${item.name}（${item.direction}）`)}
           />
         )}
       </main>
