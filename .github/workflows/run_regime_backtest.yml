@@ -6,9 +6,10 @@ on:
       script_target:
         description: '選擇要執行的量化回測腳本'
         required: true
-        default: 'batch_9'
+        default: 'optimize_v2'
         type: choice
         options:
+          - optimize_v2
           - batch_9
           - wave_long
           - resonance
@@ -46,8 +47,10 @@ jobs:
             python -u scripts/backtest_regime_short_resonance.py
           elif [ "${{ github.event.inputs.script_target }}" = "wave_long" ]; then
             python -u scripts/backtest_wave_long.py
-          else
+          elif [ "${{ github.event.inputs.script_target }}" = "batch_9" ]; then
             python -u scripts/backtest_9_new_strategies.py
+          else
+            python -u scripts/backtest_optimized_strategies.py
           fi
 
       - name: Commit and Push Backtest Result
