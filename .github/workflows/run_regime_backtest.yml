@@ -6,9 +6,10 @@ on:
       script_target:
         description: '選擇要執行的量化回測腳本'
         required: true
-        default: 'optimize_v2'
+        default: 'sync_7_prod'
         type: choice
         options:
+          - sync_7_prod
           - optimize_v2
           - batch_9
           - wave_long
@@ -39,9 +40,11 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          ALPHA_VAULT_PASSWORD: ${{ secrets.ALPHA_VAULT_PASSWORD }}
+          ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
         run: |
-          if [ "${{ github.event.inputs.script_target }}" = "regime" ]; then
+          if [ "${{ github.event.inputs.script_target }}" = "sync_7_prod" ]; then
+            python -u scripts/sync_production_vault.py
+          elif [ "${{ github.event.inputs.script_target }}" = "regime" ]; then
             python -u scripts/backtest_market_regime.py
           elif [ "${{ github.event.inputs.script_target }}" = "resonance" ]; then
             python -u scripts/backtest_regime_short_resonance.py
