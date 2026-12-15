@@ -28,7 +28,6 @@ const isExcludedMegaCap = (code) => {
   return c.startsWith('28') || c.startsWith('58') || c.startsWith('60') || HEAVY_EXCLUDE.has(c);
 };
 
-// 瀏覽器原生 WebCrypto AES-256-GCM 解密器
 function b64ToBytes(b64) {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -95,7 +94,6 @@ export default function App() {
   const [labSearch, setLabSearch] = useState('');
   const [expandedCards, setExpandedCards] = useState({});
 
-  // 網頁端自訂「正式定案主力」狀態（記憶於 localStorage，可一鍵切換任何策略為正式定案）
   const [customProdMap, setCustomProdMap] = useState(() => {
     try {
       const saved = localStorage.getItem('alpha_lab_custom_prod_v1');
@@ -124,7 +122,7 @@ export default function App() {
     try {
       localStorage.setItem('alpha_lab_custom_prod_v1', JSON.stringify(updated));
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
   };
 
@@ -337,6 +335,9 @@ export default function App() {
     if (isExcludedMegaCap(code)) {
       badges.push({ label: '權值/金融股(不入選股榜)', tone: 'slate' });
     }
+    if (target?.news_risk && target.news_risk.length > 0) {
+      badges.push({ label: `⚠️突發利多防軋空(${target.news_risk.join('/')})`, tone: 'rose' });
+    }
     if (revInfo?.ath) {
       badges.push({ label: `🏆${revInfo.ym}營收創歷史新高`, tone: 'rose' });
     } else if (revInfo && Number(revInfo.yoy) >= 30) {
@@ -387,7 +388,6 @@ export default function App() {
     };
   }, [diagQuery, data, evaluatedAllV7, sortedItStreak]);
 
-  // 解密後的實驗室篩選與排序（含 🏆 正式定案主力 與核心策略演進樹）
   const filteredLabExps = useMemo(() => {
     if (!unlockedLabData?.experiments) return [];
     const kw = labSearch.trim().toLowerCase();
@@ -452,6 +452,7 @@ export default function App() {
 
   const ms = data.market_summary || {};
   const revData = data.monthly_revenue || {};
+  const pickTracker = data.pick_tracker || {};
   const nowTwDay = new Date(Date.now() + 8 * 3600 * 1000).getUTCDate();
   const hasDailyNewRev =
     nowTwDay <= 10 &&
@@ -774,10 +775,10 @@ export default function App() {
 
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 hover:border-emerald-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選（1~3分高檔轉弱 TOP 30）</span>
+                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選（含突發利多防雷標籤）</span>
                       <span className="text-xl font-bold font-mono text-emerald-400">{v7Stats.pureBadList.length} 檔</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">爆量1~2分置頂・已排除分點集中與5分軋空陷阱</p>
+                    <p className="text-[11px] text-slate-400 mt-1">自動掃描併購/處置/漲停新聞地雷・排除軋空陷阱</p>
                   </button>
 
                   <button onClick={() => setActiveTab('lab')} className="text-left p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 hover:border-purple-400 transition">
@@ -1006,9 +1007,14 @@ export default function App() {
                               <div className="text-[10px] font-mono text-amber-300 mt-0.5">{fmtNum(s.volRatio, 2)}x</div>
                             </td>
                             <td className="py-2.5 text-right font-mono text-emerald-300 whitespace-nowrap">{fmtNum(s.d1, 1)}%</td>
-                            <td className="py-2.5 pl-2 min-w-[130px]">
+                            <td className="py-2.5 pl-2 min-w-[140px]">
                               <div className="text-[11px] text-slate-200 whitespace-nowrap">{s.dynamicAdv.split('：')[0]}</div>
                               <div className="flex flex-wrap gap-1 mt-1">
+                                {s.news_risk && s.news_risk.length > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-600/35 text-rose-200 border border-rose-500/60 text-[10px] font-bold whitespace-nowrap">
+                                    ⚠️利多防雷({s.news_risk.join('/')})
+                                  </span>
+                                )}
                                 {s.isSurgeVolWeak && <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-semibold whitespace-nowrap">爆量≥1.5x</span>}
                                 {s.sd === 1 && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] whitespace-nowrap">發散</span>}
                                 {s.sdt === 1 && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] whitespace-nowrap">當沖熱</span>}
@@ -1024,6 +1030,73 @@ export default function App() {
                   </div>
                 )}
               </div>
+            </div>
+
+            {/* 應用 8：歷史選股 T+1 / T+3 實際績效自動追蹤榜 */}
+            <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-sky-300 flex items-center gap-2">
+                    📊 歷史選股 T+1 / T+3 實際績效自動追蹤榜（近 20 交易日樣本外實盤驗證）
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    系統每日自動記錄點名清單，並以隔日（T+1）開盤進場扣 0.25% 交易成本計算真實樣本外勝率
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+                  <span className="px-2.5 py-1 rounded-lg bg-rose-950/50 border border-rose-500/30 text-rose-300">
+                    波段首選(T+3)：<strong>{pickTracker.long_count || 0}筆</strong>｜勝率 <strong>{pickTracker.long_win_rate !== null && pickTracker.long_win_rate !== undefined ? `${pickTracker.long_win_rate}%` : '累積中'}</strong>
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/30 text-emerald-300">
+                    打黑K首選(T+1)：<strong>{pickTracker.short_count || 0}筆</strong>｜勝率 <strong>{pickTracker.short_win_rate !== null && pickTracker.short_win_rate !== undefined ? `${pickTracker.short_win_rate}%` : '累積中'}</strong>
+                  </span>
+                </div>
+              </div>
+
+              {(pickTracker.recent_records || []).length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-400">
+                  已啟動今日首筆紀錄建檔，下一個交易日收盤後將自動結算 T+1 與 T+3 真實績效！
+                </p>
+              ) : (
+                <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                      <tr>
+                        <th className="py-2 text-left">訊號日</th>
+                        <th className="py-2 text-left">策略類型</th>
+                        <th className="py-2 text-left">個股</th>
+                        <th className="py-2 text-right">訊號收盤</th>
+                        <th className="py-2 text-right">T+1 進場開盤</th>
+                        <th className="py-2 text-right">T+1 淨報酬</th>
+                        <th className="py-2 text-right">T+3 淨報酬</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/50">
+                      {(pickTracker.recent_records || []).map((r, i) => (
+                        <tr key={i} className="hover:bg-slate-800/40 whitespace-nowrap">
+                          <td className="py-1.5 font-mono text-slate-400">{r.date}</td>
+                          <td className="py-1.5">
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              r.side === 'long' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                            }`}>
+                              {r.tag}
+                            </span>
+                          </td>
+                          <td className="py-1.5 font-medium text-slate-200">{r.c} {r.n}</td>
+                          <td className="py-1.5 text-right font-mono text-slate-300">{fmtNum(r.signal_p)}</td>
+                          <td className="py-1.5 text-right font-mono text-slate-300">{r.entry_p > 0 ? fmtNum(r.entry_p) : '待開盤'}</td>
+                          <td className={`py-1.5 text-right font-mono font-semibold ${pctColor(r.t1_ret)}`}>
+                            {r.t1_ret !== null && r.t1_ret !== undefined ? pctSign(r.t1_ret) : '-'}
+                          </td>
+                          <td className={`py-1.5 text-right font-mono font-semibold ${pctColor(r.t3_ret)}`}>
+                            {r.t3_ret !== null && r.t3_ret !== undefined ? pctSign(r.t3_ret) : '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1824,7 +1897,6 @@ export default function App() {
               </div>
             ) : (
               <>
-                {/* 頂部狀態列與重新上鎖 */}
                 <div className="bg-slate-900/90 border border-purple-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-base font-bold text-white flex items-center gap-2">
@@ -1846,7 +1918,6 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* 4 張總覽統計卡片 */}
                 {(() => {
                   const exps = unlockedLabData.experiments || [];
                   const passedCnt = exps.filter((x) => x.passed || isExpProduction(x)).length;
@@ -1876,7 +1947,6 @@ export default function App() {
                   );
                 })()}
 
-                {/* 分類標籤、排序與搜尋列 */}
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     {[
@@ -1946,7 +2016,6 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 顯示經典理論知識庫 或 策略研究卡片 */}
                 {labCategory === 'LIT' ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {filteredLabLit.map((lit, idx) => (
@@ -2016,7 +2085,6 @@ export default function App() {
                                     {item.direction}・{hLabel}
                                   </span>
 
-                                  {/* 網頁端一鍵手動切換正式定案按鈕 */}
                                   <button
                                     type="button"
                                     onClick={(e) => toggleExpProduction(e, item)}
