@@ -8,7 +8,7 @@
       "n": "智邦",
       "signal_p": 1655.0,
       "entry_p": 1620.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": -2.41,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -21,7 +21,7 @@
       "n": "健策",
       "signal_p": 5025.0,
       "entry_p": 4990.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": -4.06,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -34,7 +34,7 @@
       "n": "穩懋",
       "signal_p": 506.0,
       "entry_p": 494.5,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 1.06,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -47,7 +47,7 @@
       "n": "啟碁",
       "signal_p": 204.5,
       "entry_p": 203.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 3.94,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -60,7 +60,7 @@
       "n": "研華",
       "signal_p": 676.0,
       "entry_p": 665.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": -1.0,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -73,7 +73,7 @@
       "n": "世芯-KY",
       "signal_p": 4040.0,
       "entry_p": 3965.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 2.9,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -86,7 +86,7 @@
       "n": "華航",
       "signal_p": 22.2,
       "entry_p": 21.8,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": -1.63,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -99,7 +99,7 @@
       "n": "盟立",
       "signal_p": 155.5,
       "entry_p": 155.5,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": -0.57,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -112,7 +112,7 @@
       "n": "致茂",
       "signal_p": 991.0,
       "entry_p": 981.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 3.83,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -125,7 +125,7 @@
       "n": "雙鴻",
       "signal_p": 808.0,
       "entry_p": 780.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 1.67,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -138,7 +138,7 @@
       "n": "金像電",
       "signal_p": 640.0,
       "entry_p": 630.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 0.86,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -151,7 +151,7 @@
       "n": "玉晶光",
       "signal_p": 622.0,
       "entry_p": 610.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": -1.56,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -164,7 +164,7 @@
       "n": "欣興",
       "signal_p": 605.0,
       "entry_p": 599.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 5.59,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -177,7 +177,7 @@
       "n": "貿聯-KY",
       "signal_p": 1315.0,
       "entry_p": 1285.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 4.03,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -190,7 +190,7 @@
       "n": "長榮航",
       "signal_p": 44.85,
       "entry_p": 43.55,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 0.21,
       "t3_ret": null,
       "t1_date": "2026-12-15"
@@ -203,7 +203,7 @@
       "n": "愛普*",
       "signal_p": 430.0,
       "entry_p": 422.0,
-      "days_elapsed": 1,
+      "days_elapsed": 2,
       "t1_ret": 2.59,
       "t3_ret": null,
       "t1_date": "2026-12-15"
