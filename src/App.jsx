@@ -3,8 +3,9 @@ import {
   LayoutDashboard, Radar, CalendarRange, Building2, Layers,
   TrendingUp, TrendingDown, Search, SlidersHorizontal, RefreshCw,
   Sparkles, BarChart3, Activity, Crosshair, X, Coins,
-  Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp, Award
+  Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp, Award, ShieldAlert
 } from 'lucide-react';
+import RiskJournalVault from './RiskJournalVault';
 
 const fmtNum = (n, d = 2) =>
   n === null || n === undefined || Number.isNaN(Number(n))
@@ -70,6 +71,7 @@ async function decryptAlphaVault(vaultJson, password) {
 
 export default function App() {
   const [data, setData] = useState(null);
+  const [regimeData, setRegimeData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [diagQuery, setDiagQuery] = useState('');
@@ -83,7 +85,8 @@ export default function App() {
   const [sectorGroup, setSectorGroup] = useState('ALL');
   const [sectorSort, setSectorSort] = useState('d');
 
-  // 加密策略實驗室金庫狀態
+  // 加密策略實驗室 & 部位覆盤金庫共用密碼狀態
+  const [sharedVaultPwd, setSharedVaultPwd] = useState('');
   const [vaultPassInput, setVaultPassInput] = useState('');
   const [vaultError, setVaultError] = useState('');
   const [vaultUnlocking, setVaultUnlocking] = useState(false);
@@ -134,35 +137,52 @@ export default function App() {
         setLoading(false);
       })
       .catch(() => setLoading(false));
+
+    fetch('/market_regime_backtest.json?t=' + Date.now())
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json) setRegimeData(json);
+      })
+      .catch(() => {});
   }, []);
 
-  const handleUnlockVault = async (e) => {
-    e.preventDefault();
-    if (!vaultPassInput.trim()) return;
+  const tryUnlockLabWithPassword = async (pwd, silent = false) => {
+    if (!pwd) return;
     setVaultUnlocking(true);
-    setVaultError('');
+    if (!silent) setVaultError('');
     try {
       const resp = await fetch('/alpha_lab_vault.json?t=' + Date.now());
       if (!resp.ok) {
         throw new Error('找不到加密金庫檔，請先執行一次 Daily AI Dual-Strategy Alpha Lab');
       }
       const vaultJson = await resp.json();
-      const decrypted = await decryptAlphaVault(vaultJson, vaultPassInput.trim());
+      const decrypted = await decryptAlphaVault(vaultJson, pwd);
       setUnlockedLabData(decrypted);
+      setSharedVaultPwd(pwd);
       setVaultPassInput('');
     } catch (err) {
-      if (err?.name === 'OperationError') {
-        setVaultError('密碼錯誤，AES-256-GCM 解密失敗');
-      } else {
-        setVaultError(err?.message || '解密失敗，請確認密碼是否與 GitHub Secrets 一致');
+      if (!silent) {
+        if (err?.name === 'OperationError') {
+          setVaultError('密碼錯誤，AES-256-GCM 解密失敗');
+        } else {
+          setVaultError(err?.message || '解密失敗，請確認密碼是否與 GitHub Secrets 一致');
+        }
       }
     } finally {
       setVaultUnlocking(false);
     }
   };
 
+  const handleUnlockVault = async (e) => {
+    e.preventDefault();
+    const pwd = vaultPassInput.trim();
+    if (!pwd) return;
+    await tryUnlockLabWithPassword(pwd, false);
+  };
+
   const handleLockVault = () => {
     setUnlockedLabData(null);
+    setSharedVaultPwd('');
     setVaultPassInput('');
     setVaultError('');
   };
@@ -170,6 +190,24 @@ export default function App() {
   const toggleCardExpand = (idx) => {
     setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
+
+  // 建立最新個股收盤價對照表供部位表即時試算
+  const stockPriceMap = useMemo(() => {
+    const map = {};
+    if (data?.all_quotes) {
+      Object.entries(data.all_quotes).forEach(([code, info]) => {
+        map[code] = { close: Number(info.p || 0), name: info.n || '' };
+      });
+    }
+    if (data?.v7_stocks) {
+      data.v7_stocks.forEach((s) => {
+        if (s.c && s.p) {
+          map[s.c] = { close: Number(s.p), name: s.n || map[s.c]?.name || '' };
+        }
+      });
+    }
+    return map;
+  }, [data]);
 
   const evaluatedAllV7 = useMemo(() => {
     if (!data?.v7_stocks) return [];
@@ -460,6 +498,8 @@ export default function App() {
       (revData.daily_new_mom || []).length > 0 ||
       (revData.daily_new_yoy || []).length > 0);
 
+  const isVaultUnlocked = Boolean(unlockedLabData || sharedVaultPwd);
+
   const tabs = [
     { id: 'home', label: '首頁大盤總覽', icon: LayoutDashboard },
     { id: 'v7', label: '籌碼篩選', icon: Radar },
@@ -467,7 +507,8 @@ export default function App() {
     { id: 'month', label: '當月漲跌幅排行', icon: CalendarRange },
     { id: 'sector', label: '技術突破', icon: Layers },
     { id: 'rev', label: '單月營收', icon: Coins },
-    { id: 'lab', label: unlockedLabData ? '🔓 策略實驗室' : '🔒 策略實驗室', icon: FlaskConical }
+    { id: 'lab', label: unlockedLabData ? '🔓 策略實驗室' : '🔒 策略實驗室', icon: FlaskConical },
+    { id: 'risk', label: isVaultUnlocked ? '🛡️ 部位與覆盤' : '🔒 部位與覆盤', icon: ShieldAlert }
   ];
 
   const monthStrongList = (data.m_top_liq || []).filter((s) => Number(s.amt_yi) >= 0.5 && Number(s.m_curr) > 0).slice(0, 25);
@@ -781,12 +822,12 @@ export default function App() {
                     <p className="text-[11px] text-slate-400 mt-1">自動掃描併購/處置/漲停新聞地雷・排除軋空陷阱</p>
                   </button>
 
-                  <button onClick={() => setActiveTab('lab')} className="text-left p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 hover:border-purple-400 transition">
+                  <button onClick={() => setActiveTab('risk')} className="text-left p-3.5 rounded-xl bg-amber-950/25 border border-amber-500/35 hover:border-amber-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-purple-300">🔐 私人 AI 量化策略實驗室</span>
-                      <span className="text-sm font-bold font-mono text-purple-300">{unlockedLabData ? '已解鎖' : 'AES-256 加密'}</span>
+                      <span className="text-xs font-semibold text-amber-300">🛡️ 實戰覆盤與風控中心</span>
+                      <span className="text-sm font-bold font-mono text-amber-300">{isVaultUnlocked ? '已解鎖' : 'AES-256 加密'}</span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-1">核心策略演進樹・正式定案主力庫（需密碼）</p>
+                    <p className="text-[11px] text-slate-400 mt-1">損益折線圖・操作模式歸因・體制微台指避險試算</p>
                   </button>
                 </div>
               </div>
@@ -2188,6 +2229,21 @@ export default function App() {
               </>
             )}
           </div>
+        )}
+
+        {/* TAB 8 (最後一個分頁): 私人 AES-256 加密部位管理與實戰覆盤中心 */}
+        {activeTab === 'risk' && (
+          <RiskJournalVault
+            sharedPassword={sharedVaultPwd}
+            onUnlockSuccess={(pwd) => {
+              setSharedVaultPwd(pwd);
+              if (!unlockedLabData) {
+                tryUnlockLabWithPassword(pwd, true);
+              }
+            }}
+            regimeData={regimeData}
+            stockPriceMap={stockPriceMap}
+          />
         )}
       </main>
     </div>
