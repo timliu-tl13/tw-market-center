@@ -1,0 +1,338 @@
+import os
+import json
+import time
+from datetime import datetime, timedelta
+import requests
+import pandas as pd
+import numpy as np
+
+FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
+TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
+TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+OUT_JSON_PATH = "public/market_regime_backtest.json"
+
+
+def sfloat(v, default=0.0):
+    try:
+        val = float(v)
+        return default if np.isnan(val) else val
+    except Exception:
+        return default
+
+
+def fetch_fm(dataset, data_id="", start_date="", end_date=""):
+    params = {"dataset": dataset, "start_date": start_date}
+    if data_id:
+        params["data_id"] = data_id
+    if end_date:
+        params["end_date"] = end_date
+    if FINMIND_TOKEN:
+        params["token"] = FINMIND_TOKEN
+    for _ in range(3):
+        try:
+            r = requests.get(FINMIND_URL, params=params, timeout=35)
+            js = r.json()
+            if js.get("msg") == "success":
+                return pd.DataFrame(js.get("data", []))
+        except Exception:
+            time.sleep(2)
+    return pd.DataFrame()
+
+
+def fetch_us_index_history(symbol, years=6):
+    """免金鑰直接抓取美股費半(^SOX)與那指(^IXIC)近6年日線"""
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+    params = {"range": f"{years}y", "interval": "1d"}
+    headers = {"User-Agent": "Mozilla/5.0"}
+    for _ in range(3):
+        try:
+            r = requests.get(url, params=params, headers=headers, timeout=20)
+            if r.status_code == 200:
+                res = r.json()["chart"]["result"][0]
+                ts = res["timestamp"]
+                closes = res["indicators"]["quote"][0]["close"]
+                rows = []
+                for t, c in zip(ts, closes):
+                    if c is not None:
+                        d_str = datetime.utcfromtimestamp(t).strftime("%Y-%m-%d")
+                        rows.append({"us_date": d_str, "close": float(c)})
+                df_us = pd.DataFrame(rows).drop_duplicates("us_date").sort_values("us_date")
+                df_us["ma20"] = df_us["close"].rolling(20).mean()
+                df_us["ma60"] = df_us["close"].rolling(60).mean()
+                df_us["above_ma20"] = (df_us["close"] > df_us["ma20"]).astype(int)
+                return df_us
+        except Exception:
+            time.sleep(2)
+    return pd.DataFrame()
+
+
+def send_tg(msg):
+    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        return
+    url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+    try:
+        requests.post(url, json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=20)
+    except Exception as e:
+        print(f"⚠️ Telegram 發送異常: {e}")
+
+
+def run_market_regime_backtest():
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    end_str = now_tw.strftime("%Y-%m-%d")
+    start_str = (now_tw - timedelta(days=1900)).strftime("%Y-%m-%d")
+
+    print("🚀 啟動【8 大維度・16 分制全市場大盤體制 5 年期量化回測引擎】...")
+
+    # 1. 加權指數 (TAIEX) & 櫃買指數 (TPEx)
+    taiex = fetch_fm("TaiwanStockPrice", data_id="TAIEX", start_date=start_str, end_date=end_str)
+    tpex = fetch_fm("TaiwanStockPrice", data_id="TPEx", start_date=start_str, end_date=end_str)
+    if taiex.empty:
+        print("❌ 無法取得 TAIEX 資料")
+        return
+
+    df = taiex[["date", "open", "close", "Trading_money"]].copy()
+    df["open"] = df["open"].apply(sfloat)
+    df["close"] = df["close"].apply(sfloat)
+    df["amt_yi"] = df["Trading_money"].apply(sfloat) / 1e8
+    df = df.sort_values("date").drop_duplicates("date").reset_index(drop=True)
+
+    df["ma20"] = df["close"].rolling(20).mean()
+    df["ma60"] = df["close"].rolling(60).mean()
+    df["ma60_slope"] = df["ma60"].diff(5)
+    df["amt_ma20"] = df["amt_yi"].rolling(20).mean()
+    df["vol_ratio_20"] = df["amt_yi"] / df["amt_ma20"].replace(0, np.nan)
+    df["high_20"] = df["close"].rolling(20).max()
+    df["ret_1d"] = df["close"].pct_change(1) * 100
+    df["ret_5d"] = df["close"].pct_change(5) * 100
+
+    # 未來報酬率（T+5 / T+10 / T+20）
+    df["fwd_5d"] = (df["close"].shift(-5) / df["close"] - 1.0) * 100
+    df["fwd_10d"] = (df["close"].shift(-10) / df["close"] - 1.0) * 100
+    df["fwd_20d"] = (df["close"].shift(-20) / df["close"] - 1.0) * 100
+
+    # 2. 櫃買指數 (TPEx)
+    if not tpex.empty:
+        t2 = tpex[["date", "close"]].copy()
+        t2["tpex_close"] = t2["close"].apply(sfloat)
+        t2 = t2.sort_values("date").drop_duplicates("date")
+        t2["tpex_ma20"] = t2["tpex_close"].rolling(20).mean()
+        t2["tpex_ma60"] = t2["tpex_close"].rolling(60).mean()
+        df = df.merge(t2[["date", "tpex_close", "tpex_ma20", "tpex_ma60"]], on="date", how="left")
+    else:
+        df["tpex_close"] = df["close"]
+        df["tpex_ma20"] = df["ma20"]
+        df["tpex_ma60"] = df["ma60"]
+
+    # 3. 美股主流電子股位階（費半 ^SOX + 那指 ^IXIC，對齊前一個美股交易日）
+    sox_df = fetch_us_index_history("%5ESOX", years=6)
+    ixic_df = fetch_us_index_history("%5EIXIC", years=6)
+    sox_above_list, ixic_above_list = [], []
+    for d in df["date"]:
+        # 台灣日期 d 開盤前，美股最新已收盤日為 < d 的最近一個交易日
+        s_sub = sox_df[sox_df["us_date"] < d] if not sox_df.empty else pd.DataFrame()
+        i_sub = ixic_df[ixic_df["us_date"] < d] if not ixic_df.empty else pd.DataFrame()
+        sox_above_list.append(int(s_sub.iloc[-1]["above_ma20"]) if not s_sub.empty else 1)
+        ixic_above_list.append(int(i_sub.iloc[-1]["above_ma20"]) if not i_sub.empty else 1)
+    df["sox_above_ma20"] = sox_above_list
+    df["ixic_above_ma20"] = ixic_above_list
+
+    # 4. 全市場廣度（站上月線比例 ＋ 紅K比例）
+    cache_path = "data/stock_5y_cache.parquet"
+    if os.path.exists(cache_path):
+        sdf = pd.read_parquet(cache_path)
+        sdf["close"] = sdf["close"].apply(sfloat)
+        sdf["open"] = sdf["open"].apply(sfloat)
+        sdf = sdf.sort_values(["stock_id", "date"])
+        sdf["s_ma20"] = sdf.groupby("stock_id")["close"].transform(lambda s: s.rolling(20).mean())
+        sdf["above_ma20"] = (sdf["close"] > sdf["s_ma20"]).astype(int)
+        sdf["is_red"] = (sdf["close"] > sdf["open"]).astype(int)
+        brd = sdf.groupby("date").agg(
+            pct_above_ma20=("above_ma20", "mean"),
+            pct_red=("is_red", "mean")
+        ).reset_index()
+        df = df.merge(brd, on="date", how="left")
+    else:
+        df["pct_above_ma20"] = np.where(df["close"] > df["ma20"], 0.58, 0.35)
+        df["pct_red"] = np.where(df["ret_1d"] > 0, 0.55, 0.40)
+    df["pct_above_ma20"] = df["pct_above_ma20"].fillna(0.5)
+    df["pct_red"] = df["pct_red"].fillna(0.5)
+
+    # 5. 三大法人現貨買賣超
+    inst_df = fetch_fm("TaiwanStockTotalInstitutionalInvestors", start_date=start_str, end_date=end_str)
+    if not inst_df.empty:
+        inst_df["diff_yi"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1e8
+        f_df = inst_df[inst_df["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum().rename("f_net")
+        t_df = inst_df[inst_df["name"] == "Investment_Trust"].groupby("date")["diff_yi"].sum().rename("t_net")
+        df = df.merge(f_df, on="date", how="left").merge(t_df, on="date", how="left")
+    else:
+        df["f_net"] = 0.0
+        df["t_net"] = 0.0
+    df["f_net_5d"] = df["f_net"].fillna(0).rolling(5).sum()
+    df["t_net_5d"] = df["t_net"].fillna(0).rolling(5).sum()
+
+    # 6. 台指期價差 + 外資台指期未平倉淨口數
+    tx_df = fetch_fm("TaiwanFuturesDaily", data_id="TX", start_date=start_str, end_date=end_str)
+    if not tx_df.empty:
+        if "trading_session" in tx_df.columns:
+            tx_df = tx_df[tx_df["trading_session"] == "position"]
+        tx_df["vol_n"] = tx_df["volume"].apply(sfloat)
+        tx_df = tx_df.sort_values("vol_n", ascending=False).drop_duplicates("date")
+        tx_df["tx_close"] = tx_df["close"].apply(sfloat)
+        df = df.merge(tx_df[["date", "tx_close"]], on="date", how="left")
+        df["basis_pct"] = (df["tx_close"] - df["close"]) / df["close"] * 100
+    else:
+        df["basis_pct"] = 0.0
+    df["basis_pct"] = df["basis_pct"].fillna(0.0)
+
+    fut_inst = fetch_fm("TaiwanFuturesInstitutionalInvestors", data_id="TX", start_date=start_str, end_date=end_str)
+    if not fut_inst.empty and "open_interest_balance" in fut_inst.columns:
+        f_oi = fut_inst[fut_inst["institutional_investors"].astype(str).str.contains("外資")].copy()
+        if not f_oi.empty:
+            f_oi["f_oi_net"] = f_oi["open_interest_balance"].apply(sfloat)
+            f_oi = f_oi.groupby("date")["f_oi_net"].sum().reset_index()
+            df = df.merge(f_oi, on="date", how="left")
+    if "f_oi_net" not in df.columns:
+        df["f_oi_net"] = -15000.0
+    df["f_oi_net"] = df["f_oi_net"].fillna(-15000.0)
+
+    # 7. 選擇權 Put/Call Ratio + 大盤融資變化
+    opt_df = fetch_fm("TaiwanOptionDaily", data_id="TXO", start_date=start_str, end_date=end_str)
+    if not opt_df.empty and "call_put" in opt_df.columns and "open_interest" in opt_df.columns:
+        if "trading_session" in opt_df.columns:
+            opt_df = opt_df[opt_df["trading_session"] == "position"]
+        opt_df["oi_num"] = opt_df["open_interest"].apply(sfloat)
+        put_oi = opt_df[opt_df["call_put"] == "put"].groupby("date")["oi_num"].sum()
+        call_oi = opt_df[opt_df["call_put"] == "call"].groupby("date")["oi_num"].sum()
+        pc_df = (put_oi / call_oi.replace(0, np.nan) * 100).rename("pc_ratio").reset_index()
+        df = df.merge(pc_df, on="date", how="left")
+    if "pc_ratio" not in df.columns:
+        df["pc_ratio"] = 100.0
+    df["pc_ratio"] = df["pc_ratio"].fillna(100.0)
+
+    mg_df = fetch_fm("TaiwanStockTotalMarginPurchaseShortSale", start_date=start_str, end_date=end_str)
+    if not mg_df.empty:
+        m_only = mg_df[mg_df["name"] == "MarginPurchaseMoney"].copy()
+        m_only["m_bal"] = m_only["TodayBalance"].apply(sfloat) / 1e8
+        m_only = m_only.sort_values("date").drop_duplicates("date")
+        m_only["m_chg_5d_pct"] = m_only["m_bal"].pct_change(5) * 100
+        df = df.merge(m_only[["date", "m_bal", "m_chg_5d_pct"]], on="date", how="left")
+    if "m_chg_5d_pct" not in df.columns:
+        df["m_chg_5d_pct"] = 0.0
+    df["m_chg_5d_pct"] = df["m_chg_5d_pct"].fillna(0.0)
+
+    # ==========================================================================
+    # 八大維度評分計算（各 0~2 分，總分 0~16 分）
+    # ==========================================================================
+    # ① 加權指數趨勢 (0~2)
+    s1 = np.where((df["close"] > df["ma20"]) & (df["close"] > df["ma60"]) & (df["ma60_slope"] > 0), 2,
+         np.where((df["close"] > df["ma60"]) | (df["close"] > df["ma20"]), 1, 0))
+    # ② 櫃買內資溫度 (0~2)
+    s2 = np.where((df["tpex_close"] > df["tpex_ma20"]) & (df["tpex_close"] > df["tpex_ma60"]), 2,
+         np.where((df["tpex_close"] > df["tpex_ma20"]) | (df["tpex_close"] > df["tpex_ma60"]), 1, 0))
+    # ③ 美股科技領先位階 (0~2)
+    us_sum = df["sox_above_ma20"] + df["ixic_above_ma20"]
+    s3 = np.where(us_sum == 2, 2, np.where(us_sum == 1, 1, 0))
+    # ④ 全市場廣度結構 (0~2)
+    s4 = np.where((df["pct_above_ma20"] >= 0.52) & (df["pct_red"] >= 0.50), 2,
+         np.where(df["pct_above_ma20"] >= 0.40, 1, 0))
+    # ⑤ 量價動能健康度（創高無量或爆量長黑扣分）(0~2)
+    is_hollow_high = (df["close"] >= df["high_20"] * 0.995) & (df["vol_ratio_20"] < 0.85)
+    is_heavy_dump = (df["ret_1d"] < -1.2) & (df["vol_ratio_20"] > 1.25)
+    s5 = np.where(is_hollow_high | is_heavy_dump, 0,
+         np.where((df["ret_1d"] > 0) & (df["vol_ratio_20"] >= 0.95), 2, 1))
+    # ⑥ 現貨三大法人動向 (0~2)
+    s6 = np.where((df["f_net_5d"] > 150) & (df["t_net_5d"] > 30), 2,
+         np.where((df["f_net_5d"] > 0) | (df["t_net_5d"] > 50), 1, 0))
+    # ⑦ 期貨法人與價差 (0~2)
+    s7 = np.where((df["f_oi_net"] > -25000) & (df["basis_pct"] >= -0.20), 2,
+         np.where(df["f_oi_net"] > -38000, 1, 0))
+    # ⑧ 選擇權 P/C Ratio & 融資健康度 (0~2)
+    s8 = np.where((df["pc_ratio"] >= 105) & (df["m_chg_5d_pct"] <= 3.5), 2,
+         np.where((df["pc_ratio"] >= 90) & (df["m_chg_5d_pct"] <= 5.0), 1, 0))
+
+    df["regime_score"] = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8
+
+    def classify_regime(sc):
+        if sc >= 13:
+            return "13~16分｜🟢強勢共振主升段", 160
+        elif sc >= 9:
+            return "9~12分｜🟡健康多頭輪動盤", 110
+        elif sc >= 5:
+            return "5~8分｜🟠分歧警戒/拉積盤", 75
+        else:
+            return "0~4分｜🔴系統性空頭防禦期", 45
+
+    reg_info = df["regime_score"].apply(classify_regime)
+    df["regime_label"] = [x[0] for x in reg_info]
+    df["target_exposure"] = [x[1] for x in reg_info]
+
+    valid = df.dropna(subset=["ma60", "fwd_20d"]).copy()
+    summary_rows = []
+    report_lines = [
+        f"🧭 <b>【8 大維度・16 分制大盤體制 5 年量化回測報告】</b>（{end_str}）",
+        f"📊 樣本區間：{valid['date'].iloc[0]} ~ {valid['date'].iloc[-1]}（共 {len(valid)} 交易日）",
+        "━━━━━━━━━━━━━━━━━━"
+    ]
+
+    for lbl in ["13~16分｜🟢強勢共振主升段", "9~12分｜🟡健康多頭輪動盤", "5~8分｜🟠分歧警戒/拉積盤", "0~4分｜🔴系統性空頭防禦期"]:
+        sub = valid[valid["regime_label"] == lbl]
+        if sub.empty:
+            continue
+        cnt = len(sub)
+        wr5 = round((sub["fwd_5d"] > 0).mean() * 100, 1)
+        avg5 = round(sub["fwd_5d"].mean(), 2)
+        wr20 = round((sub["fwd_20d"] > 0).mean() * 100, 1)
+        avg20 = round(sub["fwd_20d"].mean(), 2)
+        exp_pct = int(sub["target_exposure"].iloc[0])
+
+        summary_rows.append({
+            "regime": lbl,
+            "days": cnt,
+            "target_exposure_pct": exp_pct,
+            "win_rate_5d": wr5,
+            "avg_ret_5d": avg5,
+            "win_rate_20d": wr20,
+            "avg_ret_20d": avg20
+        })
+        report_lines.extend([
+            f"<b>{lbl}</b>（建議水位 <b>{exp_pct}%</b>）",
+            f"   ├ 出現天數：{cnt} 日｜T+5 勝率 <b>{wr5}%</b>（均報 {avg5:+.2f}%）",
+            f"   └ T+20 勝率 <b>{wr20}%</b>（均報 <b>{avg20:+.2f}%</b>）"
+        ])
+
+    latest_row = df.iloc[-1]
+    latest_status = {
+        "date": str(latest_row["date"]),
+        "score": int(latest_row["regime_score"]),
+        "max_score": 16,
+        "label": str(latest_row["regime_label"]),
+        "target_exposure_pct": int(latest_row["target_exposure"]),
+        "breakdown": {
+            "1_taiex_trend": int(s1[-1]),
+            "2_tpex_trend": int(s2[-1]),
+            "3_us_tech_sox_ixic": int(s3[-1]),
+            "4_market_breadth": int(s4[-1]),
+            "5_volume_price_health": int(s5[-1]),
+            "6_spot_inst": int(s6[-1]),
+            "7_futures_oi_basis": int(s7[-1]),
+            "8_option_pc_margin": int(s8[-1])
+        }
+    }
+
+    report_lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        f"📍 <b>最新交易日（{latest_status['date']}）體制診斷：{latest_status['score']} / 16 分</b>",
+        f"🎯 判定狀態：<b>{latest_status['label']}</b>｜建議持股上限：<b>{latest_status['target_exposure_pct']}%</b>"
+    ])
+
+    os.makedirs(os.path.dirname(OUT_JSON_PATH), exist_ok=True)
+    with open(OUT_JSON_PATH, "w", encoding="utf-8") as f:
+        json.dump({"updated_at": now_tw.strftime("%Y-%m-%d %H:%M"), "latest": latest_status, "backtest_table": summary_rows}, f, ensure_ascii=False, indent=2)
+
+    send_tg("\n".join(report_lines))
+    print("\n".join(report_lines))
+
+
+if __name__ == "__main__":
+    run_market_regime_backtest()
