@@ -1,0 +1,38 @@
+name: Run Market Regime 5Y Backtest
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests pandas numpy pyarrow fastparquet
+
+      - name: Run 8-Dimension Market Regime Backtest
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python -u scripts/backtest_market_regime.py
+
+      - name: Commit and Push Backtest Result
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          mkdir -p public
+          git add -f public/market_regime_backtest.json 2>/dev/null || true
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update 8-dimension market regime 5y backtest" && git pull --rebase origin main && git push origin main)
