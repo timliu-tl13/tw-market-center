@@ -6,9 +6,10 @@ on:
       script_target:
         description: '選擇要執行的量化回測腳本'
         required: true
-        default: 'vix_rev'
+        default: 'certify_5gates'
         type: choice
         options:
+          - certify_5gates
           - vix_rev
           - td9
           - tx_1m_trailing
@@ -45,7 +46,9 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
         run: |
-          if [ "${{ github.event.inputs.script_target }}" = "vix_rev" ]; then
+          if [ "${{ github.event.inputs.script_target }}" = "certify_5gates" ]; then
+            python -u scripts/strategy_certification_gauntlet.py
+          elif [ "${{ github.event.inputs.script_target }}" = "vix_rev" ]; then
             python -u scripts/backtest_vix_reversal.py
           elif [ "${{ github.event.inputs.script_target }}" = "td9" ]; then
             python -u scripts/backtest_td9.py
@@ -70,5 +73,5 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           mkdir -p public data
-          git add -A public data
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update strategy backtest results" && git pull --rebase origin main && git push origin main)
+          git add -A public data ':!data/live_strategies_ledger.json' ':!data/live_7_strategies_ledger.json'
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update 5-gate strategy certification report" && git pull --rebase origin main && git push origin main)
