@@ -25,11 +25,9 @@ def load_tx_1m_and_daily(start_date, end_date):
     for col in ["open", "max", "min", "close"]:
         m_df[col] = m_df[col].apply(sfloat)
 
-    # 僅取日盤 08:45 ~ 13:45
     day_m = m_df[(m_df["t_str"] >= "08:45") & (m_df["t_str"] <= "13:45")].copy()
     day_m = day_m.sort_values(["date", "t_str"]).reset_index(drop=True)
 
-    # 組裝日K
     daily = day_m.groupby("date").agg(
         open=("open", "first"),
         max=("max", "max"),
@@ -37,7 +35,14 @@ def load_tx_1m_and_daily(start_date, end_date):
         close=("close", "last")
     ).reset_index().sort_values("date").reset_index(drop=True)
 
-    # 抓加權指數計算正逆價差
+    # 計算近 3 日真實波幅 ATR_3（嚴格使用前 3 日已收盤數據，絕無未來函數）
+    prev_c = daily["close"].shift(1)
+    tr1 = daily["max"] - daily["min"]
+    tr2 = (daily["max"] - prev_c).abs()
+    tr3 = (daily["min"] - prev_c).abs()
+    daily["tr"] = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    daily["atr_3"] = daily["tr"].rolling(3).mean().shift(1).fillna(250.0)
+
     taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_date, end_date=end_date)
     if not taiex.empty:
         taiex["idx_c"] = taiex["close"].apply(sfloat)
@@ -47,7 +52,6 @@ def load_tx_1m_and_daily(start_date, end_date):
     else:
         daily["basis_pct"] = 0.0
 
-    # 抓三大法人現貨買賣超
     inst = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=start_date, end_date=end_date)
     if not inst.empty:
         inst["diff_yi"] = (inst["buy"].apply(sfloat) - inst["sell"].apply(sfloat)) / 1e8
@@ -66,7 +70,6 @@ def load_tx_1m_and_daily(start_date, end_date):
     daily["bias_ma5"] = (daily["close"] - daily["ma5"]) / daily["ma5"] * 100.0
     daily["bias_ma20"] = (daily["close"] - daily["ma20"]) / daily["ma20"] * 100.0
 
-    # 分組建立每日 1 分 K 字典加速查詢
     bars_by_date = {d: grp.to_dict("records") for d, grp in day_m.groupby("date")}
     return daily, bars_by_date
 
@@ -81,10 +84,9 @@ def simulate_short_trade_1m(
     trail_giveback_pts=None,
     cost_pts=6.0
 ):
-    """逐分鐘模擬放空部位（包含硬停損、保本移動、寬鬆移動停利、到期收盤平倉）"""
     entry_price = None
     best_profit = 0.0
-    current_stop_loss_pts = hard_stop_pts  # 正數代表允許的最大虧損點數；負數代表已鎖定獲利點數
+    current_stop_loss_pts = hard_stop_pts
     trail_active = False
 
     for d_idx, d_str in enumerate(dates_seq):
@@ -92,30 +94,23 @@ def simulate_short_trade_1m(
         if not bars:
             continue
 
-        for b_idx, bar in enumerate(bars):
+        for bar in bars:
             if entry_price is None:
                 entry_price = bar["open"]
                 continue
 
-            # 放空方向：當根最高價決定最差浮虧，最低價決定最大浮盈
             worst_unreal = entry_price - bar["max"]
             best_unreal = entry_price - bar["min"]
 
-            # 1. 檢查是否觸及當前停損 / 移動停利線
             if worst_unreal <= -current_stop_loss_pts:
-                exit_pnl = -current_stop_loss_pts - cost_pts
-                return round(exit_pnl, 1)
+                return round(-current_stop_loss_pts - cost_pts, 1)
 
-            # 2. 更新歷史最大浮盈
             if best_unreal > best_profit:
                 best_profit = best_unreal
 
-            # 3. 檢查保本門檻（不讓賺錢單變賠錢單）
             if be_trigger_pts is not None and best_profit >= be_trigger_pts:
-                # 停損線移至獲利 be_lock_pts（即允許虧損為 -be_lock_pts）
                 current_stop_loss_pts = min(current_stop_loss_pts, -be_lock_pts)
 
-            # 4. 檢查寬鬆移動停利啟動與回吐線
             if trail_trigger_pts is not None and trail_giveback_pts is not None:
                 if best_profit >= trail_trigger_pts:
                     trail_active = True
@@ -123,29 +118,42 @@ def simulate_short_trade_1m(
                     locked_profit = best_profit - trail_giveback_pts
                     current_stop_loss_pts = min(current_stop_loss_pts, -locked_profit)
 
-        # 最後一個交易日收盤平倉
         if d_idx == len(dates_seq) - 1 and entry_price is not None:
             close_p = bars[-1]["close"]
-            raw_pnl = entry_price - close_p
-            return round(raw_pnl - cost_pts, 1)
+            return round((entry_price - close_p) - cost_pts, 1)
 
     return 0.0
 
 
-def evaluate_config_list(trades_dates_list, bars_by_date, all_dates, configs):
+def evaluate_config_list(trades_list, bars_by_date, all_dates, configs):
     results = []
     for cfg in configs:
         pnls = []
         dates_used = []
-        for d_seq in trades_dates_list:
+        for tr in trades_list:
+            d_seq = tr["dates"]
+            atr3 = tr["atr_3"]
+
+            if cfg.get("is_atr"):
+                # 依近 3 日 ATR 動態縮放，並設合理安全上下限防極端値
+                hs = float(np.clip(atr3 * cfg["sl_mult"], cfg["sl_min"], cfg["sl_max"]))
+                be_t = atr3 * cfg["be_mult"] if cfg.get("be_mult") else None
+                tr_t = atr3 * cfg["trig_mult"] if cfg.get("trig_mult") else None
+                tr_b = atr3 * cfg["back_mult"] if cfg.get("back_mult") else None
+            else:
+                hs = cfg["hard_stop"]
+                be_t = cfg.get("be_trig")
+                tr_t = cfg.get("trail_trig")
+                tr_b = cfg.get("trail_back")
+
             pnl = simulate_short_trade_1m(
                 d_seq,
                 bars_by_date,
-                hard_stop_pts=cfg["hard_stop"],
-                be_trigger_pts=cfg.get("be_trig"),
+                hard_stop_pts=hs,
+                be_trigger_pts=be_t,
                 be_lock_pts=cfg.get("be_lock", 15.0),
-                trail_trigger_pts=cfg.get("trail_trig"),
-                trail_giveback_pts=cfg.get("trail_back"),
+                trail_trigger_pts=tr_t,
+                trail_giveback_pts=tr_b,
                 cost_pts=6.0
             )
             pnls.append(pnl)
@@ -176,54 +184,70 @@ def run_1m_trailing_study():
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print("📥 載入台指期 5 年 1 分 K 與三大法人資料進行逐分鐘移動停利實測...")
+    print("📥 載入台指期 5 年 1 分 K 與近 3 日 ATR 波動資料進行實測...")
     daily, bars_by_date = load_tx_1m_and_daily(start_str, end_str)
     all_dates = daily["date"].tolist()
 
-    # -------------------------------------------------------------------------
-    # 測試 1：策略 ⑦【三大法人賣超>100億＋期貨正價差>0.15% 隔日日內空】
-    # -------------------------------------------------------------------------
+    # 策略 ⑦：三大法人賣超>100億＋正價差>0.15% 日內空
     s7_trades = []
-    for i in range(len(daily) - 1):
+    for i in range(3, len(daily) - 1):
         row = daily.iloc[i]
         if row["inst_total_yi"] < -100.0 and row["basis_pct"] > 0.15:
-            s7_trades.append([daily.iloc[i + 1]["date"]])
+            s7_trades.append({
+                "dates": [daily.iloc[i + 1]["date"]],
+                "atr_3": float(row["atr_3"])
+            })
 
     s7_configs = [
-        {"label": "基準：無移動停利（150硬停損/收盤平）", "hard_stop": 150},
-        {"label": "A緊湊：賺80點啟動 / 回吐40點出", "hard_stop": 150, "trail_trig": 80, "trail_back": 40},
-        {"label": "B中庸：賺150點啟動 / 回吐70點出", "hard_stop": 150, "trail_trig": 150, "trail_back": 70},
-        {"label": "C寬鬆：賺250點啟動 / 回吐120點出", "hard_stop": 150, "trail_trig": 250, "trail_back": 120},
-        {"label": "D雙段：賺100保本+15 / 賺250回吐120", "hard_stop": 150, "be_trig": 100, "be_lock": 15, "trail_trig": 250, "trail_back": 120}
+        {"label": "基準：固定150硬停損 / 無移動停利", "hard_stop": 150},
+        {"label": "B固定：賺150點啟動 / 回吐70點出", "hard_stop": 150, "trail_trig": 150, "trail_back": 70},
+        {"label": "C固定：賺250點啟動 / 回吐120點出", "hard_stop": 150, "trail_trig": 250, "trail_back": 120},
+        {
+            "label": "E動態ATR3：停損0.5x / 賺0.8x回吐0.4x",
+            "is_atr": True, "sl_mult": 0.5, "sl_min": 80, "sl_max": 600,
+            "trig_mult": 0.8, "back_mult": 0.4
+        },
+        {
+            "label": "F動態ATR3雙段：0.4x保本 / 0.9x回吐0.45x",
+            "is_atr": True, "sl_mult": 0.5, "sl_min": 80, "sl_max": 600,
+            "be_mult": 0.4, "be_lock": 15, "trig_mult": 0.9, "back_mult": 0.45
+        }
     ]
     s7_res = evaluate_config_list(s7_trades, bars_by_date, all_dates, s7_configs)
 
-    # -------------------------------------------------------------------------
-    # 測試 2：策略 ⑥【外資高檔誘多波段空（抱 3 日）】
-    # -------------------------------------------------------------------------
+    # 策略 ⑥：外資高檔誘多波段空（抱 3 日）
     s6_trades = []
     for i in range(20, len(daily) - 3):
         row = daily.iloc[i]
         nxt = daily.iloc[i + 1]
         gap_pct = (nxt["open"] - row["close"]) / row["close"] * 100.0
-        # 弱勢結構濾網（大盤跌破月線）＋外資連賣＋隔日開高 0%~1.5%
         if row["bias_ma20"] < 0 and row["foreign_3d_yi"] < 0 and row["foreign_yi"] < 0 and row["bias_ma5"] < 0.8:
             if 0.0 <= gap_pct <= 1.5:
-                s6_trades.append([daily.iloc[i + 1]["date"], daily.iloc[i + 2]["date"], daily.iloc[i + 3]["date"]])
+                s6_trades.append({
+                    "dates": [daily.iloc[i + 1]["date"], daily.iloc[i + 2]["date"], daily.iloc[i + 3]["date"]],
+                    "atr_3": float(row["atr_3"])
+                })
 
     s6_configs = [
-        {"label": "基準：無移動停利（200硬停損/抱3日）", "hard_stop": 200},
-        {"label": "A緊湊：賺150點啟動 / 回吐80點出", "hard_stop": 200, "trail_trig": 150, "trail_back": 80},
-        {"label": "B中庸：賺250點啟動 / 回吐120點出", "hard_stop": 200, "trail_trig": 250, "trail_back": 120},
-        {"label": "C寬鬆：賺400點啟動 / 回吐200點出", "hard_stop": 200, "trail_trig": 400, "trail_back": 200},
-        {"label": "D雙段：賺150保本+20 / 賺450回吐220", "hard_stop": 200, "be_trig": 150, "be_lock": 20, "trail_trig": 450, "trail_back": 220}
+        {"label": "基準：固定200硬停損 / 抱3日無移動", "hard_stop": 200},
+        {"label": "B固定：賺250點啟動 / 回吐120點出", "hard_stop": 200, "trail_trig": 250, "trail_back": 120},
+        {"label": "C固定：賺400點啟動 / 回吐200點出", "hard_stop": 200, "trail_trig": 400, "trail_back": 200},
+        {
+            "label": "E動態ATR3：停損0.7x / 賺1.2x回吐0.6x",
+            "is_atr": True, "sl_mult": 0.7, "sl_min": 120, "sl_max": 800,
+            "trig_mult": 1.2, "back_mult": 0.6
+        },
+        {
+            "label": "F動態ATR3雙段：0.5x保本 / 1.4x回吐0.7x",
+            "is_atr": True, "sl_mult": 0.7, "sl_min": 120, "sl_max": 800,
+            "be_mult": 0.5, "be_lock": 20, "trig_mult": 1.4, "back_mult": 0.7
+        }
     ]
     s6_res = evaluate_config_list(s6_trades, bars_by_date, all_dates, s6_configs)
 
-    # 輸出終端機與 Telegram 戰報
     lines = [
-        "🔬 <b>【台指期 5 年 1 分 K 盤中移動停利實測報告】</b>",
-        "（逐分鐘模擬高波動洗盤與反轉鎖利，已扣每趟 6 點成本）",
+        "🔬 <b>【台指期 5 年 1 分 K：固定 vs 近3日ATR動態移動停利實測】</b>",
+        "（隨近3日真實波幅自動放大縮小，已扣每趟 6 點成本）",
         "━━━━━━━━━━━━━━━━━━",
         f"⚡ <b>一、策略⑦：法人賣超>100億＋正價差日內空（{len(s7_trades)} 次）</b>"
     ]
@@ -243,7 +267,7 @@ def run_1m_trailing_study():
 
     report_text = "\n".join(lines)
     print(report_text.replace("<b>", "").replace("</b>", ""))
-    send_telegram_text(report_text, label="台指期1分K移動停利實測")
+    send_telegram_text(report_text, label="台指期ATR3動態移動停利實測")
 
 
 if __name__ == "__main__":
