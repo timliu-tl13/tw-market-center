@@ -1,0 +1,20 @@
+{
+  "updated_at": "2026-12-16 08:28",
+  "pending_signals": [
+    {
+      "strat_id": "S6",
+      "strat_name": "⑥ 外資誘多波段空",
+      "asset": "futures",
+      "code": "TX",
+      "name": "台指期",
+      "direction": "放空",
+      "hold_days": 3,
+      "stop_pts": 200.0,
+      "signal_date": "2026-12-15",
+      "signal_close": 35967.0,
+      "note": "體制4/16分＋櫃買破月線(100%滿額口數)，明早開高0%~1.5%放空抱3日"
+    }
+  ],
+  "open_positions": [],
+  "closed_trades": []
+}
