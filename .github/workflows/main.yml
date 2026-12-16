@@ -77,5 +77,5 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           mkdir -p data public
-          git add -A public data ':!data/live_strategies_ledger.json' ':!data/live_7_strategies_ledger.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update market data, revenue & encrypted strategy vault" && git pull --rebase origin main && git push origin main)
+          git add -A public data -- ":!data/live_strategies_ledger.json" ":!data/live_7_strategies_ledger.json"
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: auto-update TW market dashboard data" && git pull --rebase origin main && git push origin main)
