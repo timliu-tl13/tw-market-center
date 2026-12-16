@@ -9,6 +9,7 @@ on:
         default: 'sync_7_prod'
         type: choice
         options:
+          - tx_1m_trailing
           - sync_7_prod
           - optimize_v2
           - batch_9
