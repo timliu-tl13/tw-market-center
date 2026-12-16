@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Radar, CalendarRange, Building2, Layers,
   TrendingUp, TrendingDown, Search, SlidersHorizontal, RefreshCw,
   Sparkles, BarChart3, Activity, Crosshair, X, Coins,
-  Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp, Award, ShieldAlert
+  Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp, Award, ShieldAlert, Radio
 } from 'lucide-react';
 import RiskJournalVault from './RiskJournalVault';
 
@@ -28,6 +28,18 @@ const isExcludedMegaCap = (code) => {
   const c = String(code || '').trim();
   return c.startsWith('28') || c.startsWith('58') || c.startsWith('60') || HEAVY_EXCLUDE.has(c);
 };
+
+const LIVE_STRATEGY_CATALOG = [
+  { id: 'S7', name: '⑦ 法人賣超正價差空', asset: '台指期(日夜盤)', dir: '放空', hold: '1日', sharpe: 1.31 },
+  { id: 'S3', name: '③ Wave_Long v3.0', asset: '個股投信動能', dir: '做多', hold: '5日', sharpe: 1.28 },
+  { id: 'S6', name: '⑥ 外資誘多波段空', asset: '台指期(日夜盤)', dir: '放空', hold: '3日', sharpe: 1.17 },
+  { id: 'S2', name: '② Wave_Long v1.0', asset: '個股雙均線突破', dir: '做多', hold: '5日', sharpe: 1.12 },
+  { id: 'S5', name: '⑤ 營收前法人潛伏', asset: '個股籌碼卡位', dir: '做多', hold: '5日', sharpe: 1.05 },
+  { id: 'S8', name: '⑧ 月結算日偏多順勢', asset: '台指期(日夜盤)', dir: '做多', hold: '1日', sharpe: 0.99 },
+  { id: 'S4', name: '④ 除權息土洋雙買', asset: '個股旺季量縮', dir: '做多', hold: '5日', sharpe: 0.98 },
+  { id: 'S1', name: '① 隔日打黑K v5.0', asset: '個股量縮狙擊', dir: '放空', hold: '1日', sharpe: 0.95 },
+  { id: 'S9', name: '⑨ VIX恐慌止跌抄底多', asset: '台指期(日夜盤)', dir: '做多', hold: '3日', sharpe: 0.90 }
+];
 
 function b64ToBytes(b64) {
   const bin = atob(b64);
@@ -85,12 +97,13 @@ export default function App() {
   const [sectorGroup, setSectorGroup] = useState('ALL');
   const [sectorSort, setSectorSort] = useState('d');
 
-  // 加密策略實驗室 & 部位覆盤金庫共用密碼狀態
+  // 加密策略實驗室、正式上線策略帳本 & 部位覆盤金庫共用密碼狀態
   const [sharedVaultPwd, setSharedVaultPwd] = useState('');
   const [vaultPassInput, setVaultPassInput] = useState('');
   const [vaultError, setVaultError] = useState('');
   const [vaultUnlocking, setVaultUnlocking] = useState(false);
   const [unlockedLabData, setUnlockedLabData] = useState(null);
+  const [unlockedLiveLedger, setUnlockedLiveLedger] = useState(null);
   const [labCategory, setLabCategory] = useState('PRODUCTION');
   const [labDirection, setLabDirection] = useState('ALL');
   const [labSort, setLabSort] = useState('date');
@@ -146,18 +159,33 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const tryUnlockLabWithPassword = async (pwd, silent = false) => {
+  const tryUnlockAllVaults = async (pwd, silent = false) => {
     if (!pwd) return;
     setVaultUnlocking(true);
     if (!silent) setVaultError('');
     try {
-      const resp = await fetch('/alpha_lab_vault.json?t=' + Date.now());
-      if (!resp.ok) {
-        throw new Error('找不到加密金庫檔，請先執行一次 Daily AI Dual-Strategy Alpha Lab');
+      const [labResp, liveResp] = await Promise.all([
+        fetch('/alpha_lab_vault.json?t=' + Date.now()),
+        fetch('/live_strategies_vault.json?t=' + Date.now())
+      ]);
+
+      let anyUnlocked = false;
+      if (labResp.ok) {
+        const labJson = await labResp.json();
+        const decLab = await decryptAlphaVault(labJson, pwd);
+        setUnlockedLabData(decLab);
+        anyUnlocked = true;
       }
-      const vaultJson = await resp.json();
-      const decrypted = await decryptAlphaVault(vaultJson, pwd);
-      setUnlockedLabData(decrypted);
+      if (liveResp.ok) {
+        const liveJson = await liveResp.json();
+        const decLive = await decryptAlphaVault(liveJson, pwd);
+        setUnlockedLiveLedger(decLive);
+        anyUnlocked = true;
+      }
+
+      if (!anyUnlocked) {
+        throw new Error('尚未找到加密金庫檔，請先執行一次排程產生加密金庫');
+      }
       setSharedVaultPwd(pwd);
       setVaultPassInput('');
     } catch (err) {
@@ -177,11 +205,12 @@ export default function App() {
     e.preventDefault();
     const pwd = vaultPassInput.trim();
     if (!pwd) return;
-    await tryUnlockLabWithPassword(pwd, false);
+    await tryUnlockAllVaults(pwd, false);
   };
 
   const handleLockVault = () => {
     setUnlockedLabData(null);
+    setUnlockedLiveLedger(null);
     setSharedVaultPwd('');
     setVaultPassInput('');
     setVaultError('');
@@ -191,7 +220,6 @@ export default function App() {
     setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
-  // 建立最新個股收盤價對照表供部位表即時試算
   const stockPriceMap = useMemo(() => {
     const map = {};
     if (data?.all_quotes) {
@@ -219,7 +247,13 @@ export default function App() {
       const sit = s.it5_amt < -itMinAmt ? 1 : 0;
       const bs = sd + sdt + sm + smf + sit;
 
-      const isChipCleanAndFocused = bs === 0 && s.d1 <= -5 && s.mf5 >= 1.0 && s.mf1 >= 0;
+      const hasValidChip =
+        Math.abs(Number(s.d1 ?? 0)) > 0.001 ||
+        Math.abs(Number(s.mf1 ?? 0)) > 0.001 ||
+        Math.abs(Number(s.mf5 ?? 0)) > 0.001;
+      const hasAntiTrapRisk = (Array.isArray(s.news_risk) && s.news_risk.length > 0) || Number(s.chg ?? 0) >= 9.4;
+
+      const isChipCleanAndFocused = hasValidChip && bs === 0 && s.d1 <= -5 && s.mf5 >= 1.0 && s.mf1 >= 0;
       const sms = s.sms === 1 ? 1 : 0;
       const sit_buy = isChipCleanAndFocused && s.it5_amt >= itMinAmt && (s.sit_buy === 1 || sms === 1) ? 1 : 0;
       const sg = isChipCleanAndFocused && s.mf5 > 3 && s.d1 < -15 && (s.sg === 1 || s.dd < -10) && s.dt1 >= 15 && s.dt1 <= dtThresh ? 1 : 0;
@@ -227,10 +261,10 @@ export default function App() {
 
       const volRatio = Number(s.vr1 ?? s.vr5 ?? 1.0);
       const isChipConcentrated = Number(s.d1 ?? 0) <= -15;
-      const isSurgeVolWeak = !isChipConcentrated && s.chg >= -2.0 && (bs === 1 || bs === 2) && volRatio >= 1.5;
-      const isEarlyCrack = !isChipConcentrated && s.chg >= -2.0 && bs === 1 && ((s.chg || 0) >= 1.0 || (s.dt1 || 0) >= 18);
+      const isSurgeVolWeak = hasValidChip && !hasAntiTrapRisk && !isChipConcentrated && s.chg >= -2.0 && (bs === 1 || bs === 2) && volRatio >= 1.5;
+      const isEarlyCrack = hasValidChip && !hasAntiTrapRisk && !isChipConcentrated && s.chg >= -2.0 && bs === 1 && ((s.chg || 0) >= 1.0 || (s.dt1 || 0) >= 18);
 
-      const isBlackKPrime = !isChipConcentrated && s.chg >= -2.0 && bs >= 1 && bs <= 4 && (
+      const isBlackKPrime = hasValidChip && !hasAntiTrapRisk && !isChipConcentrated && s.chg >= -2.0 && bs >= 1 && bs <= 4 && (
         isSurgeVolWeak ||
         bs === 2 ||
         bs === 3 ||
@@ -247,7 +281,11 @@ export default function App() {
       }
 
       let dynamicAdv = s.adv || '－中性觀望';
-      if (isWavePrime && sit_buy === 1) {
+      if (!hasValidChip) {
+        dynamicAdv = '⏳分點數據待補齊（暫不列入推薦）';
+      } else if (hasAntiTrapRisk && bs >= 1) {
+        dynamicAdv = '⚠️漲停/突發利多防雷（禁止放空）';
+      } else if (isWavePrime && sit_buy === 1) {
         dynamicAdv = '★波段首選(投信加分)：主力+投信雙引擎+資減價穩（開盤打大）';
       } else if (isWavePrime) {
         dynamicAdv = '★波段首選：主力分點集中+資減價穩（開盤可進場）';
@@ -274,6 +312,7 @@ export default function App() {
       return {
         ...s,
         sd, sdt, sm, smf, sit, bs, sg, sit_buy, sms,
+        hasValidChip, hasAntiTrapRisk,
         volRatio, isChipConcentrated, isWavePrime, isBlackKPrime, isSurgeVolWeak, blackKPriority, dynamicAdv
       };
     });
@@ -285,32 +324,42 @@ export default function App() {
   );
 
   const v7Stats = useMemo(() => {
-    const wavePrime = evaluatedV7.filter((s) => s.isWavePrime);
-    const itAdopt = evaluatedV7.filter((s) => s.sit_buy === 1);
-    const mfFocus = evaluatedV7.filter((s) => s.sg === 1);
+    const validChipCount = evaluatedV7.filter((s) => s.hasValidChip).length;
+    const chipCoveragePct = evaluatedV7.length > 0 ? Math.round((validChipCount / evaluatedV7.length) * 1000) / 10 : 0;
+    const isChipDataComplete = evaluatedV7.length > 0 && chipCoveragePct >= 50;
 
-    const pureGoodList = evaluatedV7
-      .filter((s) => s.isWavePrime || s.sg === 1 || s.sit_buy === 1)
-      .sort((a, b) => {
-        const tierA = a.isWavePrime && a.sit_buy === 1 ? 4 : a.isWavePrime ? 3 : a.sit_buy === 1 ? 2 : 1;
-        const tierB = b.isWavePrime && b.sit_buy === 1 ? 4 : b.isWavePrime ? 3 : b.sit_buy === 1 ? 2 : 1;
-        if (tierB !== tierA) return tierB - tierA;
-        return (b.sc || 0) - (a.sc || 0);
-      });
+    const wavePrime = isChipDataComplete ? evaluatedV7.filter((s) => s.isWavePrime) : [];
+    const itAdopt = isChipDataComplete ? evaluatedV7.filter((s) => s.sit_buy === 1) : [];
+    const mfFocus = isChipDataComplete ? evaluatedV7.filter((s) => s.sg === 1) : [];
 
-    const pureBadList = evaluatedV7
-      .filter((s) => s.isBlackKPrime)
-      .sort((a, b) => {
-        if (b.blackKPriority !== a.blackKPriority) return b.blackKPriority - a.blackKPriority;
-        return (a.sc || 0) - (b.sc || 0);
-      })
-      .slice(0, 30);
+    const pureGoodList = isChipDataComplete
+      ? evaluatedV7
+          .filter((s) => s.isWavePrime || s.sg === 1 || s.sit_buy === 1)
+          .sort((a, b) => {
+            const tierA = a.isWavePrime && a.sit_buy === 1 ? 4 : a.isWavePrime ? 3 : a.sit_buy === 1 ? 2 : 1;
+            const tierB = b.isWavePrime && b.sit_buy === 1 ? 4 : b.isWavePrime ? 3 : b.sit_buy === 1 ? 2 : 1;
+            if (tierB !== tierA) return tierB - tierA;
+            return (b.sc || 0) - (a.sc || 0);
+          })
+      : [];
+
+    const pureBadList = isChipDataComplete
+      ? evaluatedV7
+          .filter((s) => s.isBlackKPrime)
+          .sort((a, b) => {
+            if (b.blackKPriority !== a.blackKPriority) return b.blackKPriority - a.blackKPriority;
+            return (a.sc || 0) - (b.sc || 0);
+          })
+          .slice(0, 30)
+      : [];
 
     const dispList = evaluatedV7.filter((s) => s.sd === 1).sort((a, b) => b.d1 - a.d1);
     const dtHotList = evaluatedV7.filter((s) => s.sdt === 1).sort((a, b) => b.dt1 - a.dt1);
     const retailList = evaluatedV7.filter((s) => s.sm === 1).sort((a, b) => b.m1 - a.m1);
 
     return {
+      chipCoveragePct,
+      isChipDataComplete,
       wavePrime,
       itAdopt,
       mfFocus,
@@ -373,8 +422,13 @@ export default function App() {
     if (isExcludedMegaCap(code)) {
       badges.push({ label: '權值/金融股(不入選股榜)', tone: 'slate' });
     }
+    if (target && !target.hasValidChip) {
+      badges.push({ label: '⏳分點數據待補齊', tone: 'amber' });
+    }
     if (target?.news_risk && target.news_risk.length > 0) {
       badges.push({ label: `⚠️突發利多防軋空(${target.news_risk.join('/')})`, tone: 'rose' });
+    } else if (Number(chg ?? 0) >= 9.4) {
+      badges.push({ label: '⚠️漲停防雷(禁空)', tone: 'rose' });
     }
     if (revInfo?.ath) {
       badges.push({ label: `🏆${revInfo.ym}營收創歷史新高`, tone: 'rose' });
@@ -498,7 +552,7 @@ export default function App() {
       (revData.daily_new_mom || []).length > 0 ||
       (revData.daily_new_yoy || []).length > 0);
 
-  const isVaultUnlocked = Boolean(unlockedLabData || sharedVaultPwd);
+  const isVaultUnlocked = Boolean(unlockedLabData || unlockedLiveLedger || sharedVaultPwd);
 
   const tabs = [
     { id: 'home', label: '首頁大盤總覽', icon: LayoutDashboard },
@@ -507,7 +561,8 @@ export default function App() {
     { id: 'month', label: '當月漲跌幅排行', icon: CalendarRange },
     { id: 'sector', label: '技術突破', icon: Layers },
     { id: 'rev', label: '單月營收', icon: Coins },
-    { id: 'lab', label: unlockedLabData ? '🔓 策略實驗室' : '🔒 策略實驗室', icon: FlaskConical },
+    { id: 'live', label: isVaultUnlocked ? '📡 正式上線策略' : '🔒 正式上線策略', icon: Radio },
+    { id: 'lab', label: isVaultUnlocked ? '🔓 策略實驗室' : '🔒 策略實驗室', icon: FlaskConical },
     { id: 'risk', label: isVaultUnlocked ? '部位表' : '🔒 部位表', icon: ShieldAlert }
   ];
 
@@ -553,6 +608,15 @@ export default function App() {
               </p>
             </div>
           </div>
+
+          {isVaultUnlocked && (
+            <button
+              onClick={handleLockVault}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 transition"
+            >
+              <Unlock className="w-3.5 h-3.5" /> 私人金庫已解鎖（點擊一鍵上鎖）
+            </button>
+          )}
         </div>
 
         <div className="max-w-7xl mx-auto px-4 flex overflow-x-auto gap-1 no-scrollbar border-t border-slate-800/50">
@@ -801,7 +865,9 @@ export default function App() {
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-rose-950/30 border border-rose-500/30 hover:border-rose-400 transition">
                     <div className="flex justify-between items-center">
                       <span className="text-xs font-semibold text-rose-300">★ 波段首選（嚴格四底線＋投信加分）</span>
-                      <span className="text-xl font-bold font-mono text-rose-400">{v7Stats.wavePrime.length} 檔</span>
+                      <span className="text-xl font-bold font-mono text-rose-400">
+                        {v7Stats.isChipDataComplete ? `${v7Stats.wavePrime.length} 檔` : '待補齊'}
+                      </span>
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">零惡化＋分點集中＋主力偏多＋資減站穩月線</p>
                   </button>
@@ -809,28 +875,42 @@ export default function App() {
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-amber-950/30 border border-amber-500/30 hover:border-amber-400 transition">
                     <div className="flex justify-between items-center">
                       <span className="text-xs font-semibold text-amber-300">▲ 主力吸籌 ＆ 🏦 投信認養</span>
-                      <span className="text-xl font-bold font-mono text-amber-400">{v7Stats.pureGoodList.length} 檔</span>
+                      <span className="text-xl font-bold font-mono text-amber-400">
+                        {v7Stats.isChipDataComplete ? `${v7Stats.pureGoodList.length} 檔` : '待補齊'}
+                      </span>
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">有投信真金認養加分者自動置頂優先排序</p>
                   </button>
 
                   <button onClick={() => setActiveTab('v7')} className="text-left p-3.5 rounded-xl bg-emerald-950/30 border border-emerald-500/30 hover:border-emerald-400 transition">
                     <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選（含突發利多防雷標籤）</span>
-                      <span className="text-xl font-bold font-mono text-emerald-400">{v7Stats.pureBadList.length} 檔</span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 mt-1">自動掃描併購/處置/漲停新聞地雷・排除軋空陷阱</p>
-                  </button>
-
-                  <button onClick={() => setActiveTab('lab')} className="text-left p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 hover:border-purple-400 transition">
-                    <div className="flex justify-between items-center">
-                      <span className="text-xs font-semibold text-purple-300">🏆 量化體制 ＆ 定案主力庫</span>
-                      <span className="text-lg font-bold font-mono text-amber-400">
-                        {regimeData?.today?.score ?? 4}/16分・{unlockedLabData ? `${totalProductionCount}支上線` : '7支定案'}
+                      <span className="text-xs font-semibold text-emerald-300">▼ 打黑K首選（已排除漲停防雷股）</span>
+                      <span className="text-xl font-bold font-mono text-emerald-400">
+                        {v7Stats.isChipDataComplete ? `${v7Stats.pureBadList.length} 檔` : '暫停推薦'}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">
-                      建議持股上限 {regimeData?.today?.max_exposure_pct ?? 45}%・點擊進入策略實驗室
+                      {v7Stats.isChipDataComplete
+                        ? '分點完整度驗證通過・自動過濾併購/漲停地雷'
+                        : '盤後分點尚未更新完全，已鎖定防誤判'}
+                    </p>
+                  </button>
+
+                  <button onClick={() => setActiveTab('live')} className="text-left p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 hover:border-purple-400 transition">
+                    <div className="flex justify-between items-center">
+                      <span className="text-xs font-semibold text-purple-300">
+                        {isVaultUnlocked ? '📡 正式上線實盤策略帳本' : '🔒 私人量化策略與部位金庫'}
+                      </span>
+                      <span className="text-sm font-bold font-mono text-amber-400">
+                        {isVaultUnlocked
+                          ? `持有 ${(unlockedLiveLedger?.open_positions || []).length} 筆｜明日 ${(unlockedLiveLedger?.pending_signals || []).length} 訊號`
+                          : 'AES-256 加密鎖定'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      {isVaultUnlocked
+                        ? '已解鎖：點擊檢視明日微台建議口數、動態停損與策略損益'
+                        : '僅限本人輸入金庫密碼解鎖檢視策略訊號與真實部位'}
                     </p>
                   </button>
                 </div>
@@ -914,9 +994,26 @@ export default function App() {
         {/* TAB 2: 籌碼篩選 */}
         {activeTab === 'v7' && (
           <>
+            {!v7Stats.isChipDataComplete && (
+              <div className="bg-amber-950/60 border border-amber-500/50 rounded-xl p-4 flex items-center gap-3 text-xs text-amber-200">
+                <ShieldAlert className="w-5 h-5 text-amber-400 shrink-0" />
+                <div>
+                  <strong className="text-amber-300">⚠️ 資料完整度防呆保護啟動：</strong>
+                  目前分點籌碼有效覆蓋率僅 <strong>{v7Stats.chipCoveragePct}%</strong>（盤後分點明細尚未更新完全），為避免殘缺數據誤導進場，系統已自動暫停「波段首選」與「打黑K首選」名單產出，請待盤後爬蟲補齊後再行檢視。
+                </div>
+              </div>
+            )}
+
             <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className={`px-2.5 py-1 rounded-lg border ${
+                    v7Stats.isChipDataComplete
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  }`}>
+                    分點覆蓋率：<strong>{v7Stats.chipCoveragePct}%</strong>
+                  </span>
                   <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30">
                     籌碼發散(空)：<strong>{v7Stats.dispList.length} 檔</strong>
                   </span>
@@ -968,7 +1065,9 @@ export default function App() {
                 </div>
                 {v7Stats.pureGoodList.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    當日無符合「零惡化＋分點集中＋主力偏多＋資減價穩」條件之個股
+                    {v7Stats.isChipDataComplete
+                      ? '當日無符合「零惡化＋分點集中＋主力偏多＋資減價穩」條件之個股'
+                      : '盤後分點資料尚未齊全，已自動鎖定暫停產出名單'}
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
@@ -1016,11 +1115,13 @@ export default function App() {
                   <h2 className="text-sm font-bold text-emerald-400 flex items-center gap-2">
                     <TrendingDown className="w-4 h-4" /> 打黑K首選（1~3分轉弱 TOP {v7Stats.pureBadList.length}）
                   </h2>
-                  <span className="text-[11px] text-amber-300">隔日09:15預估量 ≤ 0.75x 才空</span>
+                  <span className="text-[11px] text-amber-300">已剔除漲停防雷・隔日09:15預估量 ≤ 0.75x 才空</span>
                 </div>
                 {v7Stats.pureBadList.length === 0 ? (
                   <div className="py-10 text-center text-xs text-slate-400">
-                    當日全市場籌碼面正面，無符合高檔轉弱打黑K條件之標的
+                    {v7Stats.isChipDataComplete
+                      ? '當日全市場籌碼面正面（已過濾漲停防雷股），無符合高檔轉弱打黑K條件之標的'
+                      : '盤後分點資料尚未齊全，已自動鎖定暫停產出名單'}
                   </div>
                 ) : (
                   <div className="overflow-x-auto max-h-[520px] overflow-y-auto">
@@ -1055,11 +1156,6 @@ export default function App() {
                             <td className="py-2.5 pl-2 min-w-[140px]">
                               <div className="text-[11px] text-slate-200 whitespace-nowrap">{s.dynamicAdv.split('：')[0]}</div>
                               <div className="flex flex-wrap gap-1 mt-1">
-                                {s.news_risk && s.news_risk.length > 0 && (
-                                  <span className="px-1.5 py-0.5 rounded bg-rose-600/35 text-rose-200 border border-rose-500/60 text-[10px] font-bold whitespace-nowrap">
-                                    ⚠️利多防雷({s.news_risk.join('/')})
-                                  </span>
-                                )}
                                 {s.isSurgeVolWeak && <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-semibold whitespace-nowrap">爆量≥1.5x</span>}
                                 {s.sd === 1 && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] whitespace-nowrap">發散</span>}
                                 {s.sdt === 1 && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] whitespace-nowrap">當沖熱</span>}
@@ -1077,7 +1173,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* 應用 8：歷史選股 T+1 / T+3 實際績效自動追蹤榜 */}
+            {/* 歷史選股 T+1 / T+3 實際績效自動追蹤榜 */}
             <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -1903,17 +1999,17 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 7: 私人 AES-256-GCM 加密策略實驗室金庫 */}
-        {activeTab === 'lab' && (
+        {/* TAB 7: 正式上線實盤策略戰情室（受 AES-256-GCM 密碼鎖保護） */}
+        {activeTab === 'live' && (
           <div className="space-y-5">
-            {!unlockedLabData ? (
-              <div className="max-w-md mx-auto mt-10 bg-slate-900/95 border border-purple-500/35 rounded-2xl p-6 shadow-2xl shadow-purple-950/30">
-                <div className="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/40 flex items-center justify-center mx-auto mb-4">
-                  <Lock className="w-6 h-6 text-purple-400" />
+            {!isVaultUnlocked ? (
+              <div className="max-w-md mx-auto mt-10 bg-slate-900/95 border border-rose-500/35 rounded-2xl p-6 shadow-2xl shadow-rose-950/30">
+                <div className="w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-500/40 flex items-center justify-center mx-auto mb-4">
+                  <Lock className="w-6 h-6 text-rose-400" />
                 </div>
-                <h2 className="text-lg font-bold text-white text-center">AI 量化策略研發實驗室金庫</h2>
+                <h2 className="text-lg font-bold text-white text-center">正式上線策略與實盤訊號金庫</h2>
                 <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
-                  本區策略假說、回測參數與研究心得均經 <strong className="text-purple-300">AES-256-GCM</strong> 端對端加密保護，僅在您的瀏覽器本地端輸入金庫密碼後即時解密顯示。
+                  包含日夜盤台指期建議微台口數、ATR 動態停損點位、移動停利保護線與持倉明細，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定，僅限本人解鎖檢視。
                 </p>
 
                 <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
@@ -1921,8 +2017,8 @@ export default function App() {
                     type="password"
                     value={vaultPassInput}
                     onChange={(e) => setVaultPassInput(e.target.value)}
-                    placeholder="請輸入金庫解密密碼（ALPHA_LAB_PASSWORD）..."
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
+                    placeholder="請輸入私人金庫解密密碼..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-rose-400"
                     autoFocus
                   />
                   {vaultError && (
@@ -1933,326 +2029,20 @@ export default function App() {
                   <button
                     type="submit"
                     disabled={vaultUnlocking}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-sky-600 hover:from-purple-500 hover:to-sky-500 text-white text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
+                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
                   >
                     <ShieldCheck className="w-4 h-4" />
-                    {vaultUnlocking ? '正在使用 PBKDF2-SHA256 解密金庫...' : '解鎖私人策略知識庫'}
+                    {vaultUnlocking ? '正在解密實盤策略帳本...' : '解鎖正式上線策略戰情室'}
                   </button>
                 </form>
               </div>
             ) : (
               <>
-                <div className="bg-slate-900/90 border border-purple-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="bg-slate-900/90 border border-rose-500/35 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-base font-bold text-white flex items-center gap-2">
-                      <FlaskConical className="w-5 h-5 text-purple-400" />
-                      AI 量化策略研發實驗室知識庫（AES-256 已解鎖）
+                      <Radio className="w-5 h-5 text-rose-400" />
+                      正式上線策略庫實盤追蹤戰情室（100萬淨值 1.5% 動態風控）
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      最後更新：{unlockedLabData.updated_at || '-'} ｜ 正式定案主力：
-                      <strong className="text-amber-300"> {totalProductionCount} 支</strong> ｜ 累計不重複實驗：
-                      <strong className="text-slate-200"> {(unlockedLabData.experiments || []).length} 組</strong> ｜ 經典論文筆記：
-                      <strong className="text-slate-200"> {(unlockedLabData.literature || []).length} 篇</strong>
-                    </p>
-                  </div>
-                  <button
-                    onClick={handleLockVault}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                  >
-                    <Unlock className="w-3.5 h-3.5" /> 立即重新上鎖
-                  </button>
-                </div>
-
-                {(() => {
-                  const exps = unlockedLabData.experiments || [];
-                  const passedCnt = exps.filter((x) => x.passed || isExpProduction(x)).length;
-                  const bestSharpe = exps.reduce((mx, x) => Math.max(mx, Number(x.sharpe ?? -99)), -99);
-                  const bestPf = exps.reduce((mx, x) => Math.max(mx, Number(x.profit_factor ?? 0)), 0);
-                  return (
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                      <div className="bg-slate-900/90 border border-amber-500/40 rounded-xl p-3.5">
-                        <div className="text-xs text-amber-300 font-semibold">🏆 正式定案主力（可上線）</div>
-                        <div className="text-2xl font-bold font-mono text-amber-400 mt-1">{totalProductionCount} 支</div>
-                      </div>
-                      <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3.5">
-                        <div className="text-xs text-emerald-300">✅ 建議上架觀察（精選池）</div>
-                        <div className="text-2xl font-bold font-mono text-emerald-400 mt-1">{passedCnt} 組</div>
-                      </div>
-                      <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-3.5">
-                        <div className="text-xs text-sky-300">歷史最高年化夏普 / PF</div>
-                        <div className="text-xl font-bold font-mono text-sky-400 mt-1">
-                          {bestSharpe > -90 ? fmtNum(bestSharpe, 2) : '-'} / {bestPf > 0 ? fmtNum(bestPf, 2) : '-'}
-                        </div>
-                      </div>
-                      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5">
-                        <div className="text-xs text-slate-400">📖 累計經典理論導讀</div>
-                        <div className="text-2xl font-bold font-mono text-slate-200 mt-1">{(unlockedLabData.literature || []).length} 篇</div>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    {[
-                      { id: 'PRODUCTION', label: `🏆 正式定案主力 (${totalProductionCount})` },
-                      { id: 'ALL', label: '全部策略' },
-                      { id: 'EVOLUTION', label: '🧬 核心策略演進樹' },
-                      { id: 'PASSED', label: '✅ 建議上架觀察' },
-                      { id: 'STOCK', label: '📈 個股短線/籌碼' },
-                      { id: 'FUT_SWING', label: '🌊 台指期波段' },
-                      { id: 'FUT_SHORT', label: '⚡ 台指期短線/日內' },
-                      { id: 'LIT', label: '📖 經典理論知識庫' }
-                    ].map((cat) => (
-                      <button
-                        key={cat.id}
-                        onClick={() => setLabCategory(cat.id)}
-                        className={`px-3 py-1.5 rounded-lg border font-medium transition ${
-                          labCategory === cat.id
-                            ? cat.id === 'PRODUCTION'
-                              ? 'bg-amber-500/25 text-amber-200 border-amber-400/60 font-bold'
-                              : 'bg-purple-500/25 text-purple-200 border-purple-400/50'
-                            : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
-                        }`}
-                      >
-                        {cat.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/70">
-                    <div className="relative w-full sm:w-72">
-                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={labSearch}
-                        onChange={(e) => setLabSearch(e.target.value)}
-                        placeholder="搜尋假說關鍵字（如 爆量、乖離、外資、ORB）..."
-                        className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
-                      />
-                    </div>
-
-                    {labCategory !== 'LIT' && (
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <select
-                          value={labDirection}
-                          onChange={(e) => setLabDirection(e.target.value)}
-                          className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200"
-                        >
-                          <option value="ALL">多空方向：全部</option>
-                          <option value="做多">僅看做多</option>
-                          <option value="放空">僅看放空</option>
-                          <option value="多空雙向">僅看多空雙向</option>
-                        </select>
-
-                        <select
-                          value={labSort}
-                          onChange={(e) => setLabSort(e.target.value)}
-                          className="bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-200"
-                        >
-                          <option value="date">依最新實驗日期排序</option>
-                          <option value="sharpe">依年化夏普值（高➔低）</option>
-                          <option value="pf">依獲利因子 PF（高➔低）</option>
-                          <option value="win_rate">依勝率（高➔低）</option>
-                          <option value="mdd">依最大虧損 MDD（小➔大）</option>
-                        </select>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {labCategory === 'LIT' ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {filteredLabLit.map((lit, idx) => (
-                      <div key={idx} className="bg-slate-900/90 border border-amber-500/25 rounded-xl p-4 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-mono text-amber-400 flex items-center gap-1.5">
-                            <BookOpen className="w-3.5 h-3.5" /> {lit.date || ''}
-                          </span>
-                        </div>
-                        <h3 className="text-sm font-bold text-white">{lit.title}</h3>
-                        <p className="text-xs text-slate-300 leading-relaxed">
-                          <strong className="text-slate-400">核心原理：</strong>{lit.core_insight}
-                        </p>
-                        <p className="text-xs text-sky-300 bg-sky-950/30 border border-sky-500/20 rounded-lg p-2.5 leading-relaxed">
-                          <strong>台股因子轉化：</strong>{lit.tw_application}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {filteredLabExps.length === 0 ? (
-                      <div className="bg-slate-900/80 border border-slate-800 rounded-xl py-12 text-center text-xs text-slate-400">
-                        目前篩選條件下無符合的實驗策略（可點擊任一策略卡片上的「⭐ 設為正式定案」加入此清單）
-                      </div>
-                    ) : (
-                      filteredLabExps.map((item, idx) => {
-                        const isStock = item.type === 'stock';
-                        const isOpen = !!expandedCards[idx];
-                        const isProd = isExpProduction(item);
-                        const hLabel = item.hold_label || `抱${item.hold_days || 1}日`;
-                        return (
-                          <div
-                            key={idx}
-                            className={`rounded-xl p-4 transition border ${
-                              isProd
-                                ? 'bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/25 border-amber-500/50 shadow-lg shadow-amber-950/20'
-                                : item.passed
-                                ? 'bg-slate-900/95 border-emerald-500/40'
-                                : 'bg-slate-900/95 border-slate-800'
-                            }`}
-                          >
-                            <div
-                              onClick={() => toggleCardExpand(idx)}
-                              className="cursor-pointer flex flex-col lg:flex-row lg:items-center justify-between gap-3"
-                            >
-                              <div className="space-y-1.5">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-xs font-mono text-slate-400">{item.date}</span>
-                                  {item.version && (
-                                    <span className="px-2 py-0.5 rounded bg-purple-500/25 text-purple-200 border border-purple-400/40 text-[11px] font-mono font-bold">
-                                      {item.version}
-                                    </span>
-                                  )}
-                                  <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                                    isStock ? 'bg-sky-500/20 text-sky-300' : 'bg-amber-500/20 text-amber-300'
-                                  }`}>
-                                    {item.subtype || (isStock ? '個股策略' : '台指期策略')}
-                                  </span>
-                                  <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
-                                    item.direction === '做多'
-                                      ? 'bg-rose-500/20 text-rose-300'
-                                      : item.direction === '放空'
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : 'bg-indigo-500/20 text-indigo-300'
-                                  }`}>
-                                    {item.direction}・{hLabel}
-                                  </span>
-
-                                  <button
-                                    type="button"
-                                    onClick={(e) => toggleExpProduction(e, item)}
-                                    title="點擊可隨時將此策略設為「正式定案主力」或取消定案（自動記憶於本機瀏覽器）"
-                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold transition cursor-pointer ${
-                                      isProd
-                                        ? 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-sm'
-                                        : 'bg-slate-800 text-slate-300 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700'
-                                    }`}
-                                  >
-                                    <Award className="w-3 h-3" />
-                                    {isProd ? '🏆 正式定案主力（點擊取消）' : '⭐ 設為正式定案'}
-                                  </button>
-
-                                  {!isProd && (
-                                    item.passed ? (
-                                      <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold">
-                                        ✅ 建議上架觀察
-                                      </span>
-                                    ) : (
-                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[11px]">
-                                        ❌ 淘汰經驗
-                                      </span>
-                                    )
-                                  )}
-                                </div>
-                                <h3 className="text-base font-bold text-white">{item.name}</h3>
-                                <p className="text-xs text-slate-300">{item.hypothesis}</p>
-                                {item.delta_note && (
-                                  <div className="inline-block px-2.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-[11px] text-emerald-300 font-medium">
-                                    📈 演進改善：{item.delta_note}
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="flex flex-wrap items-center gap-4 font-mono text-xs shrink-0 bg-slate-950/70 border border-slate-800/80 rounded-lg px-3.5 py-2.5">
-                                <div>
-                                  <span className="text-slate-500 block text-[10px]">樣本數</span>
-                                  <strong className="text-slate-200">{item.trades} {isStock ? '筆' : '次'}</strong>
-                                </div>
-                                <div>
-                                  <span className="text-slate-500 block text-[10px]">勝率</span>
-                                  <strong className={item.win_rate >= 54 ? 'text-rose-400' : 'text-slate-200'}>{item.win_rate}%</strong>
-                                </div>
-                                {item.payoff_ratio !== undefined && (
-                                  <div>
-                                    <span className="text-slate-500 block text-[10px]">賺賠比</span>
-                                    <strong className="text-amber-300">{item.payoff_ratio}:1</strong>
-                                  </div>
-                                )}
-                                <div>
-                                  <span className="text-slate-500 block text-[10px]">{isStock ? '均報酬' : '均點數'}</span>
-                                  <strong className={pctColor(isStock ? item.avg_ret : item.avg_pts)}>
-                                    {isStock ? `${item.avg_ret > 0 ? '+' : ''}${item.avg_ret}%` : `${item.avg_pts > 0 ? '+' : ''}${item.avg_pts}點`}
-                                  </strong>
-                                </div>
-                                <div>
-                                  <span className="text-slate-500 block text-[10px]">PF / 夏普</span>
-                                  <strong className="text-sky-300">{item.profit_factor ?? '-'} / {item.sharpe ?? '-'}</strong>
-                                </div>
-                                <div>
-                                  <span className="text-slate-500 block text-[10px]">最大回落</span>
-                                  <strong className="text-amber-300">-{item.max_dd ?? '-'}{isStock ? '%' : '點'}</strong>
-                                </div>
-                                <div className="text-slate-400 pl-1">
-                                  {isOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-                                </div>
-                              </div>
-                            </div>
-
-                            {isOpen && (
-                              <div className="mt-3 pt-3 border-t border-slate-800/80 space-y-2.5 text-xs">
-                                <div className="bg-slate-950/80 rounded-lg p-2.5 border border-slate-800">
-                                  <span className="text-slate-400 font-semibold">進出場條件：</span>
-                                  <span className="text-slate-200">{item.condition_desc}</span>
-                                  <div className="mt-1 font-mono text-[11px] text-purple-300 break-all">
-                                    {item.pandas_expr}
-                                  </div>
-                                </div>
-                                {item.param_rationale && (
-                                  <p className="text-slate-300">
-                                    <strong className="text-amber-300">📐 參數依據：</strong>{item.param_rationale}
-                                  </p>
-                                )}
-                                {item.robustness && (
-                                  <p className="text-slate-300">
-                                    <strong className="text-sky-300">🔬 鄰域穩健度：</strong>{item.robustness}
-                                  </p>
-                                )}
-                                <div className="bg-purple-950/25 border border-purple-500/25 rounded-lg p-3 text-slate-200 leading-relaxed">
-                                  <strong className="text-purple-300">🧠 深度量化學習心得：</strong>{item.lesson}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-
-        {/* TAB 8 (最後一個分頁): 私人 AES-256 加密部位管理與實戰覆盤中心 */}
-        {activeTab === 'risk' && (
-          <RiskJournalVault
-            sharedPassword={sharedVaultPwd}
-            onUnlockSuccess={(pwd) => {
-              setSharedVaultPwd(pwd);
-              if (!unlockedLabData) {
-                tryUnlockLabWithPassword(pwd, true);
-              }
-            }}
-            regimeData={regimeData}
-            stockPriceMap={stockPriceMap}
-            productionStrategies={(unlockedLabData?.experiments || [])
-              .filter((item) => isExpProduction(item))
-              .map((item) => `🤖 ${item.name}（${item.direction}）`)}
-          />
-        )}
-      </main>
-    </div>
-  );
-}
+                      帳本更新時間：<strong className="text-slate-200">{
