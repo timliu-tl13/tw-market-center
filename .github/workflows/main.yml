@@ -59,6 +59,7 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR_UTC=$(date -u +%H)
@@ -76,5 +77,5 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           mkdir -p data public
-          git add -A public data
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update market data, revenue & performance tracker" && git pull --rebase origin main && git push origin main)
+          git add -A public data ':!data/live_strategies_ledger.json' ':!data/live_7_strategies_ledger.json'
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Auto-update market data, revenue & encrypted strategy vault" && git pull --rebase origin main && git push origin main)
