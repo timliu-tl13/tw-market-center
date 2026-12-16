@@ -15,25 +15,68 @@ from daily_alpha_lab import (
 )
 
 
+def parse_1m_parquet(path):
+    """自動兼容各種 Parquet 時間欄位命名（date/time合併、datetime、index 或獨立欄位）"""
+    m_df = pd.read_parquet(path)
+    if m_df.index.name in ["date", "datetime", "time", "ts"] or isinstance(m_df.index, pd.DatetimeIndex):
+        m_df = m_df.reset_index()
+
+    cols_lower = {c.lower(): c for c in m_df.columns}
+
+    if "time" in cols_lower and "date" in cols_lower:
+        d_col = cols_lower["date"]
+        t_col = cols_lower["time"]
+        m_df["date_only"] = m_df[d_col].astype(str).str.slice(0, 10)
+        m_df["t_str"] = m_df[t_col].astype(str).str.slice(0, 5)
+    else:
+        # 尋找合併時間戳欄位（如 date = '2026-12-15 08:45:00' 或 datetime / timestamp）
+        dt_col = None
+        for cand in ["datetime", "date", "timestamp", "ts"]:
+            if cand in cols_lower:
+                dt_col = cols_lower[cand]
+                break
+        if dt_col is None:
+            dt_col = m_df.columns[0]
+
+        dt_series = pd.to_datetime(m_df[dt_col], errors="coerce")
+        if dt_series.notna().sum() > len(m_df) * 0.5:
+            m_df["date_only"] = dt_series.dt.strftime("%Y-%m-%d")
+            m_df["t_str"] = dt_series.dt.strftime("%H:%M")
+        else:
+            raw_s = m_df[dt_col].astype(str)
+            m_df["date_only"] = raw_s.str.slice(0, 10)
+            m_df["t_str"] = raw_s.str.slice(11, 16)
+
+    for col in ["open", "max", "min", "close"]:
+        c_actual = cols_lower.get(col, col)
+        if c_actual in m_df.columns:
+            m_df[col] = m_df[c_actual].apply(sfloat)
+        elif col == "max" and "high" in cols_lower:
+            m_df["max"] = m_df[cols_lower["high"]].apply(sfloat)
+        elif col == "min" and "low" in cols_lower:
+            m_df["min"] = m_df[cols_lower["low"]].apply(sfloat)
+
+    m_df = m_df.dropna(subset=["date_only", "t_str", "open", "max", "min", "close"]).copy()
+    m_df = m_df[m_df["close"] > 0].copy()
+    return m_df
+
+
 def load_tx_1m_and_daily(start_date, end_date):
     if not os.path.exists(TX_1M_CACHE_PATH):
         raise FileNotFoundError(f"找不到台指期 1 分 K 快取檔：{TX_1M_CACHE_PATH}")
 
-    m_df = pd.read_parquet(TX_1M_CACHE_PATH)
-    m_df["date"] = m_df["date"].astype(str)
-    m_df["t_str"] = m_df["time"].astype(str).str.slice(0, 5)
-    for col in ["open", "max", "min", "close"]:
-        m_df[col] = m_df[col].apply(sfloat)
+    m_df = parse_1m_parquet(TX_1M_CACHE_PATH)
 
+    # 僅取日盤 08:45 ~ 13:45
     day_m = m_df[(m_df["t_str"] >= "08:45") & (m_df["t_str"] <= "13:45")].copy()
-    day_m = day_m.sort_values(["date", "t_str"]).reset_index(drop=True)
+    day_m = day_m.sort_values(["date_only", "t_str"]).reset_index(drop=True)
 
-    daily = day_m.groupby("date").agg(
+    daily = day_m.groupby("date_only").agg(
         open=("open", "first"),
         max=("max", "max"),
         min=("min", "min"),
         close=("close", "last")
-    ).reset_index().sort_values("date").reset_index(drop=True)
+    ).reset_index().rename(columns={"date_only": "date"}).sort_values("date").reset_index(drop=True)
 
     # 計算近 3 日真實波幅 ATR_3（嚴格使用前 3 日已收盤數據，絕無未來函數）
     prev_c = daily["close"].shift(1)
@@ -70,7 +113,7 @@ def load_tx_1m_and_daily(start_date, end_date):
     daily["bias_ma5"] = (daily["close"] - daily["ma5"]) / daily["ma5"] * 100.0
     daily["bias_ma20"] = (daily["close"] - daily["ma20"]) / daily["ma20"] * 100.0
 
-    bars_by_date = {d: grp.to_dict("records") for d, grp in day_m.groupby("date")}
+    bars_by_date = {d: grp.to_dict("records") for d, grp in day_m.groupby("date_only")}
     return daily, bars_by_date
 
 
@@ -98,6 +141,11 @@ def simulate_short_trade_1m(
             if entry_price is None:
                 entry_price = bar["open"]
                 continue
+
+            # 檢查隔夜跳空開盤是否已直接跳穿停損線（模擬真實跳空滑價）
+            open_unreal = entry_price - bar["open"]
+            if open_unreal <= -current_stop_loss_pts:
+                return round(open_unreal - cost_pts, 1)
 
             worst_unreal = entry_price - bar["max"]
             best_unreal = entry_price - bar["min"]
@@ -135,7 +183,6 @@ def evaluate_config_list(trades_list, bars_by_date, all_dates, configs):
             atr3 = tr["atr_3"]
 
             if cfg.get("is_atr"):
-                # 依近 3 日 ATR 動態縮放，並設合理安全上下限防極端値
                 hs = float(np.clip(atr3 * cfg["sl_mult"], cfg["sl_min"], cfg["sl_max"]))
                 be_t = atr3 * cfg["be_mult"] if cfg.get("be_mult") else None
                 tr_t = atr3 * cfg["trig_mult"] if cfg.get("trig_mult") else None
@@ -197,78 +244,3 @@ def run_1m_trailing_study():
                 "dates": [daily.iloc[i + 1]["date"]],
                 "atr_3": float(row["atr_3"])
             })
-
-    s7_configs = [
-        {"label": "基準：固定150硬停損 / 無移動停利", "hard_stop": 150},
-        {"label": "B固定：賺150點啟動 / 回吐70點出", "hard_stop": 150, "trail_trig": 150, "trail_back": 70},
-        {"label": "C固定：賺250點啟動 / 回吐120點出", "hard_stop": 150, "trail_trig": 250, "trail_back": 120},
-        {
-            "label": "E動態ATR3：停損0.5x / 賺0.8x回吐0.4x",
-            "is_atr": True, "sl_mult": 0.5, "sl_min": 80, "sl_max": 600,
-            "trig_mult": 0.8, "back_mult": 0.4
-        },
-        {
-            "label": "F動態ATR3雙段：0.4x保本 / 0.9x回吐0.45x",
-            "is_atr": True, "sl_mult": 0.5, "sl_min": 80, "sl_max": 600,
-            "be_mult": 0.4, "be_lock": 15, "trig_mult": 0.9, "back_mult": 0.45
-        }
-    ]
-    s7_res = evaluate_config_list(s7_trades, bars_by_date, all_dates, s7_configs)
-
-    # 策略 ⑥：外資高檔誘多波段空（抱 3 日）
-    s6_trades = []
-    for i in range(20, len(daily) - 3):
-        row = daily.iloc[i]
-        nxt = daily.iloc[i + 1]
-        gap_pct = (nxt["open"] - row["close"]) / row["close"] * 100.0
-        if row["bias_ma20"] < 0 and row["foreign_3d_yi"] < 0 and row["foreign_yi"] < 0 and row["bias_ma5"] < 0.8:
-            if 0.0 <= gap_pct <= 1.5:
-                s6_trades.append({
-                    "dates": [daily.iloc[i + 1]["date"], daily.iloc[i + 2]["date"], daily.iloc[i + 3]["date"]],
-                    "atr_3": float(row["atr_3"])
-                })
-
-    s6_configs = [
-        {"label": "基準：固定200硬停損 / 抱3日無移動", "hard_stop": 200},
-        {"label": "B固定：賺250點啟動 / 回吐120點出", "hard_stop": 200, "trail_trig": 250, "trail_back": 120},
-        {"label": "C固定：賺400點啟動 / 回吐200點出", "hard_stop": 200, "trail_trig": 400, "trail_back": 200},
-        {
-            "label": "E動態ATR3：停損0.7x / 賺1.2x回吐0.6x",
-            "is_atr": True, "sl_mult": 0.7, "sl_min": 120, "sl_max": 800,
-            "trig_mult": 1.2, "back_mult": 0.6
-        },
-        {
-            "label": "F動態ATR3雙段：0.5x保本 / 1.4x回吐0.7x",
-            "is_atr": True, "sl_mult": 0.7, "sl_min": 120, "sl_max": 800,
-            "be_mult": 0.5, "be_lock": 20, "trig_mult": 1.4, "back_mult": 0.7
-        }
-    ]
-    s6_res = evaluate_config_list(s6_trades, bars_by_date, all_dates, s6_configs)
-
-    lines = [
-        "🔬 <b>【台指期 5 年 1 分 K：固定 vs 近3日ATR動態移動停利實測】</b>",
-        "（隨近3日真實波幅自動放大縮小，已扣每趟 6 點成本）",
-        "━━━━━━━━━━━━━━━━━━",
-        f"⚡ <b>一、策略⑦：法人賣超>100億＋正價差日內空（{len(s7_trades)} 次）</b>"
-    ]
-    for r in s7_res:
-        lines.append(
-            f"• <b>{r['label']}</b>\n"
-            f"   勝率 <b>{r['wr']}%</b>｜賺賠比 {r['payoff']}:1｜均 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['pf']}</b>｜夏普 <b>{r['sharpe']}</b>｜MDD <b>-{r['mdd']}點</b>"
-        )
-
-    lines.append("━━━━━━━━━━━━━━━━━━")
-    lines.append(f"🌊 <b>二、策略⑥：外資高檔誘多波段空・抱3日（{len(s6_trades)} 次）</b>")
-    for r in s6_res:
-        lines.append(
-            f"• <b>{r['label']}</b>\n"
-            f"   勝率 <b>{r['wr']}%</b>｜賺賠比 {r['payoff']}:1｜均 <b>{r['avg_pts']:+.1f}點</b>｜PF <b>{r['pf']}</b>｜夏普 <b>{r['sharpe']}</b>｜MDD <b>-{r['mdd']}點</b>"
-        )
-
-    report_text = "\n".join(lines)
-    print(report_text.replace("<b>", "").replace("</b>", ""))
-    send_telegram_text(report_text, label="台指期ATR3動態移動停利實測")
-
-
-if __name__ == "__main__":
-    run_1m_trailing_study()
