@@ -1,9 +1,7 @@
 import os
 import sys
 import json
-import time
 from datetime import datetime, timedelta
-import requests
 import pandas as pd
 import numpy as np
 
@@ -12,13 +10,28 @@ from daily_alpha_lab import (
     sfloat,
     fetch_finmind,
     get_stock_universe,
-    compute_stock_features_for_code,
     send_telegram_text,
     DASHBOARD_DATA_PATH
 )
 
 LEDGER_PATH = "data/live_7_strategies_ledger.json"
 REGIME_PATH = "public/market_regime_backtest.json"
+
+ACCOUNT_EQUITY = 1_000_000   # 淨值 100 萬台幣
+RISK_PER_TRADE_PCT = 0.015   # 單筆最大風險 1.5% = 15,000 元
+TMF_POINT_VALUE = 10         # 微台指每點 10 元
+MAX_CONCURRENT_STOCKS = 5    # 全帳戶同時最多持有 5 檔個股多單（防系統性崩盤過度集中）
+
+# 跨策略歷史夏普值優先權排序（數字越大優先權越高）
+STRATEGY_PRIORITY = {
+    "S7": 1.31,  # ⑦ 法人賣超100億＋正價差全天候空
+    "S3": 1.28,  # ③ Wave_Long v3.0（投信認養＋量縮/漲停基因）
+    "S6": 1.17,  # ⑥ 外資誘多全天候波段空（3日）
+    "S2": 1.12,  # ② Wave_Long v1.0（雙均線帶量突破）
+    "S5": 1.05,  # ⑤ 營收公布前法人潛伏量縮多
+    "S4": 0.98,  # ④ 除權息前土洋雙買量縮多
+    "S1": 0.95   # ① 個股隔日打黑K v5.0
+}
 
 
 def load_ledger():
@@ -35,9 +48,9 @@ def load_ledger():
             pass
     return {
         "updated_at": "",
-        "pending_signals": [],   # 今日盤後選出、預計明日(T+1)開盤進場之訊號
-        "open_positions": [],    # 已進場持有中之模擬部位
-        "closed_trades": []      # 已出場結算之歷史模擬交易
+        "pending_signals": [],
+        "open_positions": [],
+        "closed_trades": []
     }
 
 
@@ -94,7 +107,6 @@ def fetch_recent_stock_df(codes, days=120):
             p_df["foreign_lots"] = 0.0
             p_df["trust_lots"] = 0.0
 
-        # 保留最後一列（最新交易日，即使尚無 next_open 也要保留）
         p_df = p_df.sort_values("date").drop_duplicates("date", keep="last").reset_index(drop=True)
         for col in ["open", "max", "min", "close", "Trading_Volume", "Trading_money"]:
             p_df[col] = p_df[col].apply(sfloat)
@@ -122,24 +134,72 @@ def fetch_recent_stock_df(codes, days=120):
         p_df["prev_limit_up"] = p_df["is_limit_up"].shift(1).fillna(0).astype(int)
         p_df["upper_shadow_ratio"] = np.where(p_df["range_pct"] > 0, p_df["upper_shadow_pct"] / p_df["range_pct"], 0.0)
         p_df["vol_contraction_3d"] = p_df["vol_lots"].rolling(3).mean() / p_df["vol_ma20"].replace(0, np.nan)
+        # 近3日平均真實振幅百分比（動態停損基準）
+        p_df["atr3_pct"] = p_df["range_pct"].rolling(3).mean().fillna(3.0)
         p_df["atr10_pct"] = p_df["range_pct"].rolling(10).mean().fillna(3.0)
         frames.append(p_df)
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def fetch_recent_tx_df(days=120):
+def fetch_recent_full_session_tx(days=120):
+    """整合台指期日盤+夜盤（15:00~隔日13:45）全天候行情與近3日ATR"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=days)).strftime("%Y-%m-%d")
-    tx = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_str, end_date=end_str)
-    if tx.empty:
+    tx_raw = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_str, end_date=end_str)
+    if tx_raw.empty:
         return pd.DataFrame()
-    if "trading_session" in tx.columns:
-        tx = tx[tx["trading_session"] == "position"]
-    tx["vol_n"] = tx["volume"].apply(sfloat)
-    tx = tx.sort_values("vol_n", ascending=False).drop_duplicates("date").sort_values("date").reset_index(drop=True)
-    for col in ["open", "max", "min", "close"]:
-        tx[col] = tx[col].apply(sfloat)
+
+    for col in ["open", "max", "min", "close", "volume"]:
+        if col in tx_raw.columns:
+            tx_raw[col] = tx_raw[col].apply(sfloat)
+    tx_raw = tx_raw[tx_raw["close"] > 0].copy()
+
+    if "trading_session" in tx_raw.columns:
+        day_df = tx_raw[tx_raw["trading_session"] == "position"].sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date")
+        night_df = tx_raw[tx_raw["trading_session"] == "after_market"].sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date")
+    else:
+        day_df = tx_raw.sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date")
+        night_df = pd.DataFrame()
+
+    day_df = day_df.sort_values("date").reset_index(drop=True)
+    night_map = night_df.set_index("date")[["open", "max", "min", "close"]].to_dict("index") if not night_df.empty else {}
+
+    full_rows = []
+    dates_list = day_df["date"].tolist()
+    for idx, row in day_df.iterrows():
+        d_str = str(row["date"])
+        prev_d_str = str(dates_list[idx - 1]) if idx > 0 else ""
+        n_bar = night_map.get(prev_d_str)
+
+        sess_open = n_bar["open"] if n_bar and n_bar["open"] > 0 else row["open"]
+        sess_high = max(row["max"], n_bar["max"]) if n_bar and n_bar["max"] > 0 else row["max"]
+        sess_low = min(row["min"], n_bar["min"]) if n_bar and n_bar["min"] > 0 else row["min"]
+
+        full_rows.append({
+            "date": d_str,
+            "open": sess_open,
+            "max": sess_high,
+            "min": sess_low,
+            "close": row["close"],
+            "day_open": row["open"],
+            "day_max": row["max"],
+            "day_min": row["min"],
+            "night_open": n_bar["open"] if n_bar else row["open"],
+            "night_max": n_bar["max"] if n_bar else row["max"],
+            "night_min": n_bar["min"] if n_bar else row["min"],
+            "night_close": n_bar["close"] if n_bar else row["open"]
+        })
+
+    tx = pd.DataFrame(full_rows)
+    prev_c = tx["close"].shift(1)
+    tr = pd.concat([
+        tx["max"] - tx["min"],
+        (tx["max"] - prev_c).abs(),
+        (tx["min"] - prev_c).abs()
+    ], axis=1).max(axis=1)
+    # 計算當日收盤後最新近 3 日 ATR（供明日交易使用）
+    tx["atr_3"] = tr.rolling(3).mean().fillna(250.0)
 
     taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_str, end_date=end_str)
     if not taiex.empty:
@@ -171,15 +231,16 @@ def fetch_recent_tx_df(days=120):
 
 def run_daily_7_tracker():
     now_tw = datetime.utcnow() + timedelta(hours=8)
-    print(f"📡 啟動【7 大主力策略每日進出場與虛擬帳本追蹤引擎】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【7 大主力策略每日進出場與虛擬帳本追蹤引擎（正式定案版）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
     regime_score, tpex_below_ma20 = get_today_regime()
+    risk_budget_ntd = ACCOUNT_EQUITY * RISK_PER_TRADE_PCT  # 15,000 元
 
     universe = get_stock_universe()
     sdf = fetch_recent_stock_df(universe, days=120)
-    tx = fetch_recent_tx_df(days=120)
+    tx = fetch_recent_full_session_tx(days=120)
 
     if sdf.empty and tx.empty:
         print("⚠️ 無法取得今日行情資料，結束追蹤。")
@@ -188,7 +249,6 @@ def run_daily_7_tracker():
     latest_date = str(sdf["date"].max()) if not sdf.empty else str(tx["date"].max())
     dt_latest = datetime.strptime(latest_date, "%Y-%m-%d")
 
-    # 建立今日報價查詢字典
     stock_today = {}
     if not sdf.empty:
         for _, r in sdf[sdf["date"] == latest_date].iterrows():
@@ -203,9 +263,11 @@ def run_daily_7_tracker():
     holding_msgs = []
 
     # =========================================================================
-    # 步驟 1：處理昨日盤後產生的 pending_signals -> 確認今日(T+1)開盤是否進場
+    # 步驟 1：處理昨日盤後產生的 pending_signals -> 確認今日(T+1)全天候開盤進場
     # =========================================================================
     remaining_pending = []
+    active_stock_codes = {p["code"] for p in ledger["open_positions"] if p["asset"] == "stock"}
+
     for sig in ledger["pending_signals"]:
         if sig.get("signal_date") == latest_date:
             remaining_pending.append(sig)
@@ -214,14 +276,8 @@ def run_daily_7_tracker():
         code = sig["code"]
         is_fut = sig["asset"] == "futures"
         if is_fut and tx_today:
-            prev_c = sig["signal_close"]
-            open_p = tx_today["open"]
-            gap_pct = (open_p - prev_c) / prev_c * 100.0
-
-            # ⑥ 外資誘多波段空需滿足今日開高 0% ~ +1.5% 才觸發進場
-            if sig["strat_id"] == "S6" and not (0.0 <= gap_pct <= 1.5):
-                continue
-
+            open_p = float(tx_today["open"])  # 前一晚夜盤 15:00 開盤價（全天候進場）
+            tmf_lots = int(sig.get("tmf_lots", 1))
             pos = {
                 "id": f"{sig['strat_id']}_{latest_date}_{code}",
                 "strat_id": sig["strat_id"],
@@ -234,23 +290,32 @@ def run_daily_7_tracker():
                 "entry_price": open_p,
                 "hold_days": sig["hold_days"],
                 "days_held": 0,
-                "stop_pts": sig.get("stop_pts", 150.0)
+                "stop_pts": float(sig.get("stop_pts", 250.0)),
+                "be_trig_pts": sig.get("be_trig_pts"),
+                "trail_trig_pts": sig.get("trail_trig_pts"),
+                "trail_back_pts": sig.get("trail_back_pts"),
+                "best_profit_pts": 0.0,
+                "tmf_lots": tmf_lots
             }
             ledger["open_positions"].append(pos)
             entered_today_msgs.append(
-                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']})｜開盤進場 <b>{open_p:,.0f}</b>（預計抱 {sig['hold_days']} 日）"
+                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']}・<b>{tmf_lots}口微台</b>)｜夜盤開盤進場 <b>{open_p:,.0f}</b>（停損 {pos['stop_pts']:.0f}點）"
             )
         elif (not is_fut) and code in stock_today:
+            # 檢查全域持股上限與同標的去重
+            if len(active_stock_codes) >= MAX_CONCURRENT_STOCKS or code in active_stock_codes:
+                continue
+
             q = stock_today[code]
-            open_p = q["open"]
-            prev_c = sig["signal_close"]
+            open_p = float(q["open"])
+            prev_c = float(sig["signal_close"])
             gap_pct = (open_p - prev_c) / prev_c * 100.0
 
-            # ① 打黑K v5.0 需開高 1%~4.5% 且量縮才進場
             if sig["strat_id"] == "S1":
                 if not (0.5 <= gap_pct <= 5.5 and q["vr1"] <= 0.85):
                     continue
 
+            active_stock_codes.add(code)
             pos = {
                 "id": f"{sig['strat_id']}_{latest_date}_{code}",
                 "strat_id": sig["strat_id"],
@@ -263,7 +328,7 @@ def run_daily_7_tracker():
                 "entry_price": open_p,
                 "hold_days": sig["hold_days"],
                 "days_held": 0,
-                "stop_pct": sig.get("stop_pct", -4.5)
+                "stop_pct": float(sig.get("stop_pct", -4.5))
             }
             ledger["open_positions"].append(pos)
             entered_today_msgs.append(
@@ -273,11 +338,10 @@ def run_daily_7_tracker():
     ledger["pending_signals"] = remaining_pending
 
     # =========================================================================
-    # 步驟 2：檢查所有 open_positions 今日收盤是否「觸發停損」或「抱滿 N 日到期出場」
+    # 步驟 2：檢查所有 open_positions（含夜盤+日盤兩段微結構路徑與動態停損）
     # =========================================================================
     still_open = []
     for pos in ledger["open_positions"]:
-        # 若今日剛進場且持有期為 1 日（當沖/隔日沖），今日收盤即算第 1 日到期出場
         if pos["entry_date"] == latest_date:
             pos["days_held"] = 1
         else:
@@ -287,41 +351,86 @@ def run_daily_7_tracker():
         is_long = pos["direction"] == "做多"
 
         if is_fut and tx_today:
-            close_p = tx_today["close"]
-            worst_p = tx_today["min"] if is_long else tx_today["max"]
-            intra_dd = (worst_p - pos["entry_price"]) if is_long else (pos["entry_price"] - worst_p)
-            stop_pts = float(pos.get("stop_pts", 150.0))
+            entry_p = float(pos["entry_price"])
+            close_p = float(tx_today["close"])
+            current_sl = float(pos.get("stop_pts", 250.0))
+            best_prof = float(pos.get("best_profit_pts", 0.0))
+            be_trig = pos.get("be_trig_pts")
+            tr_trig = pos.get("trail_trig_pts")
+            tr_back = pos.get("trail_back_pts")
+            tmf_lots = int(pos.get("tmf_lots", 1))
 
-            hit_stop = intra_dd <= -stop_pts
-            hit_time = pos["days_held"] >= pos["hold_days"]
+            segments = [
+                ("夜盤", float(tx_today["night_open"]), float(tx_today["night_max"]), float(tx_today["night_min"])),
+                ("日盤", float(tx_today["day_open"]), float(tx_today["day_max"]), float(tx_today["day_min"]))
+            ]
 
-            if hit_stop or hit_time:
-                raw_pts = -stop_pts if hit_stop else ((close_p - pos["entry_price"]) if is_long else (pos["entry_price"] - close_p))
-                net_pts = round(raw_pts - 6.0, 1)
-                reason = "觸發硬停損" if hit_stop else f"抱滿{pos['hold_days']}日到期平倉"
+            exited = False
+            exit_raw_pts = 0.0
+            exit_reason = ""
+
+            for seg_name, s_open, s_hi, s_lo in segments:
+                open_pnl = (s_open - entry_p) if is_long else (entry_p - s_open)
+                if open_pnl <= -current_sl:
+                    exited = True
+                    exit_raw_pts = open_pnl
+                    exit_reason = f"{seg_name}跳空觸價停損"
+                    break
+
+                worst_pnl = (s_lo - entry_p) if is_long else (entry_p - s_hi)
+                best_pnl = (s_hi - entry_p) if is_long else (entry_p - s_lo)
+
+                if worst_pnl <= -current_sl:
+                    exited = True
+                    exit_raw_pts = -current_sl
+                    exit_reason = f"{seg_name}觸及{'移動停利' if current_sl < 0 else 'ATR動態停損'}"
+                    break
+
+                if best_pnl > best_prof:
+                    best_prof = best_pnl
+
+                if be_trig is not None and best_prof >= float(be_trig):
+                    current_sl = min(current_sl, -20.0)
+
+                if tr_trig is not None and tr_back is not None and best_prof >= float(tr_trig):
+                    locked = best_prof - float(tr_back)
+                    current_sl = min(current_sl, -locked)
+
+            pos["stop_pts"] = round(current_sl, 1)
+            pos["best_profit_pts"] = round(best_prof, 1)
+
+            if not exited and pos["days_held"] >= pos["hold_days"]:
+                exited = True
+                exit_raw_pts = (close_p - entry_p) if is_long else (entry_p - close_p)
+                exit_reason = f"抱滿{pos['hold_days']}日日盤收盤平倉"
+
+            if exited:
+                net_pts = round(exit_raw_pts - 6.0, 1)
+                net_ntd = int(round(net_pts * TMF_POINT_VALUE * tmf_lots, 0))
                 record = {
                     **pos,
                     "exit_date": latest_date,
                     "exit_price": close_p,
                     "net_pnl": net_pts,
+                    "net_ntd": net_ntd,
                     "unit": "點",
-                    "exit_reason": reason
+                    "exit_reason": exit_reason
                 }
                 ledger["closed_trades"].append(record)
                 exited_today_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> 台指期 ({reason})：進 {pos['entry_price']:,.0f} ➔ 出 {close_p:,.0f}｜<b>{net_pts:+.1f} 點</b>"
+                    f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口微台 ({exit_reason})：<b>{net_pts:+.1f} 點（{net_ntd:+,}元）</b>"
                 )
             else:
-                unreal_pts = round(((close_p - pos["entry_price"]) if is_long else (pos["entry_price"] - close_p)) - 6.0, 1)
+                unreal_pts = round(((close_p - entry_p) if is_long else (entry_p - close_p)) - 6.0, 1)
                 still_open.append(pos)
                 holding_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> 台指期（第 {pos['days_held']}/{pos['hold_days']} 日）：成本 {pos['entry_price']:,.0f}｜現價 {close_p:,.0f}（浮動 <b>{unreal_pts:+.1f} 點</b>）"
+                    f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口微台（第 {pos['days_held']}/{pos['hold_days']} 日）：進 {entry_p:,.0f}｜現 {close_p:,.0f}｜浮動 <b>{unreal_pts:+.1f} 點</b>"
                 )
 
         elif (not is_fut) and pos["code"] in stock_today:
             q = stock_today[pos["code"]]
-            close_p = q["close"]
-            worst_p = q["min"] if is_long else q["max"]
+            close_p = float(q["close"])
+            worst_p = float(q["min"]) if is_long else float(q["max"])
             intra_ret = ((worst_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - worst_p) / pos["entry_price"] * 100.0)
             stop_pct = float(pos.get("stop_pct", -4.5))
 
@@ -331,7 +440,7 @@ def run_daily_7_tracker():
             if hit_stop or hit_time:
                 raw_pct = stop_pct if hit_stop else (((close_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - close_p) / pos["entry_price"] * 100.0))
                 net_pct = round(raw_pct - 0.25, 2)
-                reason = "觸發停損" if hit_stop else f"抱滿{pos['hold_days']}日到期出場"
+                reason = "觸發ATR動態停損" if hit_stop else f"抱滿{pos['hold_days']}日到期出場"
                 record = {
                     **pos,
                     "exit_date": latest_date,
@@ -356,13 +465,14 @@ def run_daily_7_tracker():
     ledger["open_positions"] = still_open
 
     # =========================================================================
-    # 步驟 3：掃描今日盤後最新數據 -> 產生明日(T+1)開盤進場訊號清單
+    # 步驟 3：掃描今日盤後最新數據 -> 套用體制開關、ATR3風控與夏普優先權產生明日訊號
     # =========================================================================
-    new_signals = []
+    raw_candidates = []
     month_num = dt_latest.month
     day_num = dt_latest.day
+    allow_general_long = regime_score > 8  # 大盤體制 <= 8 分自動凍結一般多頭策略
 
-    # 3A. 從 dashboard_data 抓取 ① 打黑K v5.0 候選股
+    # 3A. ① 打黑K v5.0（空方避險，不受多頭凍結限制）
     if os.path.exists(DASHBOARD_DATA_PATH):
         try:
             with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
@@ -370,8 +480,9 @@ def run_daily_7_tracker():
                 for s in dash.get("v7_stocks", []):
                     c = str(s.get("c", ""))
                     if s.get("isBlackKPrime") and not s.get("news_risk"):
-                        new_signals.append({
+                        raw_candidates.append({
                             "strat_id": "S1", "strat_name": "① 隔日打黑K v5.0",
+                            "priority": STRATEGY_PRIORITY["S1"],
                             "asset": "stock", "code": c, "name": s.get("n", c),
                             "direction": "放空", "hold_days": 1, "stop_pct": -4.0,
                             "signal_date": latest_date, "signal_close": float(s.get("p", 0)),
@@ -380,80 +491,120 @@ def run_daily_7_tracker():
         except Exception:
             pass
 
-    # 3B. 掃描 ② Wave_Long v1.0、③ Wave_Long v3.0、④ 除權息雙買、⑤ 營收前潛伏
-    for code, r in stock_today.items():
-        nm = name_map.get(code, code)
-        c_px = float(r["close"])
+    # 3B. ②、③、④、⑤ 個股多頭策略（僅在大盤體制 > 8 分時開啟）
+    if allow_general_long:
+        for code, r in stock_today.items():
+            nm = name_map.get(code, code)
+            c_px = float(r["close"])
+            # 動態個股停損：min(1.5 * ATR3%, 6.5%)，下限 3.5%
+            dyn_stock_sl = -round(float(np.clip(r["atr3_pct"] * 1.5, 3.5, 6.5)), 2)
 
-        # ② Wave_Long v1.0
-        if r["bias_ma20"] > 0 and r["bias_ma60"] > 0 and r["ret_1d"] > 2.0 and r["vr5"] >= 1.5:
-            new_signals.append({
-                "strat_id": "S2", "strat_name": "② Wave_Long v1.0",
-                "asset": "stock", "code": code, "name": nm,
-                "direction": "做多", "hold_days": 5, "stop_pct": -4.5,
-                "signal_date": latest_date, "signal_close": c_px,
-                "note": "雙均線帶量突破，明日開盤買進抱5日"
-            })
-
-        # ③ Wave_Long v3.0
-        cond_v3_a = (r["vol_contraction_3d"] <= 0.85) and (r["vr1"] >= 1.6) and (1.5 <= r["ret_1d"] <= 7.5)
-        cond_v3_b = (r["prev_limit_up"] == 1) and (r["upper_shadow_ratio"] <= 0.25) and (0 < r["ret_1d"] <= 6.5)
-        if r["trust_3d_lots"] > 50 and (0 <= r["bias_ma20"] <= 15.0) and r["atr10_pct"] <= 6.0 and (cond_v3_a or cond_v3_b):
-            new_signals.append({
-                "strat_id": "S3", "strat_name": "③ Wave_Long v3.0",
-                "asset": "stock", "code": code, "name": nm,
-                "direction": "做多", "hold_days": 5, "stop_pct": -4.5,
-                "signal_date": latest_date, "signal_close": c_px,
-                "note": "投信認養＋量縮點火/漲停基因，明日開盤買進抱5日"
-            })
-
-        # ④ 除權息前土洋雙買（3~6月）
-        if month_num in [3, 4, 5, 6]:
-            if r["foreign_3d_lots"] > 100 and r["trust_3d_lots"] > 50 and r["vol_contraction_3d"] <= 0.90 and r["bias_ma20"] > 0 and r["bias_ma60"] > 0:
-                new_signals.append({
-                    "strat_id": "S4", "strat_name": "④ 除權息土洋雙買",
+            if r["bias_ma20"] > 0 and r["bias_ma60"] > 0 and r["ret_1d"] > 2.0 and r["vr5"] >= 1.5:
+                raw_candidates.append({
+                    "strat_id": "S2", "strat_name": "② Wave_Long v1.0",
+                    "priority": STRATEGY_PRIORITY["S2"],
                     "asset": "stock", "code": code, "name": nm,
-                    "direction": "做多", "hold_days": 5, "stop_pct": -4.5,
+                    "direction": "做多", "hold_days": 5, "stop_pct": dyn_stock_sl,
                     "signal_date": latest_date, "signal_close": c_px,
-                    "note": "旺季土洋雙買量縮，明日開盤買進抱5日"
+                    "note": f"雙均線突破（動態停損 {dyn_stock_sl}%），明日開盤買進抱5日"
                 })
 
-        # ⑤ 營收公布前法人潛伏（每月1~8日）
-        if 1 <= day_num <= 8:
-            if r["foreign_3d_lots"] > 100 and r["trust_3d_lots"] > 30 and r["vol_contraction_3d"] <= 0.85 and r["bias_ma60"] > 0:
-                new_signals.append({
-                    "strat_id": "S5", "strat_name": "⑤ 營收前法人潛伏",
+            cond_v3_a = (r["vol_contraction_3d"] <= 0.85) and (r["vr1"] >= 1.6) and (1.5 <= r["ret_1d"] <= 7.5)
+            cond_v3_b = (r["prev_limit_up"] == 1) and (r["upper_shadow_ratio"] <= 0.25) and (0 < r["ret_1d"] <= 6.5)
+            if r["trust_3d_lots"] > 50 and (0 <= r["bias_ma20"] <= 15.0) and r["atr10_pct"] <= 6.0 and (cond_v3_a or cond_v3_b):
+                raw_candidates.append({
+                    "strat_id": "S3", "strat_name": "③ Wave_Long v3.0",
+                    "priority": STRATEGY_PRIORITY["S3"],
                     "asset": "stock", "code": code, "name": nm,
-                    "direction": "做多", "hold_days": 5, "stop_pct": -4.5,
+                    "direction": "做多", "hold_days": 5, "stop_pct": dyn_stock_sl,
                     "signal_date": latest_date, "signal_close": c_px,
-                    "note": "營收公布前法人量縮卡位，明日開盤買進抱5日"
+                    "note": f"投信認養動能（動態停損 {dyn_stock_sl}%），明日開盤買進抱5日"
                 })
 
-    # 3C. 掃描 ⑥ 台指期外資誘多波段空（體制 <= 8 分） & ⑦ 三大法人賣超>100億＋正價差隔日空
+            if month_num in [3, 4, 5, 6]:
+                if r["foreign_3d_lots"] > 100 and r["trust_3d_lots"] > 50 and r["vol_contraction_3d"] <= 0.90 and r["bias_ma20"] > 0 and r["bias_ma60"] > 0:
+                    raw_candidates.append({
+                        "strat_id": "S4", "strat_name": "④ 除權息土洋雙買",
+                        "priority": STRATEGY_PRIORITY["S4"],
+                        "asset": "stock", "code": code, "name": nm,
+                        "direction": "做多", "hold_days": 5, "stop_pct": dyn_stock_sl,
+                        "signal_date": latest_date, "signal_close": c_px,
+                        "note": "旺季土洋雙買量縮，明日開盤買進抱5日"
+                    })
+
+            if 1 <= day_num <= 8:
+                if r["foreign_3d_lots"] > 100 and r["trust_3d_lots"] > 30 and r["vol_contraction_3d"] <= 0.85 and r["bias_ma60"] > 0:
+                    raw_candidates.append({
+                        "strat_id": "S5", "strat_name": "⑤ 營收前法人潛伏",
+                        "priority": STRATEGY_PRIORITY["S5"],
+                        "asset": "stock", "code": code, "name": nm,
+                        "direction": "做多", "hold_days": 5, "stop_pct": dyn_stock_sl,
+                        "signal_date": latest_date, "signal_close": c_px,
+                        "note": "營收公布前法人量縮卡位，明日開盤買進抱5日"
+                    })
+
+    # 3C. ⑥、⑦ 台指期日盤+夜盤全天候策略（套用實測勝出之 ATR3 動態停損與 100萬淨值口數）
     if tx_today:
         c_tx = float(tx_today["close"])
+        atr3 = float(tx_today["atr_3"])
+
+        # ⑥ 外資誘多波段空（3日）：實測定案 min(0.8*ATR3, 600) 純硬停損，不設移動停利
         if regime_score <= 8 and tx_today["foreign_3d_yi"] < 0 and tx_today["foreign_yi"] < 0 and tx_today["bias_ma5"] < 0.8:
-            sub_note = "櫃買破月線(100%滿額口數)" if tpex_below_ma20 else "櫃買月線上(50%輕倉口數)"
-            new_signals.append({
+            sl_s6 = round(float(np.clip(min(atr3 * 0.8, 600.0), 80.0, 600.0)), 0)
+            lots_s6 = max(1, int(risk_budget_ntd // (sl_s6 * TMF_POINT_VALUE)))
+            if tpex_below_ma20 is False:
+                lots_s6 = max(1, lots_s6 // 2)
+            raw_candidates.append({
                 "strat_id": "S6", "strat_name": "⑥ 外資誘多波段空",
+                "priority": STRATEGY_PRIORITY["S6"],
                 "asset": "futures", "code": "TX", "name": "台指期",
-                "direction": "放空", "hold_days": 3, "stop_pts": 200.0,
+                "direction": "放空", "hold_days": 3,
+                "stop_pts": sl_s6, "be_trig_pts": None, "trail_trig_pts": None, "trail_back_pts": None,
+                "tmf_lots": lots_s6,
                 "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"體制{regime_score}/16分＋{sub_note}，明早開高0%~1.5%放空抱3日"
+                "note": f"建議 {lots_s6}口微台｜硬停損 {sl_s6:.0f}點（ATR3={atr3:.0f}，抱3日不設移動停利）"
             })
 
+        # ⑦ 法人賣超>100億＋正價差空（1日）：實測定案 min(0.6*ATR3, 500) + 0.45x保本 + 0.9x/0.45x移動停利
         if tx_today["inst_total_yi"] < -100.0 and tx_today["basis_pct"] > 0.15:
-            new_signals.append({
+            sl_s7 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
+            be_s7 = round(atr3 * 0.45, 0)
+            tr_t7 = round(atr3 * 0.90, 0)
+            tr_b7 = round(atr3 * 0.45, 0)
+            lots_s7 = max(1, int(risk_budget_ntd // (sl_s7 * TMF_POINT_VALUE)))
+            raw_candidates.append({
                 "strat_id": "S7", "strat_name": "⑦ 法人賣超正價差空",
+                "priority": STRATEGY_PRIORITY["S7"],
                 "asset": "futures", "code": "TX", "name": "台指期",
-                "direction": "放空", "hold_days": 1, "stop_pts": 150.0,
+                "direction": "放空", "hold_days": 1,
+                "stop_pts": sl_s7, "be_trig_pts": be_s7, "trail_trig_pts": tr_t7, "trail_back_pts": tr_b7,
+                "tmf_lots": lots_s7,
                 "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"三大法人賣超{tx_today['inst_total_yi']:.1f}億＋正價差{tx_today['basis_pct']:.2f}%，明日開盤放空當沖"
+                "note": f"建議 {lots_s7}口微台｜停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
             })
 
-    # 避免重複寫入同一天訊號
+    # 依夏普值優先權排序並去重（個股最多保留至填滿 MAX_CONCURRENT_STOCKS 名額）
+    raw_candidates.sort(key=lambda x: x["priority"], reverse=True)
+    avail_slots = max(0, MAX_CONCURRENT_STOCKS - len(still_open))
+    seen_codes = {p["code"] for p in still_open}
+    selected_signals = []
+    stock_added = 0
+
+    for cand in raw_candidates:
+        if cand["asset"] == "futures":
+            selected_signals.append(cand)
+        else:
+            if cand["code"] in seen_codes:
+                continue
+            if cand["direction"] == "做多" and stock_added >= avail_slots:
+                continue
+            seen_codes.add(cand["code"])
+            if cand["direction"] == "做多":
+                stock_added += 1
+            selected_signals.append(cand)
+
     existing_keys = {(x["strat_id"], x["signal_date"], x["code"]) for x in ledger["pending_signals"]}
-    for s in new_signals:
+    for s in selected_signals:
         if (s["strat_id"], s["signal_date"], s["code"]) not in existing_keys:
             ledger["pending_signals"].append(s)
 
@@ -486,24 +637,27 @@ def run_daily_7_tracker():
             summary_lines.append(f"• <b>{sname}</b>：{cnt}筆｜勝率 <b>{wr:.0f}%</b>｜累計 <b>{fmt_tot}</b>")
 
     next_sig_lines = []
-    for s in [x for x in ledger["pending_signals"] if x["signal_date"] == latest_date][:12]:
-        label_target = "台指期 TX" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
+    for s in [x for x in ledger["pending_signals"] if x["signal_date"] == latest_date]:
+        label_target = "台指期 TX (日夜盤)" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
         next_sig_lines.append(f"• <b>[{s['strat_name']}]</b> {label_target}（{s['direction']}）➔ {s['note']}")
 
+    regime_status_txt = f"<b>{regime_score} / 16 分</b>（{'🟢 多頭開啟' if allow_general_long else '🔴 偏空防禦・已自動凍結一般多頭'}）"
+    atr_txt = f"｜近3日ATR：<b>{tx_today['atr_3']:.0f} 點</b>" if tx_today else ""
+
     report = [
-        f"📡 <b>【7 大主力策略每日進出場＆模擬損益戰報】</b>（{latest_date}）",
-        f"🧭 大盤體制：<b>{regime_score} / 16 分</b>",
+        f"📡 <b>【7 大主力策略每日進出場＆動態風控戰報】</b>（{latest_date}）",
+        f"🧭 大盤體制：{regime_status_txt}{atr_txt}",
         "━━━━━━━━━━━━━━━━━━",
         "<b>💰 一、今日到期／觸發出場結算（已實現損益）</b>",
         *(exited_today_msgs or ["• 今日無到期或觸發停損之出場部位"]),
         "━━━━━━━━━━━━━━━━━━",
-        "<b>🚀 二、今日開盤新進場部位（T+1 執行）</b>",
-        *(entered_today_msgs or ["• 今日開盤無新成交進場部位"]),
+        "<b>🚀 二、今日新進場部位（T+1 全天候執行）</b>",
+        *(entered_today_msgs or ["• 今日無新成交進場部位"]),
         "━━━━━━━━━━━━━━━━━━",
-        "<b>📦 三、目前持有中部位（盤後浮動損益）</b>",
+        "<b>📦 三、目前持有中部位（浮動損益）</b>",
         *(holding_msgs or ["• 目前無持有中部位"]),
         "━━━━━━━━━━━━━━━━━━",
-        "<b>🎯 四、明日開盤準備進場訊號（新觸發）</b>",
+        "<b>🎯 四、下一交易日準備進場訊號（依夏普優先權排隊）</b>",
         *(next_sig_lines or ["• 今日盤後無符合條件之新觸發訊號"]),
         "━━━━━━━━━━━━━━━━━━",
         "<b>📊 五、7 大策略上線累計虛擬實盤總表</b>",
@@ -511,7 +665,7 @@ def run_daily_7_tracker():
     ]
 
     send_telegram_text("\n".join(report), label="7大策略每日進出場戰報")
-    print("🎉 7 大策略每日進出場追蹤完成！")
+    print("🎉 7 大策略每日進出場追蹤（正式定案版）完成！")
 
 
 if __name__ == "__main__":
