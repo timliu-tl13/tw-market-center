@@ -48,6 +48,29 @@ def make_list_signature(chip_date, prime_list, sniper_list):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def check_chip_data_completeness(v7_stocks):
+    """檢驗全市場分點分散度與主力數據是否已完整更新，避免殘缺數據產出失真名單"""
+    valid_universe = [s for s in v7_stocks if not is_excluded(s.get("c", ""))]
+    if not valid_universe:
+        return False, 0.0
+    complete_cnt = sum(
+        1 for s in valid_universe
+        if abs(float(s.get("d1", 0))) > 0.001
+        or abs(float(s.get("mf1", 0))) > 0.001
+        or abs(float(s.get("mf5", 0))) > 0.001
+    )
+    ratio = round(complete_cnt / len(valid_universe) * 100.0, 1)
+    return ratio >= 50.0, ratio
+
+
+def has_single_stock_chip_data(s):
+    return (
+        abs(float(s.get("d1", 0))) > 0.001
+        or abs(float(s.get("mf1", 0))) > 0.001
+        or abs(float(s.get("mf5", 0))) > 0.001
+    )
+
+
 def send_telegram(text):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print("⚠️ 尚未設定 TG_BOT_TOKEN 或 TG_CHAT_ID，跳過發送。")
@@ -88,7 +111,7 @@ def fetch_yahoo_intraday_quote(code):
             meta = res[0].get("meta", {})
             prev_close = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
             reg_price = float(meta.get("regularMarketPrice") or 0)
-            reg_vol = float(meta.get("regularMarketVolume") or 0) / 1000.0  # 轉張數
+            reg_vol = float(meta.get("regularMarketVolume") or 0) / 1000.0
             if prev_close > 0 and reg_price > 0:
                 return {
                     "prev_close": prev_close,
@@ -102,7 +125,7 @@ def fetch_yahoo_intraday_quote(code):
 
 
 def run_intraday_black_k_alert():
-    """應用 1：早盤 09:15 盤中打黑K (v5.0) 預估量縮即時點名推播"""
+    """早盤 09:15 盤中打黑K (v5.0) 預估量縮即時點名推播"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     state = load_notify_state()
@@ -111,7 +134,7 @@ def run_intraday_black_k_alert():
     if event_name != "workflow_dispatch" and (now_tw.hour > 9 or (now_tw.hour == 9 and now_tw.minute > 45)):
         print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 已超過 09:45 早盤最佳時段，自動略過不發過期點名。")
         return
-    
+
     if event_name != "workflow_dispatch" and state.get("last_intraday_date") == today_str:
         print(f"⏭️ {today_str} 早盤 09:15 點名已推播過，自動跳過。")
         return
@@ -123,12 +146,21 @@ def run_intraday_black_k_alert():
         data = json.load(f)
 
     v7 = data.get("v7_stocks", [])
+    is_complete, comp_ratio = check_chip_data_completeness(v7)
+    if not is_complete:
+        print(f"⚠️ 昨日分點籌碼資料完整度僅 {comp_ratio}%（未達50%門檻），早盤暫停打黑K點名以確保勝率。")
+        return
+
     quotes_map = data.get("all_quotes", {})
 
-    # 取出前一日打黑K首選前 25 檔（排除有突發利多新聞地雷者）
+    # 取出前一日打黑K首選前 25 檔（強制排除資料不全及漲停/利多防雷股）
     candidates = []
     for s in v7:
         if is_excluded(s.get("c", "")):
+            continue
+        if s.get("news_risk"):
+            continue
+        if not has_single_stock_chip_data(s):
             continue
         bs = int(s.get("bs", 0))
         chg = float(s.get("chg", 0))
@@ -143,13 +175,10 @@ def run_intraday_black_k_alert():
         print("ℹ️ 無昨日打黑K候選名單。")
         return
 
-    # 計算距離 09:00 已過分鐘數以推估全日預估量
     mins_elapsed = max(15, min(270, (now_tw.hour - 9) * 60 + now_tw.minute))
-    # 台股早盤前 30 分鐘通常占全日成交量約 22%~28%，以保守權重推算預估量
     pace_factor = 4.2 if mins_elapsed <= 20 else (270.0 / mins_elapsed)
 
     hits = []
-    traps = []
     for s in watch_list:
         code = str(s["c"])
         name = str(s["n"])
@@ -163,22 +192,15 @@ def run_intraday_black_k_alert():
         est_vr = round(est_vol / prev_vol, 2)
         chg_pct = q["chg_pct"]
 
-        # 打黑K v5.0 條件：開高 +1.0% ~ +4.5% 且 09:15 預估量 <= 0.75x
         if 1.0 <= chg_pct <= 4.5 and est_vr <= 0.75:
-            risks = s.get("news_risk", [])
-            item_info = {
+            hits.append({
                 "c": code, "n": name, "p": q["price"],
-                "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1),
-                "risks": risks
-            }
-            if risks:
-                traps.append(item_info)
-            else:
-                hits.append(item_info)
+                "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1)
+            })
 
     lines = [
         f"⚡ <b>【09:15 盤中打黑K v5.0 即時點名】</b>（{today_str}）",
-        "🎯 條件：開高 <b>+1.0%~+4.5%</b> ＋ 預估量縮 <b>≤ 0.75x</b>",
+        "🎯 條件：開高 <b>+1.0%~+4.5%</b> ＋ 預估量縮 <b>≤ 0.75x</b>（已過濾漲停防雷）",
         "──────────────────"
     ]
     if not hits:
@@ -189,12 +211,6 @@ def run_intraday_black_k_alert():
                 f"{idx}. 🔥 <b>{h['c']} {h['n']}</b>（惡化 {h['bs']}分）\n"
                 f"   └ 現價 <b>{h['p']:.2f}</b> (<b>{h['chg']:+.2f}%</b>)｜預估量比 <b>{h['est_vr']:.2f}x</b>"
             )
-
-    if traps:
-        lines.append("──────────────────")
-        lines.append("⚠️ <b>【突發利多防軋空排除】</b>（新聞偵測地雷，勿空）：")
-        for t in traps:
-            lines.append(f"• {t['c']} {t['n']} ({t['chg']:+.2f}%) -> 關鍵字：{','.join(t['risks'])}")
 
     if send_telegram("\n".join(lines)):
         state["last_intraday_date"] = today_str
@@ -301,10 +317,30 @@ def run_night_picks():
     v7 = data.get("v7_stocks", [])
     sniper_list = [x for x in data.get("event_sniper_picks", []) if not is_excluded(x.get("c", ""))]
 
+    # 資料完整度防呆閘門：分點數據有效覆蓋率低於 50% 時直接拒絕產出半成品名單
+    is_complete, comp_ratio = check_chip_data_completeness(v7)
+    if not is_complete:
+        warn_lines = [
+            "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
+            f"📅 籌碼基準日：<code>{chip_date}</code>\n",
+            f"⚠️ <b>資料尚未更新完全（分點有效覆蓋率僅 {comp_ratio}%）</b>",
+            "🛡️ 為確保實盤勝率，系統已自動暫停產出打黑K名單，請待資料補齊後再行評估，切勿使用殘缺數據進場。",
+            *format_sniper_block(sniper_list)
+        ]
+        send_telegram("\n".join(warn_lines))
+        return
+
     candidates = []
     for s in v7:
         if is_excluded(s.get("c", "")):
             continue
+        # 強制排除突發利多/漲停防雷股
+        if s.get("news_risk"):
+            continue
+        # 強制要求單檔個股具備完整分點/主力數據
+        if not has_single_stock_chip_data(s):
+            continue
+
         bs = int(s.get("bs", 0))
         chg = float(s.get("chg", 0))
         dt1 = float(s.get("dt1", 0))
@@ -367,8 +403,8 @@ def run_night_picks():
     if not prime_list:
         msg_lines = [
             "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
-            f"📅 籌碼基準日：<code>{chip_date}</code>\n",
-            "🟢 今日全市場籌碼面正面，無符合高檔惡化打黑K條件之標的。",
+            f"📅 籌碼基準日：<code>{chip_date}</code>（分點覆蓋率 {comp_ratio}%）\n",
+            "🟢 今日全市場籌碼面正面（已排除漲停防雷標的），無符合高檔惡化打黑K條件之標的。",
             *sniper_lines
         ]
         if send_telegram("\n".join(msg_lines)):
@@ -381,6 +417,7 @@ def run_night_picks():
     lines = [
         "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
         f"📅 籌碼基準日：<code>{chip_date}</code>（共 {len(prime_list)} 檔｜爆量首選：{cnt_surge} 檔）",
+        f"✅ 分點資料完整度：{comp_ratio}%（已自動排除漲停/利多防雷股）",
         "⏳ 隔日 09:15 預估量 ≤ 0.75x 才空",
         "──────────────────"
     ]
@@ -398,12 +435,10 @@ def run_night_picks():
             tags.append("主力倒")
         if s.get("sit"):
             tags.append("投信賣")
-        risks = s.get("news_risk", [])
-        risk_badge = f" ⚠️[利多防雷:{','.join(risks)}]" if risks else ""
         tag_str = "/".join(tags)
         star = "🔥" if s.get("_is_surge_weak") else "▼"
         lines.append(
-            f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%){risk_badge}\n"
+            f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n"
             f"   └ 惡化 <b>{s['bs']}分</b>｜分散 {s.get('d1', 0):.1f}% [{tag_str}]"
         )
 
