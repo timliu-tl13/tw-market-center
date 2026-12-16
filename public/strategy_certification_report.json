@@ -1,0 +1,403 @@
+{
+  "updated_at": "2026-12-16 18:38",
+  "strategies": {
+    "S1": {
+      "name": "① 隔日打黑K v5.0",
+      "pass_count": 5,
+      "tier": "🏆 AAA級（滿倉 1.5% 風險）",
+      "gates": {
+        "mc": true,
+        "crisis": true,
+        "plateau": true,
+        "degrade": true,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 60066,
+          "p99_mdd": 75843,
+          "p05_total": 145018,
+          "ruin_pct": 0.0
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 9000,
+            "2024/08千點熔斷股災": 17008,
+            "2025/04關稅風暴急殺": 85
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": 69909,
+          "pf_after_trim": 1.22
+        },
+        "recent_12m": {
+          "recent_trades": 56,
+          "recent_pnl": 30744,
+          "recent_wr": 60.7
+        }
+      }
+    },
+    "S2": {
+      "name": "② Wave_Long v1.0",
+      "pass_count": 3,
+      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
+      "gates": {
+        "mc": false,
+        "crisis": true,
+        "plateau": true,
+        "degrade": false,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 399524,
+          "p99_mdd": 492199,
+          "p05_total": 987438,
+          "ruin_pct": 85.24
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 21909,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 1745
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": -1802531,
+          "pf_after_trim": 0.73
+        },
+        "recent_12m": {
+          "recent_trades": 300,
+          "recent_pnl": 863992,
+          "recent_wr": 60.7
+        }
+      }
+    },
+    "S3": {
+      "name": "③ Wave_Long v3.0",
+      "pass_count": 3,
+      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
+      "gates": {
+        "mc": false,
+        "crisis": true,
+        "plateau": true,
+        "degrade": false,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 349789,
+          "p99_mdd": 425656,
+          "p05_total": -287662,
+          "ruin_pct": 50.54
+        },
+        "crisis": {
+          "worst_crisis_pnl": -54852,
+          "windows": {
+            "2022升息空頭年": -54852,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 6329
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": -415977,
+          "pf_after_trim": 0.52
+        },
+        "recent_12m": {
+          "recent_trades": 31,
+          "recent_pnl": 73779,
+          "recent_wr": 48.4
+        }
+      }
+    },
+    "S4": {
+      "name": "④ 除權息土洋雙買",
+      "pass_count": 3,
+      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
+      "gates": {
+        "mc": false,
+        "crisis": true,
+        "plateau": true,
+        "degrade": false,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 205075,
+          "p99_mdd": 257419,
+          "p05_total": 344330,
+          "ruin_pct": 9.5
+        },
+        "crisis": {
+          "worst_crisis_pnl": -118321,
+          "windows": {
+            "2022升息空頭年": -118321,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 3969
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": -173898,
+          "pf_after_trim": 0.89
+        },
+        "recent_12m": {
+          "recent_trades": 111,
+          "recent_pnl": 770536,
+          "recent_wr": 67.6
+        }
+      }
+    },
+    "S5": {
+      "name": "⑤ 營收前法人潛伏",
+      "pass_count": 3,
+      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
+      "gates": {
+        "mc": false,
+        "crisis": true,
+        "plateau": true,
+        "degrade": false,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 287051,
+          "p99_mdd": 374635,
+          "p05_total": -158176,
+          "ruin_pct": 30.0
+        },
+        "crisis": {
+          "worst_crisis_pnl": -20206,
+          "windows": {
+            "2022升息空頭年": -20206,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 0
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": -386286,
+          "pf_after_trim": 0.64
+        },
+        "recent_12m": {
+          "recent_trades": 52,
+          "recent_pnl": 11983,
+          "recent_wr": 46.2
+        }
+      }
+    },
+    "S6": {
+      "name": "⑥ 外資誘多波段空",
+      "pass_count": 2,
+      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
+      "gates": {
+        "mc": false,
+        "crisis": true,
+        "plateau": true,
+        "degrade": false,
+        "recent_12m": false
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 324537,
+          "p99_mdd": 420017,
+          "p05_total": 800604,
+          "ruin_pct": 56.86
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 765765,
+            "2024/08千點熔斷股災": 189812,
+            "2025/04關稅風暴急殺": 238950
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": 117571,
+          "pf_after_trim": 1.04
+        },
+        "recent_12m": {
+          "recent_trades": 97,
+          "recent_pnl": 321087,
+          "recent_wr": 34.0
+        }
+      }
+    },
+    "S7": {
+      "name": "⑦ 法人賣超正價差空",
+      "pass_count": 4,
+      "tier": "✅ AA級（建議降倉 1.0% 風險）",
+      "gates": {
+        "mc": false,
+        "crisis": true,
+        "plateau": true,
+        "degrade": true,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 233211,
+          "p99_mdd": 303246,
+          "p05_total": 298211,
+          "ruin_pct": 16.2
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 62170,
+            "2024/08千點熔斷股災": 11040,
+            "2025/04關稅風暴急殺": 590
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": 198788,
+          "pf_after_trim": 1.21
+        },
+        "recent_12m": {
+          "recent_trades": 71,
+          "recent_pnl": 498856,
+          "recent_wr": 46.5
+        }
+      }
+    },
+    "S8": {
+      "name": "⑧ 月結算日偏多順勢",
+      "pass_count": 5,
+      "tier": "🏆 AAA級（滿倉 1.5% 風險）",
+      "gates": {
+        "mc": true,
+        "crisis": true,
+        "plateau": true,
+        "degrade": true,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 81989,
+          "p99_mdd": 113148,
+          "p05_total": 58706,
+          "ruin_pct": 0.02
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 0,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 0
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": 155650,
+          "pf_after_trim": 3.05
+        },
+        "recent_12m": {
+          "recent_trades": 3,
+          "recent_pnl": 93720,
+          "recent_wr": 100.0
+        }
+      }
+    },
+    "S9": {
+      "name": "⑨ VIX恐慌止跌抄底多",
+      "pass_count": 4,
+      "tier": "✅ AA級（建議降倉 1.0% 風險）",
+      "gates": {
+        "mc": false,
+        "crisis": true,
+        "plateau": true,
+        "degrade": true,
+        "recent_12m": true
+      },
+      "details": {
+        "mc": {
+          "p95_mdd": 110295,
+          "p99_mdd": 151907,
+          "p05_total": -34441,
+          "ruin_pct": 0.32
+        },
+        "crisis": {
+          "worst_crisis_pnl": -856,
+          "windows": {
+            "2022升息空頭年": -856,
+            "2024/08千點熔斷股災": 76960,
+            "2025/04關稅風暴急殺": 7600
+          }
+        },
+        "plateau": {
+          "positive_ratio": 100.0
+        },
+        "degrade": {
+          "net_after_trim": 73195,
+          "pf_after_trim": 1.74
+        },
+        "recent_12m": {
+          "recent_trades": 2,
+          "recent_pnl": 39640,
+          "recent_wr": 0.0
+        }
+      }
+    }
+  },
+  "portfolio": {
+    "pass_count": 3,
+    "gates": {
+      "mc": false,
+      "crisis": true,
+      "plateau": true,
+      "degrade": false,
+      "recent_12m": true
+    },
+    "details": {
+      "mc": {
+        "p95_mdd": 399216,
+        "p99_mdd": 496780,
+        "p05_total": 4266068,
+        "ruin_pct": 78.06
+      },
+      "crisis": {
+        "worst_crisis_pnl": 0,
+        "windows": {
+          "2022升息空頭年": 664607,
+          "2024/08千點熔斷股災": 294820,
+          "2025/04關稅風暴急殺": 259268
+        }
+      },
+      "plateau": {
+        "positive_ratio": 100.0
+      },
+      "degrade": {
+        "net_after_trim": -2833831,
+        "pf_after_trim": 0.8
+      },
+      "recent_12m": {
+        "recent_trades": 723,
+        "recent_pnl": 2704337,
+        "recent_wr": 55.3
+      }
+    }
+  }
+}
