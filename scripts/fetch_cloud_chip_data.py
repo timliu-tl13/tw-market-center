@@ -341,11 +341,19 @@ def update_pick_performance_tracker(latest_date, stocks_map, active_v7):
             rec["t3_ret"] = net_ret
             rec["t3_date"] = latest_date
 
+    # 僅在分點資料完整（>=50%有真實分點或主力數據）時才記錄當日新名單
+    complete_cnt = sum(
+        1 for s in active_v7
+        if abs(float(s.get("d1", 0))) > 0.001 or abs(float(s.get("mf1", 0))) > 0.001
+    )
+    is_data_ready = len(active_v7) > 0 and (complete_cnt / len(active_v7) >= 0.50)
+
     existing_dates = {r.get("date") for r in records}
-    if latest_date not in existing_dates and active_v7:
+    if latest_date not in existing_dates and is_data_ready:
         good_picks = [
             s for s in active_v7
             if not s["c"].startswith(("28", "58", "60"))
+            and (abs(float(s.get("d1", 0))) > 0.001 or abs(float(s.get("mf1", 0))) > 0.001)
             and (s.get("sg") == 1 or s.get("sit_buy") == 1 or s.get("sms") == 1)
             and s.get("bs", 0) == 0
         ]
@@ -367,6 +375,8 @@ def update_pick_performance_tracker(latest_date, stocks_map, active_v7):
         bad_picks = [
             s for s in active_v7
             if not s["c"].startswith(("28", "58", "60"))
+            and not s.get("news_risk")
+            and (abs(float(s.get("d1", 0))) > 0.001 or abs(float(s.get("mf1", 0))) > 0.001)
             and s.get("d1", 0) > -15.0
             and s.get("chg", 0) >= -2.0
             and 1 <= s.get("bs", 0) <= 3
@@ -846,7 +856,7 @@ def main():
                 m_top_liq = sorted(gainers, key=lambda x: x["m_curr"], reverse=True)[:25]
                 m_bot_liq = sorted(losers, key=lambda x: x["m_curr"])[:25]
 
-    # 14. 主力分點深度掃描（Sponsor 方案：涵蓋全市場前 400 大活躍股）
+    # 14. 主力分點深度掃描（嚴格要求測試樣本中至少 3 檔有完整分點明細才認定該日已結算）
     candidate_list = sorted(
         [
             s for s in stocks_map.values()
@@ -861,14 +871,19 @@ def main():
 
     actual_chip_date = ""
     for d_test in reversed(recent_5_days):
-        for test_st in scan_targets[:5]:
+        valid_probe_cnt = 0
+        for test_st in scan_targets[:8]:
             probe_br = fetch_finmind("TaiwanStockTradingDailyReport", data_id=test_st["c"], start_date=d_test, ignore_budget=True)
-            if not probe_br.empty:
-                actual_chip_date = d_test
-                print(f"✅ 分點明細連線成功！最新結算日: {actual_chip_date}")
-                break
-        if actual_chip_date:
+            if not probe_br.empty and "date" in probe_br.columns:
+                day_rows = probe_br[probe_br["date"] == d_test]
+                if len(day_rows) >= 5:
+                    valid_probe_cnt += 1
+        if valid_probe_cnt >= 3:
+            actual_chip_date = d_test
+            print(f"✅ 分點明細完整驗證通過（{valid_probe_cnt}/8 樣本完整）！最新結算日: {actual_chip_date}")
             break
+        else:
+            print(f"⏳ {d_test} 分點明細尚未完全更新（僅 {valid_probe_cnt}/8 樣本有資料），檢查前一交易日...")
 
     v7_stocks = []
     event_sniper_picks = []
@@ -1029,16 +1044,18 @@ def main():
                 "sc": sc, "adv": adv, "news_risk": []
             })
 
-    # 對打黑 K 候選前 30 檔執行突發利多新聞防雷掃描
+    # 對打黑 K 候選前 30 檔執行突發利多新聞防雷掃描（含漲停板直接標記）
     black_k_top = sorted(
         [x for x in v7_stocks if x["d1"] > -15.0 and x["chg"] >= -2.0 and 1 <= x["bs"] <= 3],
         key=lambda x: (-x["vr1"], x["sc"])
     )[:30]
     for item in black_k_top:
         risks = check_news_anti_trap(item["c"], item["n"])
+        if item["chg"] >= 9.4 and "漲停" not in risks:
+            risks.append("漲停")
         if risks:
             item["news_risk"] = risks
-            print(f"🚨 新聞防雷標記：{item['c']} {item['n']} -> {risks}")
+            print(f"🚨 新聞/漲停防雷標記：{item['c']} {item['n']} -> {risks}")
 
     event_sniper_picks.sort(key=lambda x: x["foreign_lots"])
 
@@ -1095,8 +1112,17 @@ def main():
     })
     monthly_revenue = fetch_sponsor_monthly_revenue(stocks_map, now_tw, existing_rev)
 
-    active_v7 = v7_stocks if len(v7_stocks) > 0 else existing_data.get("v7_stocks", [])
-    v7_trade_date = actual_chip_date if len(v7_stocks) > 0 else existing_data.get("v7_trade_date", latest_date)
+    # 驗證本次分點數據覆蓋率是否達 50% 以上，若未達標則保留上一份完整籌碼檔不覆蓋
+    valid_chip_cnt = sum(1 for x in v7_stocks if abs(float(x.get("d1", 0))) > 0.001 or abs(float(x.get("mf1", 0))) > 0.001)
+    is_v7_complete = len(v7_stocks) > 0 and (valid_chip_cnt / len(v7_stocks) >= 0.50)
+
+    if is_v7_complete:
+        active_v7 = v7_stocks
+        v7_trade_date = actual_chip_date
+    else:
+        print(f"⚠️ 本次分點有效覆蓋率不足（{valid_chip_cnt}/{len(v7_stocks)}），保留前次完整籌碼資料不覆蓋。")
+        active_v7 = existing_data.get("v7_stocks", [])
+        v7_trade_date = existing_data.get("v7_trade_date", latest_date)
 
     # 更新歷史選股 T+1 / T+3 真實績效自動追蹤榜
     pick_tracker = update_pick_performance_tracker(latest_date, stocks_map, active_v7)
