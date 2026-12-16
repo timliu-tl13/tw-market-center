@@ -84,6 +84,7 @@ async function decryptAlphaVault(vaultJson, password) {
 export default function App() {
   const [data, setData] = useState(null);
   const [regimeData, setRegimeData] = useState(null);
+  const [certReport, setCertReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [diagQuery, setDiagQuery] = useState('');
@@ -157,6 +158,13 @@ export default function App() {
         if (json) setRegimeData(json);
       })
       .catch(() => {});
+
+    fetch('/strategy_certification_report.json?t=' + Date.now())
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json) setCertReport(json);
+      })
+      .catch(() => {});
   }, []);
 
   const tryUnlockAllVaults = async (pwd, silent = false) => {
@@ -220,7 +228,6 @@ export default function App() {
     setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
-  // 建立最新個股收盤價對照表供部位表即時試算
   const stockPriceMap = useMemo(() => {
     const map = {};
     if (data?.all_quotes) {
@@ -984,14 +991,14 @@ export default function App() {
           </>
         )}
 
-        {/* TAB 2: 籌碼篩選 */}
+        {/* TAB 2: 籌碼篩選（純公開當日籌碼雷達，所有回測與追蹤統計均已移入密碼鎖分頁） */}
         {activeTab === 'v7' && (
           <>
             {!v7Stats.isChipDataComplete && (
               <div className="bg-amber-950/50 border border-amber-500/50 rounded-xl p-4 flex items-center justify-between gap-3">
                 <div className="text-xs text-amber-200">
                   <strong className="text-amber-300 text-sm block mb-0.5">⚠️ 今日盤後分點籌碼資料尚未更新完全（有效覆蓋率僅 {v7Stats.chipCoveragePct}%）</strong>
-                  為確保實盤勝率，系統已自動暫停產出「打黑K首選」與「波段首選」名單，切勿使用殘缺數據進場。
+                  為確保準確率，系統已自動暫停產出「打黑K首選」與「波段首選」名單，請待盤後分點結算完成後再行參考。
                 </div>
               </div>
             )}
@@ -1157,73 +1164,6 @@ export default function App() {
                   </div>
                 )}
               </div>
-            </div>
-
-            {/* 歷史選股 T+1 / T+3 實際績效自動追蹤榜 */}
-            <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-bold text-sky-300 flex items-center gap-2">
-                    📊 歷史選股 T+1 / T+3 實際績效自動追蹤榜（近 20 交易日樣本外實盤驗證）
-                  </h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    系統每日自動記錄點名清單，並以隔日（T+1）開盤進場扣 0.25% 交易成本計算真實樣本外勝率
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
-                  <span className="px-2.5 py-1 rounded-lg bg-rose-950/50 border border-rose-500/30 text-rose-300">
-                    波段首選(T+3)：<strong>{pickTracker.long_count || 0}筆</strong>｜勝率 <strong>{pickTracker.long_win_rate !== null && pickTracker.long_win_rate !== undefined ? `${pickTracker.long_win_rate}%` : '累積中'}</strong>
-                  </span>
-                  <span className="px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/30 text-emerald-300">
-                    打黑K首選(T+1)：<strong>{pickTracker.short_count || 0}筆</strong>｜勝率 <strong>{pickTracker.short_win_rate !== null && pickTracker.short_win_rate !== undefined ? `${pickTracker.short_win_rate}%` : '累積中'}</strong>
-                  </span>
-                </div>
-              </div>
-
-              {(pickTracker.recent_records || []).length === 0 ? (
-                <p className="py-6 text-center text-xs text-slate-400">
-                  已啟動今日首筆紀錄建檔，下一個交易日收盤後將自動結算 T+1 與 T+3 真實績效！
-                </p>
-              ) : (
-                <div className="overflow-x-auto max-h-64 overflow-y-auto">
-                  <table className="w-full text-xs">
-                    <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
-                      <tr>
-                        <th className="py-2 text-left">訊號日</th>
-                        <th className="py-2 text-left">策略類型</th>
-                        <th className="py-2 text-left">個股</th>
-                        <th className="py-2 text-right">訊號收盤</th>
-                        <th className="py-2 text-right">T+1 進場開盤</th>
-                        <th className="py-2 text-right">T+1 淨報酬</th>
-                        <th className="py-2 text-right">T+3 淨報酬</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/50">
-                      {(pickTracker.recent_records || []).map((r, i) => (
-                        <tr key={i} className="hover:bg-slate-800/40 whitespace-nowrap">
-                          <td className="py-1.5 font-mono text-slate-400">{r.date}</td>
-                          <td className="py-1.5">
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                              r.side === 'long' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
-                            }`}>
-                              {r.tag}
-                            </span>
-                          </td>
-                          <td className="py-1.5 font-medium text-slate-200">{r.c} {r.n}</td>
-                          <td className="py-1.5 text-right font-mono text-slate-300">{fmtNum(r.signal_p)}</td>
-                          <td className="py-1.5 text-right font-mono text-slate-300">{r.entry_p > 0 ? fmtNum(r.entry_p) : '待開盤'}</td>
-                          <td className={`py-1.5 text-right font-mono font-semibold ${pctColor(r.t1_ret)}`}>
-                            {r.t1_ret !== null && r.t1_ret !== undefined ? pctSign(r.t1_ret) : '-'}
-                          </td>
-                          <td className={`py-1.5 text-right font-mono font-semibold ${pctColor(r.t3_ret)}`}>
-                            {r.t3_ret !== null && r.t3_ret !== undefined ? pctSign(r.t3_ret) : '-'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1985,7 +1925,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 7: 正式上線實盤策略戰情室（受 AES-256-GCM 密碼鎖保護） */}
+        {/* TAB 7: 正式上線實盤策略戰情室（受 AES-256-GCM 密碼鎖保護，包含所有回測與壓力認證報告） */}
         {activeTab === 'live' && (
           <div className="space-y-5">
             {!isVaultUnlocked ? (
@@ -1995,7 +1935,7 @@ export default function App() {
                 </div>
                 <h2 className="text-lg font-bold text-white text-center">正式上線策略與實盤訊號金庫</h2>
                 <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
-                  包含日夜盤台指期建議微台口數、ATR 動態停損點位、移動停利保護線與持倉明細，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定，僅限本人解鎖檢視。
+                  包含日夜盤台指期建議微台口數、ATR 動態停損點位、移動停利保護線、五關極端壓力認證報告與樣本外追蹤榜，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定，僅限本人解鎖檢視。
                 </p>
 
                 <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
@@ -2120,9 +2060,16 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 3. 正式策略庫累計績效總表 */}
+                {/* 3. 正式策略庫累計績效與五關壓力認證總表 */}
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-                  <h3 className="text-sm font-bold text-white mb-3">📊 正式上線策略庫（9 大主力）累計實盤追蹤總表</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <h3 className="text-sm font-bold text-white">📊 正式上線策略庫（9 大主力）累計實盤追蹤 ＆ 五關壓力認證總表</h3>
+                    {certReport?.updated_at && (
+                      <span className="text-[11px] text-purple-300 font-mono">
+                        五關認證更新：{certReport.updated_at}
+                      </span>
+                    )}
+                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
@@ -2131,8 +2078,9 @@ export default function App() {
                           <th className="py-2 text-left">交易標的</th>
                           <th className="py-2 text-center">方向/週期</th>
                           <th className="py-2 text-right">5年基準夏普</th>
+                          <th className="py-2 text-center">五關認證等級</th>
+                          <th className="py-2 text-right">MC 95%MDD</th>
                           <th className="py-2 text-right">上線平倉數</th>
-                          <th className="py-2 text-right">上線勝率</th>
                           <th className="py-2 text-right">上線累計損益</th>
                         </tr>
                       </thead>
@@ -2140,10 +2088,9 @@ export default function App() {
                         {LIVE_STRATEGY_CATALOG.map((cat) => {
                           const closed = (unlockedLiveLedger?.closed_trades || []).filter((t) => t.strat_id === cat.id);
                           const cnt = closed.length;
-                          const wins = closed.filter((t) => Number(t.net_pnl) > 0).length;
-                          const wr = cnt > 0 ? `${Math.round((wins / cnt) * 100)}%` : '-';
                           const tot = closed.reduce((acc, t) => acc + Number(t.net_pnl || 0), 0);
                           const isFut = cat.asset.includes('台指期');
+                          const certInfo = certReport?.strategies?.[cat.id];
                           return (
                             <tr key={cat.id} className="hover:bg-slate-800/40 whitespace-nowrap">
                               <td className="py-2.5 font-bold text-slate-100">{cat.name}</td>
@@ -2156,8 +2103,19 @@ export default function App() {
                                 </span>
                               </td>
                               <td className="py-2.5 text-right font-mono text-amber-300">{cat.sharpe.toFixed(2)}</td>
+                              <td className="py-2.5 text-center">
+                                {certInfo ? (
+                                  <span className="px-2 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40 text-[10px] font-semibold">
+                                    {certInfo.pass_count}/5關・{certInfo.tier.split('（')[0]}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500 text-[11px]">待執行認證</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 text-right font-mono text-rose-300">
+                                {certInfo?.details?.mc?.p95_mdd ? `-${fmtInt(certInfo.details.mc.p95_mdd)}元` : '-'}
+                              </td>
                               <td className="py-2.5 text-right font-mono text-slate-300">{cnt} 筆</td>
-                              <td className="py-2.5 text-right font-mono text-slate-200">{wr}</td>
                               <td className={`py-2.5 text-right font-mono font-bold ${cnt > 0 ? pctColor(tot) : 'text-slate-500'}`}>
                                 {cnt === 0 ? '監控中' : isFut ? `${tot > 0 ? '+' : ''}${fmtNum(tot, 1)} 點` : `${tot > 0 ? '+' : ''}${fmtNum(tot, 2)}%`}
                               </td>
@@ -2167,6 +2125,73 @@ export default function App() {
                       </tbody>
                     </table>
                   </div>
+                </div>
+
+                {/* 4. 歷史選股 T+1 / T+3 樣本外追蹤榜（僅解鎖後可見） */}
+                <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-sky-300 flex items-center gap-2">
+                        📊 籌碼雷達選股 T+1 / T+3 樣本外實際績效追蹤榜（近 20 交易日）
+                      </h3>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        已移入私人金庫保護・以隔日（T+1）開盤進場扣 0.25% 交易成本計算真實勝率
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+                      <span className="px-2.5 py-1 rounded-lg bg-rose-950/50 border border-rose-500/30 text-rose-300">
+                        波段首選(T+3)：<strong>{pickTracker.long_count || 0}筆</strong>｜勝率 <strong>{pickTracker.long_win_rate !== null && pickTracker.long_win_rate !== undefined ? `${pickTracker.long_win_rate}%` : '累積中'}</strong>
+                      </span>
+                      <span className="px-2.5 py-1 rounded-lg bg-emerald-950/50 border border-emerald-500/30 text-emerald-300">
+                        打黑K首選(T+1)：<strong>{pickTracker.short_count || 0}筆</strong>｜勝率 <strong>{pickTracker.short_win_rate !== null && pickTracker.short_win_rate !== undefined ? `${pickTracker.short_win_rate}%` : '累積中'}</strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  {(pickTracker.recent_records || []).length === 0 ? (
+                    <p className="py-6 text-center text-xs text-slate-400">
+                      已啟動紀錄建檔，下一個交易日收盤後將自動結算 T+1 與 T+3 真實績效！
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                          <tr>
+                            <th className="py-2 text-left">訊號日</th>
+                            <th className="py-2 text-left">策略類型</th>
+                            <th className="py-2 text-left">個股</th>
+                            <th className="py-2 text-right">訊號收盤</th>
+                            <th className="py-2 text-right">T+1 進場開盤</th>
+                            <th className="py-2 text-right">T+1 淨報酬</th>
+                            <th className="py-2 text-right">T+3 淨報酬</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/50">
+                          {(pickTracker.recent_records || []).map((r, i) => (
+                            <tr key={i} className="hover:bg-slate-800/40 whitespace-nowrap">
+                              <td className="py-1.5 font-mono text-slate-400">{r.date}</td>
+                              <td className="py-1.5">
+                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  r.side === 'long' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                                }`}>
+                                  {r.tag}
+                                </span>
+                              </td>
+                              <td className="py-1.5 font-medium text-slate-200">{r.c} {r.n}</td>
+                              <td className="py-1.5 text-right font-mono text-slate-300">{fmtNum(r.signal_p)}</td>
+                              <td className="py-1.5 text-right font-mono text-slate-300">{r.entry_p > 0 ? fmtNum(r.entry_p) : '待開盤'}</td>
+                              <td className={`py-1.5 text-right font-mono font-semibold ${pctColor(r.t1_ret)}`}>
+                                {r.t1_ret !== null && r.t1_ret !== undefined ? pctSign(r.t1_ret) : '-'}
+                              </td>
+                              <td className={`py-1.5 text-right font-mono font-semibold ${pctColor(r.t3_ret)}`}>
+                                {r.t3_ret !== null && r.t3_ret !== undefined ? pctSign(r.t3_ret) : '-'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               </>
             )}
