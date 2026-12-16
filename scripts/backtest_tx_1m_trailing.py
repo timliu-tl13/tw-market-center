@@ -12,13 +12,9 @@ from daily_alpha_lab import (
     send_telegram_text
 )
 
-ACCOUNT_EQUITY = 1_000_000  # 淨值 100 萬台幣
-RISK_PER_TRADE_PCT = 0.015  # 單筆最大風險 1.5% = 15,000 元
-TMF_POINT_VALUE = 10        # 微台指每點 10 元
-
-
-def is_third_wednesday(dt_obj):
-    return dt_obj.weekday() == 2 and (15 <= dt_obj.day <= 21)
+ACCOUNT_EQUITY = 1_000_000
+RISK_PER_TRADE_PCT = 0.015
+TMF_POINT_VALUE = 10
 
 
 def load_full_session_tx(start_date, end_date):
@@ -52,7 +48,6 @@ def load_full_session_tx(start_date, end_date):
         sess_high = max(row["max"], n_bar["max"]) if n_bar and n_bar["max"] > 0 else row["max"]
         sess_low = min(row["min"], n_bar["min"]) if n_bar and n_bar["min"] > 0 else row["min"]
 
-        dt_obj = datetime.strptime(d_str, "%Y-%m-%d")
         full_rows.append({
             "date": d_str,
             "open": sess_open,
@@ -65,8 +60,7 @@ def load_full_session_tx(start_date, end_date):
             "night_open": n_bar["open"] if n_bar else row["open"],
             "night_max": n_bar["max"] if n_bar else row["max"],
             "night_min": n_bar["min"] if n_bar else row["min"],
-            "night_close": n_bar["close"] if n_bar else row["open"],
-            "is_settlement": is_third_wednesday(dt_obj)
+            "night_close": n_bar["close"] if n_bar else row["open"]
         })
 
     daily = pd.DataFrame(full_rows)
@@ -77,10 +71,13 @@ def load_full_session_tx(start_date, end_date):
         (daily["min"] - prev_c).abs()
     ], axis=1).max(axis=1)
     daily["atr_3"] = tr.rolling(3).mean().shift(1).fillna(250.0)
+    daily["atr_20"] = tr.rolling(20).mean().shift(1).fillna(220.0)
+    daily["vol_panic_ratio"] = daily["atr_3"] / daily["atr_20"].replace(0, np.nan)
+    daily["ret_1d"] = (daily["close"] - prev_c) / prev_c * 100.0
+    daily["ret_3d"] = (daily["close"] - daily["close"].shift(3)) / daily["close"].shift(3) * 100.0
     daily["ma5"] = daily["close"].rolling(5).mean()
     daily["ma20"] = daily["close"].rolling(20).mean()
     daily["bias_ma5"] = (daily["close"] - daily["ma5"]) / daily["ma5"] * 100.0
-    daily["bias_ma20"] = (daily["close"] - daily["ma20"]) / daily["ma20"] * 100.0
 
     taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_date, end_date=end_date)
     if not taiex.empty:
@@ -103,24 +100,23 @@ def load_full_session_tx(start_date, end_date):
 
     daily["inst_total_yi"] = daily["inst_total_yi"].fillna(0.0)
     daily["foreign_yi"] = daily["foreign_yi"].fillna(0.0)
-    daily["foreign_3d_yi"] = daily["foreign_yi"].rolling(3).sum()
     return daily
 
 
-def simulate_trade(df_slice, direction, hard_stop_pts, be_trig=None, be_lock=20.0, trail_trig=None, trail_back=None, cost_pts=6.0):
+def simulate_asymmetric_trade(df_slice, direction, atr3, hard_stop_pts, parabolic_short=False, cost_pts=6.0):
+    """多空不對稱移動停利引擎：空方急跌拋物線加速鎖利 vs 多方緩漲寬鬆追蹤"""
     is_long = direction == "long"
     entry_price = float(df_slice.iloc[0]["open"])
     current_sl = hard_stop_pts
     best_profit = 0.0
-    trail_active = False
 
     for idx in range(len(df_slice)):
         row = df_slice.iloc[idx]
         segments = [
-            (row["night_open"], row["night_max"], row["night_min"], row["night_close"]),
-            (row["day_open"], row["day_max"], row["day_min"], row["close"])
+            (row["night_open"], row["night_max"], row["night_min"]),
+            (row["day_open"], row["day_max"], row["day_min"])
         ]
-        for s_open, s_hi, s_lo, _ in segments:
+        for s_open, s_hi, s_lo in segments:
             open_pnl = (s_open - entry_price) if is_long else (entry_price - s_open)
             if open_pnl <= -current_sl:
                 return round(open_pnl - cost_pts, 1)
@@ -134,14 +130,20 @@ def simulate_trade(df_slice, direction, hard_stop_pts, be_trig=None, be_lock=20.
             if best_pnl > best_profit:
                 best_profit = best_pnl
 
-            if be_trig is not None and best_profit >= be_trig:
-                current_sl = min(current_sl, -be_lock)
-
-            if trail_trig is not None and trail_back is not None:
-                if best_profit >= trail_trig:
-                    trail_active = True
-                if trail_active:
-                    locked = best_profit - trail_back
+            if is_long:
+                # 多頭緩漲：賺滿 0.7x ATR3 保本 +20 點；賺滿 1.5x ATR3 寬鬆回吐 0.75x 出場
+                if best_profit >= atr3 * 0.7:
+                    current_sl = min(current_sl, -20.0)
+                if best_profit >= atr3 * 1.5:
+                    locked = best_profit - (atr3 * 0.75)
+                    current_sl = min(current_sl, -locked)
+            else:
+                # 空頭急跌：賺滿 0.45x ATR3 保本 +20 點；賺滿 0.8x 回吐 0.4x；若啟用拋物線加速且賺破 1.5x，回吐收緊至 0.25x
+                if best_profit >= atr3 * 0.45:
+                    current_sl = min(current_sl, -20.0)
+                if best_profit >= atr3 * 0.8:
+                    back_mult = 0.25 if (parabolic_short and best_profit >= atr3 * 1.5) else 0.45
+                    locked = best_profit - (atr3 * back_mult)
                     current_sl = min(current_sl, -locked)
 
         if idx == len(df_slice) - 1:
@@ -151,91 +153,68 @@ def simulate_trade(df_slice, direction, hard_stop_pts, be_trig=None, be_lock=20.
     return 0.0
 
 
-def run_comparison():
+def run_asymmetric_and_vix_study():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
     daily = load_full_session_tx(start_str, end_str)
     all_dates = daily["date"].tolist()
-    risk_budget_ntd = ACCOUNT_EQUITY * RISK_PER_TRADE_PCT  # 15,000 元
+    risk_budget_ntd = ACCOUNT_EQUITY * RISK_PER_TRADE_PCT
 
-    def run_cfg(trades_meta, direction, cfg):
-        pts_list, ntd_list, dates_used = [], [], []
-        for meta in trades_meta:
-            atr3 = meta["atr_3"]
-            if cfg["mode"] == "fixed":
-                sl = float(cfg["sl_pts"])
-                be_t = cfg.get("be_pts")
-                tr_t = cfg.get("trig_pts")
-                tr_b = cfg.get("back_pts")
-            else:
-                sl = float(np.clip(min(atr3 * cfg["sl_mult"], cfg["sl_cap"]), 80.0, cfg["sl_cap"]))
-                be_t = atr3 * cfg["be_mult"] if cfg.get("be_mult") else None
-                tr_t = atr3 * cfg["trig_mult"] if cfg.get("trig_mult") else None
-                tr_b = atr3 * cfg["back_mult"] if cfg.get("back_mult") else None
-
-            pts = simulate_trade(
-                meta["slice"], direction, sl,
-                be_trig=be_t, be_lock=20.0,
-                trail_trig=tr_t, trail_back=tr_b, cost_pts=6.0
-            )
-            tmf_lots = max(1, int(risk_budget_ntd // (sl * TMF_POINT_VALUE)))
-            pts_list.append(pts)
-            ntd_list.append(pts * TMF_POINT_VALUE * tmf_lots)
-            dates_used.append(meta["date"])
-
-        s_pts = pd.Series(pts_list, index=dates_used)
-        s_ntd = pd.Series(ntd_list, index=dates_used)
-        mdd_pts, _, pf, sharpe, payoff = calc_risk_metrics(s_pts, all_dates)
-        mdd_ntd, _, _, _, _ = calc_risk_metrics(s_ntd, all_dates)
+    def eval_group(meta_list, direction, sl_mult, sl_cap, parabolic=False):
+        pts_l, ntd_l, d_l = [], [], []
+        for m in meta_list:
+            atr3 = m["atr_3"]
+            sl = float(np.clip(min(atr3 * sl_mult, sl_cap), 80.0, sl_cap))
+            pts = simulate_asymmetric_trade(m["slice"], direction, atr3, sl, parabolic_short=parabolic, cost_pts=6.0)
+            lots = max(1, int(risk_budget_ntd // (sl * TMF_POINT_VALUE)))
+            pts_l.append(pts)
+            ntd_l.append(pts * TMF_POINT_VALUE * lots)
+            d_l.append(m["date"])
+        if not pts_l:
+            return "樣本不足"
+        sp = pd.Series(pts_l, index=d_l)
+        sn = pd.Series(ntd_l, index=d_l)
+        _, _, pf, sharpe, payoff = calc_risk_metrics(sp, all_dates)
+        mdd_n, _, _, _, _ = calc_risk_metrics(sn, all_dates)
         return (
-            f"• <b>{cfg['label']}</b>\n"
-            f"   勝率 <b>{round(float((s_pts > 0).mean() * 100), 1)}%</b>｜賺賠比 {payoff}:1｜均 <b>{round(float(s_pts.mean()), 1):+.1f}點</b>｜夏普 <b>{sharpe}</b>\n"
-            f"   💰 100萬淨值動態微台：累計 <b>{int(round(s_ntd.sum())):+,}元</b>｜MDD <b>-{int(round(mdd_ntd)):,}元</b>"
+            f"({len(sp)}次) 勝率 <b>{round(float((sp>0).mean()*100), 1)}%</b>｜賺賠比 {payoff}:1｜"
+            f"均 <b>{round(float(sp.mean()), 1):+.1f}點</b>｜夏普 <b>{sharpe}</b>｜"
+            f"100萬淨值累計 <b>{int(round(sn.sum())):+,}元</b>（MDD -{int(round(mdd_n)):,}元）"
         )
 
-    # 策略 ⑦（1日全天候空）
+    # 1. VIX 恐慌右側止跌確認做多（前1~2日曾爆發恐慌波動 >= 1.5倍且3日跌 > 3%，今日收紅K且低點不破昨日低點，抱3日多）
+    vix_right_meta = []
+    for i in range(20, len(daily) - 3):
+        prev = daily.iloc[i - 1]
+        curr = daily.iloc[i]
+        panic_cond = (prev["vol_panic_ratio"] >= 1.50 or curr["vol_panic_ratio"] >= 1.50) and (prev["ret_3d"] <= -3.0 or curr["ret_3d"] <= -3.0)
+        stop_falling_cond = (curr["close"] > curr["open"]) and (curr["min"] >= prev["min"] * 0.998)
+        if panic_cond and stop_falling_cond:
+            vix_right_meta.append({"date": daily.iloc[i + 1]["date"], "atr_3": curr["atr_3"], "slice": daily.iloc[i + 1:i + 4]})
+
+    # 2. 策略⑦（法人賣超>100億＋正價差空）：標準版 vs 拋物線加速收緊版
     s7_meta = [
         {"date": daily.iloc[i + 1]["date"], "atr_3": daily.iloc[i]["atr_3"], "slice": daily.iloc[i + 1:i + 2]}
         for i in range(5, len(daily) - 1)
         if daily.iloc[i]["inst_total_yi"] < -100.0 and daily.iloc[i]["basis_pct"] > 0.15
     ]
-    s7_cfgs = [
-        {"label": "1. 固定停損 150點（無移動）", "mode": "fixed", "sl_pts": 150},
-        {"label": "2. 固定停損 300點＋賺250回吐120", "mode": "fixed", "sl_pts": 300, "trig_pts": 250, "back_pts": 120},
-        {"label": "3. 動態 min(0.6*ATR3, 500) 無移動", "mode": "atr", "sl_mult": 0.6, "sl_cap": 500},
-        {"label": "4. 動態 ATR3＋保本0.45x＋移動0.9x/0.45x", "mode": "atr", "sl_mult": 0.6, "sl_cap": 500, "be_mult": 0.45, "trig_mult": 0.9, "back_mult": 0.45}
-    ]
 
-    # 策略 ⑥（3日全天候空）
-    s6_meta = [
-        {"date": daily.iloc[i + 1]["date"], "atr_3": daily.iloc[i]["atr_3"], "slice": daily.iloc[i + 1:i + 4]}
-        for i in range(20, len(daily) - 3)
-        if daily.iloc[i]["bias_ma20"] < 0 and daily.iloc[i]["foreign_3d_yi"] < 0 and daily.iloc[i]["foreign_yi"] < 0 and daily.iloc[i]["bias_ma5"] < 0.8
-    ]
-    s6_cfgs = [
-        {"label": "1. 固定停損 200點（無移動）", "mode": "fixed", "sl_pts": 200},
-        {"label": "2. 固定停損 500點（無移動）", "mode": "fixed", "sl_pts": 500},
-        {"label": "3. 動態 min(0.8*ATR3, 600) 無移動", "mode": "atr", "sl_mult": 0.8, "sl_cap": 600},
-        {"label": "4. 動態 ATR3＋超寬鬆移動(賺1.8x回吐0.9x/無保本)", "mode": "atr", "sl_mult": 0.8, "sl_cap": 600, "trig_mult": 1.8, "back_mult": 0.9}
-    ]
-
-    lines = [
-        "⚔️ <b>【固定點數停損 vs 近3日ATR動態風控 正面對決】</b>",
-        "（日盤＋夜盤全天候 5 年實測｜100萬淨值 1.5% 風險動態微台口數）",
+    msg = "\n".join([
+        "🧬 <b>【多空不對稱移動停利 ＆ VIX右側止跌抄底 5年實測】</b>",
+        "（日盤＋夜盤全天候｜100萬淨值 1.5% 動態微台口數）",
         "━━━━━━━━━━━━━━━━━━",
-        f"⚡ <b>策略⑦：法人賣超100億＋正價差空（1日・{len(s7_meta)}次）</b>",
-        *[run_cfg(s7_meta, "short", c) for c in s7_cfgs],
+        "😱 <b>一、S9 VIX 恐慌極限＋右側止跌確認做多（抱3日）</b>",
+        f"• 恐慌≥1.5倍＋急跌>3% 後「收紅不破前低」進場：{eval_group(vix_right_meta, 'long', 0.8, 600)}",
         "━━━━━━━━━━━━━━━━━━",
-        f"🌊 <b>策略⑥：外資誘多波段空（3日・{len(s6_meta)}次）</b>",
-        *[run_cfg(s6_meta, "short", c) for c in s6_cfgs]
-    ]
-
-    msg = "\n".join(lines)
+        "⚡ <b>二、S7 急跌空方：標準移動停利 vs 拋物線加速收緊</b>",
+        f"• 標準版（賺0.8x回吐0.45x）：{eval_group(s7_meta, 'short', 0.6, 500, parabolic=False)}",
+        f"• 拋物線加速版（賺破1.5x收緊至0.25x）：{eval_group(s7_meta, 'short', 0.6, 500, parabolic=True)}"
+    ])
     print(msg.replace("<b>", "").replace("</b>", ""))
-    send_telegram_text(msg, label="固定vs動態ATR對決報告")
+    send_telegram_text(msg, label="多空不對稱與VIX右側實測")
 
 
 if __name__ == "__main__":
-    run_comparison()
+    run_asymmetric_and_vix_study()
