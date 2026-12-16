@@ -22,7 +22,7 @@ RISK_PER_TRADE_PCT = 0.015   # 單筆最大風險 1.5% = 15,000 元
 TMF_POINT_VALUE = 10         # 微台指每點 10 元
 MAX_CONCURRENT_STOCKS = 5    # 全帳戶同時最多持有 5 檔個股多單（防系統性崩盤過度集中）
 
-# 跨策略歷史夏普值優先權排序（數字越大優先權越高）
+# 跨策略歷史夏普值與賺賠比優先權排序（數字越大優先權越高）
 STRATEGY_PRIORITY = {
     "S7": 1.31,  # ⑦ 法人賣超100億＋正價差全天候空
     "S3": 1.28,  # ③ Wave_Long v3.0（投信認養＋量縮/漲停基因）
@@ -31,7 +31,8 @@ STRATEGY_PRIORITY = {
     "S5": 1.05,  # ⑤ 營收公布前法人潛伏量縮多
     "S8": 0.99,  # ⑧ 台指期月結算日偏多順勢（勝率80%制度紅利）
     "S4": 0.98,  # ④ 除權息前土洋雙買量縮多
-    "S1": 0.95   # ① 個股隔日打黑K v5.0
+    "S1": 0.95,  # ① 個股隔日打黑K v5.0
+    "S9": 0.90   # ⑨ VIX 恐慌次日不破前低抄底多（賺賠比3.45:1・熊市底部王牌）
 }
 
 
@@ -155,7 +156,7 @@ def fetch_recent_stock_df(codes, days=120):
 
 
 def fetch_recent_full_session_tx(days=120):
-    """整合台指期日盤+夜盤（15:00~隔日13:45）全天候行情與近3日ATR"""
+    """整合台指期日盤+夜盤（15:00~隔日13:45）全天候行情、近3日ATR與VIX恐慌指標"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=days)).strftime("%Y-%m-%d")
@@ -212,6 +213,12 @@ def fetch_recent_full_session_tx(days=120):
         (tx["min"] - prev_c).abs()
     ], axis=1).max(axis=1)
     tx["atr_3"] = tr.rolling(3).mean().fillna(250.0)
+    tx["atr_20"] = tr.rolling(20).mean().fillna(220.0)
+    tx["vol_panic"] = tx["atr_3"] / tx["atr_20"].replace(0, np.nan)
+    tx["ret_3d"] = (tx["close"] - tx["close"].shift(3)) / tx["close"].shift(3) * 100.0
+    tx["no_new_low"] = tx["day_min"] > tx["day_min"].shift(1)
+    # 昨日恐慌高波動（>=1.5倍且3日急跌>=2.5%）＋今日日盤不再破前低（右側止跌）
+    tx["vix_right_side_buy"] = (tx["vol_panic"].shift(1) >= 1.50) & (tx["ret_3d"].shift(1) <= -2.5) & tx["no_new_low"]
 
     taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_str, end_date=end_str)
     if not taiex.empty:
@@ -244,7 +251,7 @@ def fetch_recent_full_session_tx(days=120):
 
 def run_daily_7_tracker():
     now_tw = datetime.utcnow() + timedelta(hours=8)
-    print(f"📡 啟動【8 大主力策略每日進出場與多空不對稱風控追蹤引擎】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【9 大主力策略每日進出場與多空不對稱風控追蹤引擎】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
@@ -398,7 +405,7 @@ def run_daily_7_tracker():
                 if worst_pnl <= -current_sl:
                     exited = True
                     exit_raw_pts = -current_sl
-                    exit_reason = f"{seg_name}觸及{'拋物線移動停利' if current_sl < 0 else 'ATR動態停損'}"
+                    exit_reason = f"{seg_name}觸及{'移動停利' if current_sl < 0 else 'ATR動態停損'}"
                     break
 
                 if best_pnl > best_prof:
@@ -408,7 +415,6 @@ def run_daily_7_tracker():
                     current_sl = min(current_sl, -20.0)
 
                 if tr_trig is not None and tr_back is not None and best_prof >= float(tr_trig):
-                    # 多空不對稱拋物線鎖利：空單獲利衝破 1.5x ATR3 時，回吐容忍度加速收緊至 0.35x ATR3 防V轉軋空
                     eff_back = float(tr_back)
                     if (not is_long) and best_prof >= atr3_ref * 1.5:
                         eff_back = min(eff_back, atr3_ref * 0.35)
@@ -478,17 +484,14 @@ def run_daily_7_tracker():
                     f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']} ({reason})：進 {pos['entry_price']:.2f} ➔ 出 {close_p:.2f}｜<b>{net_pct:+.2f}%</b>"
                 )
             else:
-                # 更新最高浮盈與多空不對稱移動停利線（供明日盤中保護）
                 if best_ret > best_prof_pct:
                     best_prof_pct = best_ret
                 if is_long:
-                    # 緩漲多頭階梯保護：賺達 +5% 移至成本 +0.5% 保本；賺達 +10% 啟動回吐 4.5% 寬鬆追蹤
                     if best_prof_pct >= 5.0:
                         stop_pct = max(stop_pct, 0.5)
                     if best_prof_pct >= 10.0:
                         stop_pct = max(stop_pct, round(best_prof_pct - 4.5, 2))
                 else:
-                    # 急跌空頭鎖利：賺達 +2.5% 移至成本 +0.3% 保本
                     if best_prof_pct >= 2.5:
                         stop_pct = max(stop_pct, 0.3)
 
@@ -582,7 +585,7 @@ def run_daily_7_tracker():
                         "note": "營收公布前法人量縮卡位（賺5%保本），明日開盤買抱5日"
                     })
 
-    # 3C. ⑥、⑦、⑧ 台指期日盤+夜盤全天候策略
+    # 3C. ⑥、⑦、⑧、⑨ 台指期日盤+夜盤全天候策略
     if tx_today:
         c_tx = float(tx_today["close"])
         atr3 = float(tx_today["atr_3"])
@@ -623,7 +626,7 @@ def run_daily_7_tracker():
                 "note": f"建議 {lots_s7}口微台｜停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
             })
 
-        # ⑧ 台指期月結算日偏多順勢策略（明日為每月第三個週三，且站穩月線＋前日外資買超）
+        # ⑧ 台指期月結算日偏多順勢策略
         if is_third_wednesday(nxt_td) and tx_today["bias_ma20"] > 0 and tx_today["foreign_yi"] > 0:
             sl_s8 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
             tr_t8 = round(atr3 * 0.90, 0)
@@ -637,7 +640,24 @@ def run_daily_7_tracker():
                 "stop_pts": sl_s8, "be_trig_pts": None, "trail_trig_pts": tr_t8, "trail_back_pts": tr_b8,
                 "tmf_lots": lots_s8,
                 "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"明日月結算日（80%勝率制度紅利）｜建議 {lots_s8}口微台｜停損 {sl_s8:.0f}點｜賺{tr_t8:.0f}回吐{tr_b8:.0f}停利"
+                "note": f"明日月結算日（80%勝率紅利）｜建議 {lots_s8}口微台｜停損 {sl_s8:.0f}點｜賺{tr_t8:.0f}回吐{tr_b8:.0f}停利"
+            })
+
+        # ⑨ VIX 波動率恐慌次日不再破前低・右側止跌抄底多（抱3日，熊市底部王牌，不受一般多頭凍結限制）
+        if bool(tx_today.get("vix_right_side_buy", False)):
+            sl_s9 = round(float(np.clip(min(atr3 * 0.8, 600.0), 80.0, 600.0)), 0)
+            tr_t9 = round(atr3 * 1.40, 0)
+            tr_b9 = round(atr3 * 0.70, 0)
+            lots_s9 = max(1, int(risk_budget_ntd // (sl_s9 * TMF_POINT_VALUE)))
+            raw_candidates.append({
+                "strat_id": "S9", "strat_name": "⑨ VIX恐慌止跌抄底多",
+                "priority": STRATEGY_PRIORITY["S9"],
+                "asset": "futures", "code": "TX", "name": "台指期",
+                "direction": "做多", "hold_days": 3, "atr3_ref": atr3,
+                "stop_pts": sl_s9, "be_trig_pts": None, "trail_trig_pts": tr_t9, "trail_back_pts": tr_b9,
+                "tmf_lots": lots_s9,
+                "signal_date": latest_date, "signal_close": c_tx,
+                "note": f"恐慌右側止跌確認（賺賠比3.45:1）｜建議 {lots_s9}口微台｜停損 {sl_s9:.0f}點｜賺{tr_t9:.0f}回吐{tr_b9:.0f}抱3日"
             })
 
     # 依夏普值優先權排序並去重
@@ -669,7 +689,7 @@ def run_daily_7_tracker():
     save_ledger(ledger)
 
     # =========================================================================
-    # 步驟 4：組裝 8 大策略累計績效統計並發送 Telegram 每日戰報
+    # 步驟 4：組裝 9 大策略累計績效統計並發送 Telegram 每日戰報
     # =========================================================================
     strat_catalog = [
         ("S1", "① 個股隔日打黑K v5.0", "%"),
@@ -679,7 +699,8 @@ def run_daily_7_tracker():
         ("S5", "⑤ 營收前法人潛伏", "%"),
         ("S6", "⑥ 外資誘多波段空", "點"),
         ("S7", "⑦ 法人賣超正價差空", "點"),
-        ("S8", "⑧ 月結算日偏多順勢", "點")
+        ("S8", "⑧ 月結算日偏多順勢", "點"),
+        ("S9", "⑨ VIX恐慌止跌抄底多", "點")
     ]
     summary_lines = []
     for sid, sname, unit in strat_catalog:
@@ -699,11 +720,11 @@ def run_daily_7_tracker():
         label_target = "台指期 TX (日夜盤)" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
         next_sig_lines.append(f"• <b>[{s['strat_name']}]</b> {label_target}（{s['direction']}）➔ {s['note']}")
 
-    regime_status_txt = f"<b>{regime_score} / 16 分</b>（{'🟢 多頭開啟' if allow_general_long else '🔴 偏空防禦・已自動凍結一般多頭'}）"
+    regime_status_txt = f"<b>{regime_score} / 16 分</b>（{'🟢 多頭開啟' if allow_general_long else '🔴 偏空防禦・凍結一般多頭/保留S9恐慌抄底'}）"
     atr_txt = f"｜近3日ATR：<b>{tx_today['atr_3']:.0f} 點</b>" if tx_today else ""
 
     report = [
-        f"📡 <b>【8 大主力策略每日進出場＆動態風控戰報】</b>（{latest_date}）",
+        f"📡 <b>【9 大主力策略每日進出場＆動態風控戰報】</b>（{latest_date}）",
         f"🧭 大盤體制：{regime_status_txt}{atr_txt}",
         "━━━━━━━━━━━━━━━━━━",
         "<b>💰 一、今日到期／觸發出場結算（已實現損益）</b>",
@@ -718,12 +739,12 @@ def run_daily_7_tracker():
         "<b>🎯 四、下一交易日準備進場訊號（依夏普優先權排隊）</b>",
         *(next_sig_lines or ["• 今日盤後無符合條件之新觸發訊號"]),
         "━━━━━━━━━━━━━━━━━━",
-        "<b>📊 五、8 大策略上線累計虛擬實盤總表</b>",
+        "<b>📊 五、9 大策略上線累計虛擬實盤總表</b>",
         *summary_lines
     ]
 
-    send_telegram_text("\n".join(report), label="8大策略每日進出場戰報")
-    print("🎉 8 大策略每日進出場追蹤（正式定案版）完成！")
+    send_telegram_text("\n".join(report), label="9大策略每日進出場戰報")
+    print("🎉 9 大策略每日進出場追蹤（正式定案版）完成！")
 
 
 if __name__ == "__main__":
