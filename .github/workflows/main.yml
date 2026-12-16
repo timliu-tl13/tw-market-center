@@ -67,7 +67,7 @@ jobs:
           fi
           if [ "$HOUR_UTC" = "14" ] || [ "$HOUR_UTC" = "15" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             python -u scripts/backtest_market_regime.py
-            python -u scripts/track_7_strategies.py
+            python -u scripts/run_live_strategies.py
             python -u scripts/telegram_notify.py night
           fi
 
