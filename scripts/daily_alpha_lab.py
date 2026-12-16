@@ -60,13 +60,13 @@ def load_researcher_profile():
                     f"合作夥伴背景：{p.get('name', '')}，資工系畢業，具備 6 年以上投顧/投信研究員、投信基金經理人、自營商操盤手經歷，"
                     f"現任優式資本研究員（精通半導體、PCB 到電子中下游全產業）。\n"
                     f"核心資產配置與策略要求：\n"
-                    f"1. 平常現貨部位多以個股多頭為主，因此台指期策略（不論日內或波段）必須全面「偏重放空」作為對沖與空方 Alpha；\n"
-                    f"2. 台指期放空必須針對空方特有的不對稱微結構設計（如外資大賣誘多高點、急跌破線停損潮），嚴禁將多頭條件直接加負號反轉；\n"
-                    f"3. 追求高賺賠比（台指期賺賠比目標 >= 3:1），並引用經典金融理論來背書或反駁假說。"
+                    f"1. 平常現貨部位多以個股多頭為主，因此台指期策略（不論日內或波段）必須全面「偏重放空」作為對沖與空方 Alpha，且必須包含日盤＋夜盤全天候微結構；\n"
+                    f"2. 台指期放空必須針對空方特有的不對稱微結構設計（如外資大賣誘多高點、急跌破線停損潮、結算日 Gamma 效應），嚴禁將多頭條件直接加負號反轉；\n"
+                    f"3. 追求高賺賠比（台指期賺賠比目標 >= 3:1），採用動態 ATR 停損上限與 100 萬淨值波動度等風險倉位控管，並引用經典金融理論來背書或反駁假說。"
                 )
         except Exception:
             pass
-    return "合作夥伴為具備 6 年以上投信經理人與自營操盤經驗的電子全產業研究員，台指期策略偏重放空對沖，追求 3:1 高賺賠比。"
+    return "合作夥伴為具備 6 年以上投信經理人與自營操盤經驗的電子全產業研究員，台指期策略（含日盤＋夜盤）偏重放空對沖，追求 3:1 高賺賠比與動態 ATR 風控。"
 
 
 def load_history():
@@ -333,7 +333,6 @@ def build_stock_dataset(codes, start_date, end_date):
     for code in codes:
         fetch_start = start_date
         if code in cached_codes and max_cached_date:
-            # 僅補抓最近 10 天增量
             dt_m = datetime.strptime(max_cached_date, "%Y-%m-%d") - timedelta(days=5)
             fetch_start = dt_m.strftime("%Y-%m-%d")
             if fetch_start >= end_date:
@@ -386,23 +385,52 @@ def build_stock_dataset(codes, start_date, end_date):
 
 
 def build_futures_dataset(start_date, end_date):
-    print("📥 正在建立台指期（TX）近 5 年歷史多因子特徵表...")
-    tx_df = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_date, end_date=end_date)
-    if tx_df.empty:
+    print("📥 正在建立台指期（TX 日盤＋夜盤全天候）近 5 年歷史多因子特徵表...")
+    tx_raw = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_date, end_date=end_date)
+    if tx_raw.empty:
         return pd.DataFrame(), False
 
-    if "trading_session" in tx_df.columns:
-        reg = tx_df[tx_df["trading_session"] == "position"]
-        if not reg.empty:
-            tx_df = reg.copy()
-
     for col in ["open", "max", "min", "close", "volume"]:
-        if col in tx_df.columns:
-            tx_df[col] = tx_df[col].apply(sfloat)
+        if col in tx_raw.columns:
+            tx_raw[col] = tx_raw[col].apply(sfloat)
+    tx_raw = tx_raw[tx_raw["close"] > 0].copy()
 
-    tx_df = tx_df[tx_df["close"] > 0].copy()
-    tx_df = tx_df.sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date", keep="first")
-    tx_df = tx_df.sort_values("date").reset_index(drop=True)
+    if "trading_session" in tx_raw.columns:
+        day_df = tx_raw[tx_raw["trading_session"] == "position"].sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date", keep="first")
+        night_df = tx_raw[tx_raw["trading_session"] == "after_market"].sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date", keep="first")
+    else:
+        day_df = tx_raw.sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date", keep="first")
+        night_df = pd.DataFrame()
+
+    day_df = day_df.sort_values("date").reset_index(drop=True)
+    night_map = night_df.set_index("date")[["open", "max", "min", "close"]].to_dict("index") if not night_df.empty else {}
+
+    # 融合前一晚夜盤(15:00~05:00) + 當日日盤(08:45~13:45) 形成完整全天候交易日
+    full_rows = []
+    dates_list = day_df["date"].tolist()
+    for idx, row in day_df.iterrows():
+        d_str = str(row["date"])
+        prev_d_str = str(dates_list[idx - 1]) if idx > 0 else ""
+        n_bar = night_map.get(prev_d_str)
+
+        sess_open = n_bar["open"] if n_bar and n_bar["open"] > 0 else row["open"]
+        sess_high = max(row["max"], n_bar["max"]) if n_bar and n_bar["max"] > 0 else row["max"]
+        sess_low = min(row["min"], n_bar["min"]) if n_bar and n_bar["min"] > 0 else row["min"]
+        sess_close = row["close"]
+
+        full_rows.append({
+            "date": d_str,
+            "open": sess_open,
+            "max": sess_high,
+            "min": sess_low,
+            "close": sess_close,
+            "day_open": row["open"],
+            "day_close": row["close"],
+            "night_close": n_bar["close"] if n_bar else row["open"],
+            "volume": row["volume"]
+        })
+
+    tx_df = pd.DataFrame(full_rows)
 
     inst_df = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=start_date, end_date=end_date)
     if not inst_df.empty:
@@ -420,6 +448,7 @@ def build_futures_dataset(start_date, end_date):
     df["ret_1d"] = (df["close"] - df["prev_close"]) / df["prev_close"] * 100.0
     df["ret_3d"] = (df["close"] - df["close"].shift(3)) / df["close"].shift(3) * 100.0
     df["gap_pct"] = (df["open"] - df["prev_close"]) / df["prev_close"] * 100.0
+    df["night_ret_pct"] = (df["night_close"] - df["prev_close"]) / df["prev_close"] * 100.0
     df["body_pts"] = df["close"] - df["open"]
     df["body_pct"] = (df["close"] - df["open"]) / df["open"] * 100.0
     df["range_pts"] = df["max"] - df["min"]
@@ -436,9 +465,11 @@ def build_futures_dataset(start_date, end_date):
     df["vol_ma5"] = df["volume"].rolling(5).mean()
     df["vr1"] = df["volume"] / df["volume"].shift(1).replace(0, np.nan)
     df["vr5"] = df["volume"] / df["vol_ma5"].replace(0, np.nan)
+    df["atr3_pts"] = df["range_pts"].rolling(3).mean()
     df["atr5_pct"] = df["range_pct"].rolling(5).mean()
     df["foreign_3d_yi"] = df["foreign_yi"].rolling(3).sum()
 
+    # T+1 全天候交易日（自前一日15:00夜盤開盤進場至到期日日盤收盤）
     df["next_open"] = df["open"].shift(-1)
     df["next_close"] = df["close"].shift(-1)
     df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
@@ -481,7 +512,7 @@ def build_futures_dataset(start_date, end_date):
             print(f"⚠️ 讀取本地台指期 1 分 K 警告: {e}")
 
     df = df.dropna(subset=["ma20", "next_open", "fwd_1d_pts"]).copy()
-    print(f"✅ 台指期 5 年特徵資料庫建立完成：共 {len(df):,} 個交易日")
+    print(f"✅ 台指期 5 年全天候特徵資料庫建立完成：共 {len(df):,} 個交易日")
     return df, has_1m
 
 
@@ -592,7 +623,7 @@ def study_classic_literature(past_literature, profile_text):
     prompt = f"""
 {profile_text}
 
-請從全球著名的金融市場論文、經典量化交易書籍（如 Kyle 1985 市場微結構與資訊不對稱、Amihud 2002 非流動性溢價、Pastor & Stambaugh 流動性風險、Brunnermeier & Pedersen 融資流動性螺旋、Lo & MacKinlay 變異數比檢定、Potters & Bouchaud 波動率叢聚、Frazzini & Pedersen Betting Against Beta、Barber & Odean 散戶注意力效應、台股三大法人資訊優勢實證等）中，挑選出 **4 則與下列已讀清單完全不重複** 的經典理論或策略，整理成精煉實戰筆記。
+請從全球著名的金融市場論文、經典量化交易書籍（如 Kyle 1985 市場微結構與資訊不對稱、Amihud 2002 非流動性溢價、Pastor & Stambaugh 流動性風險、Brunnermeier & Pedersen 融資流動性螺旋、Lo & MacKinlay 變異數比檢定、Potters & Bouchaud 波動率叢聚、Frazzini & Pedersen Betting Against Beta、Barber & Odean 散戶注意力效應、Lou et al. 2019 隔夜報酬異象、Moreira & Muir 2017 波動度目標化等）中，挑選出 **4 則與下列已讀清單完全不重複** 的經典理論或策略，整理成精煉實戰筆記。
 
 【已讀文獻清單（嚴禁重複，包含任何相同作者與年份）】：
 {past_text}
@@ -630,8 +661,8 @@ def check_parameter_robustness(df, expr, direction, hold_days, is_futures=False,
         ret_col = "intraday_0915_1330_pts"
     else:
         ret_col = f"fwd_{hold_days}d_pts" if is_futures else f"fwd_{hold_days}d_oc"
-    cost = 3.0 if is_futures else 0.25
-    stop_cap = -250.0 if is_futures else -5.0
+    cost = 6.0 if is_futures else 0.25
+    stop_cap = -350.0 if is_futures else -5.0
 
     results = []
     for label, scale in [("放寬/縮減20%(0.8x)", 0.8), ("放大20%(1.2x)", 1.2)]:
@@ -794,12 +825,12 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     use_intraday_1m = (not is_swing) and has_1m and ("intraday_0915_1330_pts" in df.columns)
 
     role_desc = (
-        "「台指期波段放空避險策略（direction 必須為 short，持有 3 或 5 個交易日）」"
+        "「台指期日盤＋夜盤全天候波段放空策略（direction 必須為 short，持有 3 或 5 個完整交易日）」"
         if is_swing
         else (
             "「台指期日內放空當沖策略（direction 必須為 short，09:15 進場、13:30 平倉）」"
             if use_intraday_1m
-            else "「台指期極短線放空策略（direction 必須為 short，持有 1 個交易日）」"
+            else "「台指期日盤＋夜盤全天候極短線放空策略（direction 必須為 short，持有 1 個完整交易日）」"
         )
     )
     hold_rule = "3 或 5" if is_swing else "1"
@@ -819,8 +850,8 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【可用特徵欄位】：
-- 期貨價格動能：ret_1d, ret_3d, gap_pct, body_pts, body_pct, range_pts, range_pct, upper_shadow_pts, atr5_pct
+【可用特徵欄位（已整合夜盤＋日盤全天候行情）】：
+- 期貨價格動能：ret_1d, ret_3d, gap_pct, night_ret_pct, body_pts, body_pct, range_pts, range_pct, upper_shadow_pts, atr3_pts, atr5_pct
 - 均線乖離：bias_ma5, bias_ma20
 - 量能倍數：vr1, vr5
 - 現貨三大法人(億元)：foreign_yi, trust_yi, foreign_3d_yi
@@ -834,7 +865,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
   "direction": "short",
   "hold_days": {hold_rule},
   "cited_theory": "引用的經典理論名稱",
-  "hypothesis": "一句話說明背後的空方不對稱微結構或法人籌碼假說（45字內）",
+  "hypothesis": "一句話說明背後的空方不對稱微結構、夜盤跳空或法人籌碼假說（45字內）",
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
   "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= =="
@@ -862,7 +893,13 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 feedback_note = "⚠️ 有效出場樣本不足 120 次，請放寬條件。"
                 continue
 
-            trades["net_pts"] = (-trades[pts_col] - 3.0).clip(lower=-150.0)
+            # 動態 ATR3 硬停損上限（波段上限 600 點、短線上限 500 點）
+            sl_cap = 600.0 if is_swing else 500.0
+            sl_mult = 0.8 if is_swing else 0.6
+            dyn_sl = (trades["atr3_pts"] * sl_mult).clip(lower=80.0, upper=sl_cap)
+            raw_pts = -trades[pts_col] - 6.0
+            trades["net_pts"] = np.maximum(raw_pts, -dyn_sl - 6.0)
+
             daily_pts = trades.set_index("date")["net_pts"]
             max_dd_pts, worst_trade_pts, pf_val, sharpe_val, payoff_val = calc_risk_metrics(daily_pts, all_dates)
             robustness_text = check_parameter_robustness(
@@ -882,7 +919,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 total_val=total_pts, max_dd=max_dd_pts
             )
 
-            hold_label = "日內09:15-13:30" if use_intraday_1m else f"抱{hold_days}日"
+            hold_label = "日內09:15-13:30" if use_intraday_1m else f"日夜盤抱{hold_days}日"
             lesson_prompt = f"""
 {profile_text}
 台指期放空策略「{idea['name']}」({idea['hypothesis']})，週期：{hold_label}。
@@ -891,7 +928,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
 """
             lesson_res = call_gemini_json(lesson_prompt)
-            deep_lesson = str(lesson_res.get("deep_lesson", "台指期空方5年高頻樣本驗證完畢，持續觀察不對稱波動與賺賠比。")).strip()
+            deep_lesson = str(lesson_res.get("deep_lesson", "台指期日夜盤全天候空方樣本驗證完畢，持續觀察動態ATR風控與賺賠比。")).strip()
 
             return {
                 "type": "futures",
@@ -928,6 +965,101 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     return None
 
 
+def evolve_existing_production_strategy(stock_df, futures_df, past_experiments, past_literature, profile_text, today_str):
+    """每天挑選 1 支現有主力策略，針對其虧損樣本提出 1 個具體優化濾網並實際回測驗證"""
+    prod_list = [x for x in past_experiments if x.get("tier") == "production" and x.get("pandas_expr")]
+    if not prod_list:
+        return None
+
+    target = prod_list[len(past_experiments) % len(prod_list)]
+    is_fut = target.get("type") == "futures"
+    df = futures_df if is_fut else stock_df
+    if df is None or df.empty:
+        return None
+
+    lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in past_literature[-9:]])
+    prompt = f"""
+{profile_text}
+
+請針對我們目前正在實戰的正式定案主力策略進行「虧損交易屍檢與結構優化」：
+【目標主力策略】：{target.get('name')}
+【目前條件式】：{target.get('pandas_expr')}
+【目前 5 年績效】：勝率 {target.get('win_rate')}%｜賺賠比 {target.get('payoff_ratio')}:1｜夏普 {target.get('sharpe')}｜MDD {target.get('max_dd')}
+
+【可用經典理論靈感】：
+{lit_context}
+
+請結合上述經典金融理論，提出 **1 個具體的濾網優化或出場改進條件**，寫成新的 `pandas_expr`（必須在原條件基礎上加上更精準的籌碼、波動度 ATR、夜盤動能或均線過濾，嚴禁修改欄位名稱）。
+可用欄位：{"ret_1d, ret_3d, gap_pct, night_ret_pct, body_pct, range_pct, bias_ma5, bias_ma20, vr1, vr5, atr3_pts, atr5_pct, foreign_yi, trust_yi, foreign_3d_yi" if is_fut else "ret_1d, ret_3d, ret_5d, bias_ma5, bias_ma20, bias_ma60, vr1, vr5, vr20, dist_high20, foreign_lots, trust_lots, trust_3d_lots, foreign_3d_lots, is_limit_up, prev_limit_up, upper_shadow_ratio, vol_contraction_3d"}
+
+請嚴格輸出 JSON：
+{{
+  "opt_name": "優化版策略名稱（含原策略名與版本號，20字內）",
+  "opt_theory": "引用的金融理論依據",
+  "opt_rationale": "為何這個新濾網能過濾掉原策略的虧損陷阱（60字內）",
+  "pandas_expr": "優化後的完整 Pandas 布林運算式"
+}}
+"""
+    try:
+        idea = call_gemini_json(prompt)
+        new_expr = str(idea.get("pandas_expr", "")).strip()
+        mask = safe_eval_condition(df, new_expr)
+        hold_days = int(target.get("hold_days", 3 if is_fut else 5))
+        if hold_days not in (1, 3, 5):
+            hold_days = 3 if is_fut else 5
+        ret_col = f"fwd_{hold_days}d_pts" if is_fut else f"fwd_{hold_days}d_oc"
+        sub = df[mask].dropna(subset=[ret_col]).copy()
+        if len(sub) < 40:
+            return None
+
+        is_short = target.get("direction") == "放空"
+        all_dates = sorted(df["date"].unique().tolist())
+        if is_fut:
+            dyn_sl = (sub["atr3_pts"] * 0.7).clip(lower=80.0, upper=600.0)
+            raw_pts = (-sub[ret_col] if is_short else sub[ret_col]) - 6.0
+            sub["net"] = np.maximum(raw_pts, -dyn_sl - 6.0)
+            s_series = sub.set_index("date")["net"]
+            mdd, worst, pf, sharpe, payoff = calc_risk_metrics(s_series, all_dates)
+            wr = round(float((sub["net"] > 0).mean() * 100), 1)
+            avg_v = round(float(sub["net"].mean()), 1)
+        else:
+            sub["net"] = ((-sub[ret_col] if is_short else sub[ret_col]) - 0.25).clip(lower=-4.5)
+            daily_s = sub.groupby("date")["net"].mean().sort_index()
+            mdd, worst, pf, sharpe, payoff = calc_risk_metrics(daily_s, all_dates)
+            wr = round(float((sub["net"] > 0).mean() * 100), 1)
+            avg_v = round(float(sub["net"].mean()), 2)
+
+        return {
+            "date": today_str,
+            "type": target.get("type"),
+            "subtype": target.get("subtype", "主力進化優化"),
+            "version": "v-opt",
+            "family_id": target.get("family_id", target.get("name")),
+            "name": idea["opt_name"],
+            "direction": target.get("direction"),
+            "hold_days": hold_days,
+            "cited_theory": idea.get("opt_theory", ""),
+            "hypothesis": idea.get("opt_rationale", ""),
+            "condition_desc": f"基於【{target.get('name')}】新增濾網優化",
+            "delta_note": f"原版夏普 {target.get('sharpe')} ➔ 優化版夏普 {sharpe}｜勝率 {target.get('win_rate')}% ➔ {wr}%｜賺賠比 {target.get('payoff_ratio')}:1 ➔ {payoff}:1",
+            "pandas_expr": new_expr,
+            "trades": int(len(sub)),
+            "win_rate": wr,
+            "payoff_ratio": payoff,
+            "avg_ret": avg_v,
+            "avg_pts": avg_v if is_fut else None,
+            "max_dd": int(round(mdd)) if is_fut else round(mdd, 1),
+            "profit_factor": pf,
+            "sharpe": sharpe,
+            "passed": sharpe > float(target.get("sharpe", 0)),
+            "tier": "passed" if sharpe > float(target.get("sharpe", 0)) else "review",
+            "lesson": f"【每日主力屍檢優化】針對「{target.get('name')}」套用「{idea.get('opt_theory')}」濾網後，夏普值由 {target.get('sharpe')} 變化為 {sharpe}，賺賠比由 {target.get('payoff_ratio')}:1 變化為 {payoff}:1。"
+        }
+    except Exception as e:
+        print(f"⚠️ 主力策略優化實驗跳過: {e}")
+        return None
+
+
 def send_telegram_text(msg_text, label="日報"):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         print(f"⚠️ 未設定 Telegram Token 或 Chat ID，跳過推播 [{label}]。")
@@ -936,11 +1068,15 @@ def send_telegram_text(msg_text, label="日報"):
     safe_html = (
         msg_text.replace("<b>", "__B_OPEN__")
         .replace("</b>", "__B_CLOSE__")
+        .replace("<code>", "__C_OPEN__")
+        .replace("</code>", "__C_CLOSE__")
         .replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace("__B_OPEN__", "<b>")
         .replace("__B_CLOSE__", "</b>")
+        .replace("__C_OPEN__", "<code>")
+        .replace("__C_CLOSE__", "</code>")
     )
     for chunk in [safe_html[i:i + 3800] for i in range(0, len(safe_html), 3800)]:
         payload = {
@@ -957,7 +1093,11 @@ def send_telegram_text(msg_text, label="日報"):
                     sent = True
                     break
                 if r.status_code == 400 and "parse entities" in r.text:
-                    plain_text = chunk.replace("<b>", "").replace("</b>", "").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                    plain_text = (
+                        chunk.replace("<b>", "").replace("</b>", "")
+                        .replace("<code>", "").replace("</code>", "")
+                        .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                    )
                     r2 = requests.post(url, json={"chat_id": TG_CHAT_ID, "text": plain_text, "disable_web_page_preview": True}, timeout=20)
                     if r2.status_code == 200:
                         sent = True
@@ -1026,14 +1166,14 @@ def send_daily_report(today_str, total_exp_cnt, total_lit_cnt, lit_items, stock_
 
     if fut_swing_res or fut_short_res:
         f_lines = [
-            f"⚡ <b>AI 策略研發實驗室日報（{today_str}｜2/2 台指期空方避險雙策略篇）</b>",
+            f"⚡ <b>AI 策略研發實驗室日報（{today_str}｜2/2 台指期日夜盤空方雙策略篇）</b>",
             "━━━━━━━━━━━━━━━━━━"
         ]
         if fut_swing_res:
-            f_lines.extend(format_futures_card(fut_swing_res, "🌊 <b>【台指期波段放空】"))
+            f_lines.extend(format_futures_card(fut_swing_res, "🌊 <b>【台指期日夜盤波段放空】"))
             f_lines.append("━━━━━━━━━━━━━━━━━━")
         if fut_short_res:
-            f_lines.extend(format_futures_card(fut_short_res, "⚡ <b>【台指期短線放空】"))
+            f_lines.extend(format_futures_card(fut_short_res, "⚡ <b>【台指期日夜盤短線放空】"))
         send_telegram_text("\n".join(f_lines), label="每日台指期空方雙策略日報")
 
 
@@ -1042,7 +1182,7 @@ def run_daily():
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print(f"🚀 啟動每日 AI 三策略研發實驗室 ({today_str}｜增量快取＋斷點即時存檔版)...")
+    print(f"🚀 啟動每日 AI 四任務策略研發實驗室 ({today_str}｜含日夜盤全天候＋現有主力屍檢進化)...")
     profile_text = load_researcher_profile()
     history = load_history()
     past_experiments = history.get("experiments", [])
@@ -1057,9 +1197,9 @@ def run_daily():
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["literature"] = past_literature
     save_history(history)
-    print(f"📖 今日完成研讀 {len(new_lit)} 則新經典量化文獻（累計 {len(past_literature)} 篇，已斷點存檔）")
+    print(f"📖 [1/4 經典文獻] 完成研讀 {len(new_lit)} 則新經典量化文獻（累計 {len(past_literature)} 篇）")
 
-    # 步驟 2：個股實驗並立即斷點存檔（單項 API 滿載時優雅跳過，不影響整體提交）
+    # 步驟 2：個股新假說實驗並立即斷點存檔
     universe = get_stock_universe()
     stock_df = build_stock_dataset(universe, start_5y, today_str)
     stock_res = None
@@ -1073,11 +1213,11 @@ def run_daily():
                 history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
                 history["experiments"] = past_experiments
                 save_history(history)
-                print(f"📈 [1/3 個股實驗完成] {stock_res['name']} | {stock_res['tier_label']}")
+                print(f"📈 [2/4 個股新實驗] {stock_res['name']} | {stock_res['tier_label']}")
         except Exception as e:
             print(f"⚠️ 個股實驗暫時跳過（API 忙碌或異常）：{e}")
 
-    # 步驟 3：台指期波段與短線放空實驗並立即斷點存檔
+    # 步驟 3：台指期日盤＋夜盤波段與短線放空新假說實驗
     futures_df, has_1m = build_futures_dataset(start_5y, today_str)
     fut_swing_res = None
     fut_short_res = None
@@ -1093,7 +1233,7 @@ def run_daily():
                 history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
                 history["experiments"] = past_experiments
                 save_history(history)
-                print(f"🌊 [2/3 台指期波段放空完成] {fut_swing_res['name']} | {fut_swing_res['tier_label']}")
+                print(f"🌊 [3/4 台指期日夜盤波段放空] {fut_swing_res['name']} | {fut_swing_res['tier_label']}")
         except Exception as e:
             print(f"⚠️ 台指期波段實驗暫時跳過（API 忙碌或異常）：{e}")
 
@@ -1107,9 +1247,29 @@ def run_daily():
                 history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
                 history["experiments"] = past_experiments
                 save_history(history)
-                print(f"⚡ [3/3 台指期短線放空完成] {fut_short_res['name']} | {fut_short_res['tier_label']}")
+                print(f"⚡ [3/4 台指期日夜盤短線放空] {fut_short_res['name']} | {fut_short_res['tier_label']}")
         except Exception as e:
             print(f"⚠️ 台指期短線實驗暫時跳過（API 忙碌或異常）：{e}")
+
+    # 步驟 4：每日既有主力策略虧損屍檢與進化回測
+    opt_res = evolve_existing_production_strategy(
+        stock_df, futures_df, past_experiments, past_literature, profile_text, today_str
+    )
+    if opt_res:
+        past_experiments.append(opt_res)
+        history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+        history["experiments"] = past_experiments
+        save_history(history)
+        print(f"🧬 [4/4 現有主力屍檢優化] {opt_res['name']} | {opt_res['delta_note']}")
+        send_telegram_text(
+            f"🧬 <b>【每日既有主力策略進化優化報告】</b>（{today_str}）\n"
+            f"🎯 優化標的：<b>{opt_res['name']}</b>\n"
+            f"🏛️ 融入理論：{opt_res['cited_theory']}\n"
+            f"💡 改進邏輯：{opt_res['hypothesis']}\n"
+            f"📊 5年對比：<b>{opt_res['delta_note']}</b>\n"
+            f"🔍 新條件式：<code>{opt_res['pandas_expr']}</code>",
+            label="每日主力優化報告"
+        )
 
     if new_lit or stock_res or fut_swing_res or fut_short_res:
         send_daily_report(
