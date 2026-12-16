@@ -6,7 +6,7 @@ on:
       script_target:
         description: '選擇要執行的量化回測腳本'
         required: true
-        default: 'sync_7_prod'
+        default: 'tx_1m_trailing'
         type: choice
         options:
           - tx_1m_trailing
@@ -43,7 +43,9 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
         run: |
-          if [ "${{ github.event.inputs.script_target }}" = "sync_7_prod" ]; then
+          if [ "${{ github.event.inputs.script_target }}" = "tx_1m_trailing" ]; then
+            python -u scripts/backtest_tx_1m_trailing.py
+          elif [ "${{ github.event.inputs.script_target }}" = "sync_7_prod" ]; then
             python -u scripts/sync_production_vault.py
           elif [ "${{ github.event.inputs.script_target }}" = "regime" ]; then
             python -u scripts/backtest_market_regime.py
