@@ -68,6 +68,17 @@ def load_tx_1m_dataframe():
     df["trade_date"] = dt_series.dt.strftime("%Y-%m-%d")
     df["hhmm"] = dt_series.dt.hour * 100 + dt_series.dt.minute
     df = df.sort_values("dt").drop_duplicates("dt").reset_index(drop=True)
+    print(f"🔎 [診斷] 原始欄位: {list(df.columns)}")
+    print(f"🔎 [診斷] 時間範圍: {df['dt'].min()} ~ {df['dt'].max()} | 總筆數: {len(df):,}")
+    reg_cnt = int(((df["hhmm"] >= 845) & (df["hhmm"] <= 1345)).sum())
+    utc_cnt = int(((df["hhmm"] >= 45) & (df["hhmm"] <= 545)).sum())
+    print(f"🔎 [診斷] hhmm 0845~1345 筆數: {reg_cnt:,} | 0045~0545 筆數(疑似UTC): {utc_cnt:,}")
+    if reg_cnt == 0 and utc_cnt > 0:
+        print("🛠️ 偵測到 UTC 時間，自動 +8 小時轉換為台灣時間...")
+        df["dt"] = df["dt"] + pd.Timedelta(hours=8)
+        df["trade_date"] = df["dt"].dt.strftime("%Y-%m-%d")
+        df["hhmm"] = df["dt"].dt.hour * 100 + df["dt"].dt.minute
+    print(f"🔎 [診斷] volume 最大值: {df['volume'].max()} | 平均: {df['volume'].mean():.1f}")
     return df
 
 
