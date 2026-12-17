@@ -1,0 +1,45 @@
+name: Backfill TX 1m 5Y Data
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pandas pyarrow requests
+
+      - name: Run TX 1m Backfill Script
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: python scripts/backfill_tx_1m_5y.py
+
+      - name: Commit and Push Parquet
+        run: |
+          if [ -f data/tx_1m_5y.parquet ]; then
+            ls -lh data/tx_1m_5y.parquet
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/tx_1m_5y.parquet
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: backfill TX 1m parquet data"
+              git pull --rebase --autostash
+              git push
+            else
+              echo "No new changes to commit."
+            fi
+          fi
