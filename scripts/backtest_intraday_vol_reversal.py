@@ -343,6 +343,7 @@ def main():
         return
 
     daily_map = build_daily_atr_and_prev_levels(df_1m)
+    print(f"🔎 [診斷] 有效交易日數: {len(daily_map)} | 前 1 筆日資訊: {next(iter(daily_map.items())) if daily_map else '空'}")  # ← 加在這裡
 
     # 基準組（6點交易成本）
     base_trades = simulate_intraday_vol_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0)
