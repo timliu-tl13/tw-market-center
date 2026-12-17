@@ -1,49 +1,49 @@
 {
-  "updated_at": "2026-12-16 12:35",
+  "updated_at": "2026-12-17 08:05",
   "latest": {
-    "date": "2026-12-15",
-    "score": 3,
+    "date": "2026-12-16",
+    "score": 5,
     "max_score": 16,
-    "label": "0~4分｜🔴系統性空頭防禦期",
-    "target_exposure_pct": 45,
+    "label": "5~8分｜🟠分歧警戒/拉積盤",
+    "target_exposure_pct": 75,
     "breakdown": {
       "1_taiex_trend": 0,
       "2_tpex_trend": 0,
       "3_us_tech_sox_ixic": 0,
       "4_market_breadth": 0,
-      "5_volume_price_health": 1,
+      "5_volume_price_health": 2,
       "6_spot_inst": 0,
-      "7_futures_oi_basis": 1,
+      "7_futures_oi_basis": 2,
       "8_option_pc_margin": 1
     }
   },
   "backtest_table": [
     {
       "regime": "13~16分｜🟢強勢共振主升段",
-      "days": 235,
+      "days": 239,
       "target_exposure_pct": 160,
-      "win_rate_5d": 62.6,
-      "avg_ret_5d": 0.72,
-      "win_rate_20d": 71.1,
-      "avg_ret_20d": 2.49
+      "win_rate_5d": 62.3,
+      "avg_ret_5d": 0.68,
+      "win_rate_20d": 70.3,
+      "avg_ret_20d": 2.41
     },
     {
       "regime": "9~12分｜🟡健康多頭輪動盤",
-      "days": 524,
+      "days": 520,
       "target_exposure_pct": 110,
       "win_rate_5d": 59.4,
-      "avg_ret_5d": 0.55,
-      "win_rate_20d": 61.5,
-      "avg_ret_20d": 1.65
+      "avg_ret_5d": 0.56,
+      "win_rate_20d": 61.7,
+      "avg_ret_20d": 1.68
     },
     {
       "regime": "5~8分｜🟠分歧警戒/拉積盤",
-      "days": 347,
+      "days": 348,
       "target_exposure_pct": 75,
-      "win_rate_5d": 51.3,
-      "avg_ret_5d": -0.13,
-      "win_rate_20d": 55.6,
-      "avg_ret_20d": 0.46
+      "win_rate_5d": 51.1,
+      "avg_ret_5d": -0.15,
+      "win_rate_20d": 55.5,
+      "avg_ret_20d": 0.44
     },
     {
       "regime": "0~4分｜🔴系統性空頭防禦期",
