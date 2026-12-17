@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+from bisect import bisect_left, bisect_right
 import numpy as np
 import pandas as pd
 from datetime import datetime, timedelta
@@ -20,6 +21,7 @@ TMF_POINT_VALUE = 10            # 微台指每點 10 元
 STOCK_ALLOC_NTD = 200_000       # 個股每檔配置 20 萬（最多 5 檔 = 100 萬）
 N_SIMULATIONS = 5000            # 蒙地卡羅平行宇宙模擬次數
 CERT_REPORT_PATH = "public/strategy_certification_report.json"
+PARQUET_1M_PATH = "data/tx_1m_5y.parquet"
 
 # 台灣歷史黑天鵝極端崩盤與高波動事件區間
 CRISIS_WINDOWS = [
@@ -117,10 +119,92 @@ def load_5y_tx_full_session(start_str, end_str):
     return tx
 
 
-def extract_futures_trades(tx, param_mult=1.0, cost_pts=6.0):
-    """支援參數倍數擾動（param_mult）與成本壓力倍增（cost_pts）之期貨回測器"""
+def load_tx_1m_session_map(tx_dates):
+    """載入 data/tx_1m_5y.parquet，鎖定主力合約並依夜盤/日盤歸戶成 {sess_date: (o, h, l, c)}"""
+    if not os.path.exists(PARQUET_1M_PATH):
+        print(f"⚠️ 找不到 {PARQUET_1M_PATH}，台指期將暫用兩段式 OHLC 模擬。")
+        return {}
+
+    df = pd.read_parquet(PARQUET_1M_PATH)
+    if df.empty:
+        return {}
+
+    col_map = {}
+    if "max" in df.columns and "high" not in df.columns:
+        col_map["max"] = "high"
+    if "min" in df.columns and "low" not in df.columns:
+        col_map["min"] = "low"
+    if col_map:
+        df = df.rename(columns=col_map)
+
+    for col in ["open", "high", "low", "close", "volume"]:
+        df[col] = df[col].apply(sfloat) if col in df.columns else 0.0
+
+    df = df[df["close"] > 0].copy()
+    if "minute" in df.columns:
+        dt_series = pd.to_datetime(
+            df["date"].astype(str).str.slice(0, 10) + " " + df["minute"].astype(str).str.strip(),
+            errors="coerce"
+        )
+    else:
+        dt_series = pd.to_datetime(df["date"], errors="coerce")
+
+    df["dt"] = dt_series
+    df = df.dropna(subset=["dt"]).copy()
+    df["trade_date"] = df["dt"].dt.strftime("%Y-%m-%d")
+    df["hhmm"] = df["dt"].dt.hour * 100 + df["dt"].dt.minute
+
+    reg_cnt = int(((df["hhmm"] >= 845) & (df["hhmm"] <= 1345)).sum())
+    utc_cnt = int(((df["hhmm"] >= 45) & (df["hhmm"] <= 545)).sum())
+    if reg_cnt == 0 and utc_cnt > 0:
+        df["dt"] = df["dt"] + pd.Timedelta(hours=8)
+        df["trade_date"] = df["dt"].dt.strftime("%Y-%m-%d")
+        df["hhmm"] = df["dt"].dt.hour * 100 + df["dt"].dt.minute
+
+    if "contract_date" in df.columns:
+        vol_by_c = df.groupby(["trade_date", "contract_date"])["volume"].sum().reset_index()
+        main_c = (
+            vol_by_c.sort_values(["trade_date", "volume"], ascending=[True, False])
+            .drop_duplicates("trade_date")[["trade_date", "contract_date"]]
+        )
+        df = df.merge(main_c, on=["trade_date", "contract_date"], how="inner")
+
+    df = df.sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
+
+    # 將每根 1 分 K 歸戶到對應的台指期交易日（夜盤歸下一交易日）
+    sorted_dates = sorted(str(d) for d in tx_dates)
+    n_dates = len(sorted_dates)
+
+    def _map_sess(td, hhmm):
+        if hhmm >= 1500:
+            idx = bisect_right(sorted_dates, td)
+            return sorted_dates[idx] if idx < n_dates else None
+        elif hhmm <= 500:
+            idx = bisect_left(sorted_dates, td)
+            return sorted_dates[idx] if idx < n_dates else None
+        else:
+            return td
+
+    df["sess_date"] = [_map_sess(td, hm) for td, hm in zip(df["trade_date"], df["hhmm"])]
+    df = df.dropna(subset=["sess_date"]).copy()
+
+    sess_map = {}
+    for sd, grp in df.groupby("sess_date", sort=False):
+        sess_map[sd] = (
+            grp["open"].to_numpy(dtype=float),
+            grp["high"].to_numpy(dtype=float),
+            grp["low"].to_numpy(dtype=float),
+            grp["close"].to_numpy(dtype=float),
+        )
+    print(f"✅ 已載入 1 分 K 交易日映射：{len(sess_map)} 個完整日夜盤（區間 {df['trade_date'].min()} ~ {df['trade_date'].max()}）")
+    return sess_map
+
+
+def extract_futures_trades(tx, sess_1m_map=None, param_mult=1.0, cost_pts=6.0):
+    """支援 1 分 K 逐根停損/移動停利（含參數擾動與成本壓力倍增）之期貨回測器"""
     risk_budget_ntd = ACCOUNT_EQUITY * RISK_PER_TRADE_PCT
     trades = {"S6": [], "S7": [], "S8": [], "S9": []}
+    used_1m_cnt, fallback_ohlc_cnt = 0, 0
 
     for i in range(25, len(tx) - 4):
         r = tx.iloc[i]
@@ -151,49 +235,89 @@ def extract_futures_trades(tx, param_mult=1.0, cost_pts=6.0):
             triggered.append(("S9", 1, 3, sl, None, atr3 * 1.40 * param_mult, atr3 * 0.70 * param_mult))
 
         for sid, direction, hold_d, init_sl, be_t, tr_t, tr_b in triggered:
-            entry_p = float(tx.iloc[i + 1]["open"])
+            first_d_str = str(tx.iloc[i + 1]["date"])
+            first_1m = sess_1m_map.get(first_d_str) if sess_1m_map else None
+            entry_p = float(first_1m[0][0]) if (first_1m is not None and len(first_1m[0]) > 0) else float(tx.iloc[i + 1]["open"])
             cur_sl = init_sl
             best_p = 0.0
             exit_raw = None
+            last_close = float(tx.iloc[i + hold_d]["close"])
+            used_any_1m = False
 
             for step in range(1, hold_d + 1):
                 day_r = tx.iloc[i + step]
-                for s_o, s_hi, s_lo in [
-                    (day_r["night_open"], day_r["night_max"], day_r["night_min"]),
-                    (day_r["day_open"], day_r["day_max"], day_r["day_min"])
-                ]:
-                    open_pnl = (s_o - entry_p) * direction
-                    if open_pnl <= -cur_sl:
-                        exit_raw = open_pnl
-                        break
-                    worst_pnl = (s_lo - entry_p) * direction if direction == 1 else (entry_p - s_hi)
-                    best_pnl = (s_hi - entry_p) * direction if direction == 1 else (entry_p - s_lo)
-                    if worst_pnl <= -cur_sl:
-                        exit_raw = -cur_sl
-                        break
-                    best_p = max(best_p, best_pnl)
-                    if be_t is not None and best_p >= be_t:
-                        cur_sl = min(cur_sl, -20.0)
-                    if tr_t is not None and tr_b is not None and best_p >= tr_t:
-                        eff_back = tr_b
-                        if direction == -1 and best_p >= atr3 * 1.5:
-                            eff_back = min(eff_back, atr3 * 0.35)
-                        cur_sl = min(cur_sl, -(best_p - eff_back))
+                d_str = str(day_r["date"])
+                bars_1m = sess_1m_map.get(d_str) if sess_1m_map else None
+
+                if bars_1m is not None and len(bars_1m[0]) > 0:
+                    used_any_1m = True
+                    o_arr, h_arr, l_arr, c_arr = bars_1m
+                    last_close = float(c_arr[-1])
+                    for k in range(len(o_arr)):
+                        s_o, s_hi, s_lo = float(o_arr[k]), float(h_arr[k]), float(l_arr[k])
+                        open_pnl = (s_o - entry_p) * direction
+                        if open_pnl <= -cur_sl:
+                            exit_raw = open_pnl
+                            break
+                        worst_pnl = (s_lo - entry_p) if direction == 1 else (entry_p - s_hi)
+                        best_pnl = (s_hi - entry_p) if direction == 1 else (entry_p - s_lo)
+                        if worst_pnl <= -cur_sl:
+                            exit_raw = -cur_sl
+                            break
+                        if best_pnl > best_p:
+                            best_p = best_pnl
+                        if be_t is not None and best_p >= be_t:
+                            cur_sl = min(cur_sl, -20.0)
+                        if tr_t is not None and tr_b is not None and best_p >= tr_t:
+                            eff_back = tr_b
+                            if direction == -1 and best_p >= atr3 * 1.5:
+                                eff_back = min(eff_back, atr3 * 0.35)
+                            cur_sl = min(cur_sl, -(best_p - eff_back))
+                else:
+                    # 單日無 1 分 K 時自動退回原本兩段式 OHLC
+                    for s_o, s_hi, s_lo in [
+                        (day_r["night_open"], day_r["night_max"], day_r["night_min"]),
+                        (day_r["day_open"], day_r["day_max"], day_r["day_min"])
+                    ]:
+                        open_pnl = (s_o - entry_p) * direction
+                        if open_pnl <= -cur_sl:
+                            exit_raw = open_pnl
+                            break
+                        worst_pnl = (s_lo - entry_p) if direction == 1 else (entry_p - s_hi)
+                        best_pnl = (s_hi - entry_p) if direction == 1 else (entry_p - s_lo)
+                        if worst_pnl <= -cur_sl:
+                            exit_raw = -cur_sl
+                            break
+                        best_p = max(best_p, best_pnl)
+                        if be_t is not None and best_p >= be_t:
+                            cur_sl = min(cur_sl, -20.0)
+                        if tr_t is not None and tr_b is not None and best_p >= tr_t:
+                            eff_back = tr_b
+                            if direction == -1 and best_p >= atr3 * 1.5:
+                                eff_back = min(eff_back, atr3 * 0.35)
+                            cur_sl = min(cur_sl, -(best_p - eff_back))
                 if exit_raw is not None:
                     break
 
+            if used_any_1m:
+                used_1m_cnt += 1
+            else:
+                fallback_ohlc_cnt += 1
+
             if exit_raw is None:
-                exit_raw = (float(tx.iloc[i + hold_d]["close"]) - entry_p) * direction
+                exit_raw = (last_close - entry_p) * direction
 
             net_pts = exit_raw - cost_pts
             lots = max(1, int(risk_budget_ntd // (init_sl * TMF_POINT_VALUE)))
             pnl_ntd = net_pts * TMF_POINT_VALUE * lots
             trades[sid].append({
-                "date": str(tx.iloc[i + 1]["date"]),
+                "date": first_d_str,
                 "pnl_ntd": pnl_ntd,
                 "pts": net_pts
             })
 
+    if param_mult == 1.0 and cost_pts == 6.0:
+        print(f"🔎 [診斷] 期貨基準組撮合明細：1分K逐根 {used_1m_cnt} 筆｜OHLC備援 {fallback_ohlc_cnt} 筆")
     return trades
 
 
@@ -411,17 +535,18 @@ def main():
     print(f"🛡️ 啟動【正式上線策略庫・機構級五關極端壓力認證引擎】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     tx = load_5y_tx_full_session(start_str, end_str)
+    sess_1m_map = load_tx_1m_session_map(tx["date"].tolist())
     tx_regime_map = dict(zip(tx["date"], tx["regime_bull"]))
     universe = get_stock_universe()
     stock_dfs = preload_stock_data(universe, tx_regime_map, start_str, end_str)
 
     # 1. 基準組（1.0x 參數，標準成本）
-    base_fut = extract_futures_trades(tx, param_mult=1.0, cost_pts=6.0)
+    base_fut = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=1.0, cost_pts=6.0)
     base_stk = extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.25)
     base_all = {**base_stk, **base_fut}
 
     # 2. 成本翻倍組（期貨 14 點、個股 0.55%，供關卡 4 使用）
-    deg_fut = extract_futures_trades(tx, param_mult=1.0, cost_pts=14.0)
+    deg_fut = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=1.0, cost_pts=14.0)
     deg_stk = extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.55)
     deg_all = {**deg_stk, **deg_fut}
 
@@ -429,7 +554,7 @@ def main():
     neighbor_mults = [0.75, 0.85, 1.15, 1.25]
     neighbor_runs = []
     for m in neighbor_mults:
-        nf = extract_futures_trades(tx, param_mult=m, cost_pts=6.0)
+        nf = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=m, cost_pts=6.0)
         ns = extract_stock_trades(stock_dfs, param_mult=m, cost_pct=0.25)
         neighbor_runs.append({**ns, **nf})
 
@@ -447,7 +572,7 @@ def main():
 
     report_lines = [
         "🛡️ <b>【正式上線策略庫・機構級五關極端壓力認證】</b>",
-        "（關卡：①蒙地卡羅 ②歷史崩盤 ③參數高原 ④成本翻倍拔Top5% ⑤近一年盲測）",
+        "（期貨採 5 年 1 分 K 逐根撮合｜關卡：①蒙地卡羅 ②歷史崩盤 ③參數高原 ④成本翻倍拔Top5% ⑤近一年盲測）",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
