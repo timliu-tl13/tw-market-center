@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-17 12:59",
+  "updated_at": "2026-12-17 22:16",
   "experiments": [
     {
       "type": "stock",
@@ -1781,6 +1781,40 @@
       "tier_label": "✅ 建議上架觀察（4/5 達標：勝率≥48%、PF≥1.30、夏普≥0.85、期望值與MDD達標）",
       "lesson": "本策略核心在於驗證「流動性不對稱性」與「反射性理論」。不同於多頭的緩步推升，空方獲利源於價量失衡引發的恐慌連鎖。當外資現貨大賣導致買盤深度匱乏，夜盤弱反彈僅是缺乏支撐的虛假繁榮。開高誘多則利用「處置效應」吸引散戶接盤，一旦價格跌破支撐，便觸發流動性斷層與停損潮，形成非對稱暴跌。實測顯示，專注微結構缺陷而非單純指標反轉，能有效建立高賺賠比空方 Alpha，在市場最脆弱的節點精準放空。",
       "date": "2026-12-17"
+    },
+    {
+      "type": "stock",
+      "subtype": "個股短線/籌碼",
+      "years": 5,
+      "name": "訂單簿斷層脆弱性崩塌策",
+      "direction": "放空",
+      "hold_days": 1,
+      "cited_theory": "Biais et al. (1995) 訂單簿動態與空洞",
+      "hypothesis": "當法人集體撤出且波動能量（Range * Volume）異動爆發，訂單簿深度瓦解將引發非線性崩跌。",
+      "condition_desc": "監控法人大額賣壓與波動加速度，於支撐臨界點且無強勢開高時放空，捕捉流動性黑洞。 ",
+      "param_rationale": "Inst_shock < -1.5 捕捉法人共識性撤離；Panic_z > 1.8 識別波動度與量能同步擴張的恐慌特徵；Dist_low20 < 2.5 錨定臨界點停損潮。",
+      "derived_features": [
+        "inst_shock = (foreign_lots + trust_lots).rolling(5).sum() / (foreign_lots + trust_lots).rolling(20).std().replace(0, np.nan)",
+        "panic_z = ((range_pct * vr1) - (range_pct * vr1).rolling(20).mean()) / (range_pct * vr1).rolling(20).std().replace(0, np.nan)"
+      ],
+      "robustness": "放寬/縮減20%(0.8x): 592筆/勝率48.6%/均-0.05%；放大20%(1.2x): 400筆/勝率46.8%/均-0.02%",
+      "pandas_expr": "(inst_shock < -1.5) & (panic_z > 1.8) & (dist_low20 < 2.5) & (bias_ma20 < 3.0) & (next_gap_pct <= 0.2) & (next_gap_pct >= -2.0)",
+      "trades": 509,
+      "active_days": 289,
+      "win_rate": 47.5,
+      "payoff_ratio": 1.06,
+      "avg_ret": -0.02,
+      "total_ret": -42.0,
+      "max_dd": 59.5,
+      "worst_trade": -5.0,
+      "profit_factor": 0.81,
+      "sharpe": -0.59,
+      "passed": false,
+      "tier": "rejected",
+      "score": 0,
+      "tier_label": "❌ 淘汰（0/5 達標）",
+      "lesson": "本策略實測結果顯示，單純依賴法人籌碼與訂單簿斷層作為空頭訊號，在台指期環境中極易陷入「流動性陷阱」。即便引用 Biais 的微結構理論，若忽視台股特有的高頻造市護盤與散戶逆向接盤特性，所謂的「非線性崩跌」往往轉化為多頭誘空的V轉陷阱。夏普值與MDD的慘敗證明，空方策略不能僅靠動量爆發，必須更細緻地刻畫「流動性枯竭後的連續性」而非瞬時衝擊。未來需導入更嚴格的波動率過濾與波動度歸一化權重，避免在低信噪比區間無效頻繁交易，回歸 3:1 賺賠比的紀律核心。",
+      "date": "2026-12-17"
     }
   ],
   "literature": [
@@ -1944,6 +1978,24 @@
       "title": "套利限制與資本約束 (Shleifer & Vishny, 1997)",
       "core_insight": "專業投資者因虧損面臨撤資壓力，被迫在價格最差時平倉，在空頭市場引發「資產拋售螺旋」的不對稱崩跌。",
       "tw_application": "監測投信高持股個股之淨值波動，當大盤跌破關鍵支撐，利用「多殺多」賣壓放空台指期，並以動態ATR設損。",
+      "date": "2026-12-17"
+    },
+    {
+      "title": "Lo/MacKinlay 變異數比檢定(1988)",
+      "core_insight": "證明價格非隨機走勢，短期具正相關或反轉特性。空方可利用高頻波動的均值回歸特性捕捉假突破。",
+      "tw_application": "監測台指期 1 分 K 偏離均線後的自相關反轉，於外資買盤竭盡後的假突破高點進行對沖放空。",
+      "date": "2026-12-17"
+    },
+    {
+      "title": "Potters/Bouchaud 波動率叢聚(2003)",
+      "core_insight": "波動度具持久性且下行衝擊強烈。當市場進入高波動區間，空方微結構常呈現非對稱的連鎖崩潰。",
+      "tw_application": "當夜盤 ATR 異常放大，利用波動率叢聚慣性，於日盤開盤急跌破線時動態加碼短線空單。",
+      "date": "2026-12-17"
+    },
+    {
+      "title": "Bali 等人 MAX 樂透效應(2011)",
+      "core_insight": "散戶偏好追逐極端正報酬的樂透特性，導致過度反應後的深度回撤，尤其在資訊不對稱的轉折高點。",
+      "tw_application": "識別台指期日內瞬間爆量急拉後的縮量停滯，利用散戶追高後的停損踩踏，捕捉急跌段 Alpha。",
       "date": "2026-12-17"
     }
   ]
