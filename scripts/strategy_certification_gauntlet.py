@@ -704,7 +704,7 @@ def main():
 
     os.makedirs(os.path.dirname(CERT_REPORT_PATH), exist_ok=True)
     with open(CERT_REPORT_PATH, "w", encoding="utf-8") as f:
-        json.dump(cert_json, f, ensure_ascii=False, indent=2)
+        json.dump(cert_json, f, ensure_ascii=False, indent=2, default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
 
     msg = "\n".join(report_lines)
     print(msg.replace("<b>", "").replace("</b>", ""))
