@@ -1,15 +1,16 @@
 {
-  "updated_at": "2026-12-17 10:35",
+  "updated_at": "2026-12-17 10:45",
+  "date_span": "2025-11-14 ~ 2026-12-10",
   "strategies": {
-    "VOL_A": {
-      "name": "🅰️ 日內恐慌竭盡 V 轉多（專吃殺千點爆量反轉）",
+    "VOL_A_V1": {
+      "name": "🅰️ V1 舊版 V 轉多",
       "trades": 8,
       "win_rate": 25.0,
       "pf": 0.6,
       "avg_pts": -66.5,
       "total_ntd": -21274,
       "pass_count": 1,
-      "tier": "⚠️ B級（留實驗室調整）",
+      "tier": "⚠️ B(1/5)",
       "details": {
         "mc": {
           "p95_mdd": 72251,
@@ -29,8 +30,8 @@
           "positive_ratio": 0.0
         },
         "degrade": {
-          "net_after_trim": 0,
-          "pf_after_trim": 0.0
+          "net_after_trim": -52520,
+          "pf_after_trim": 0.05
         },
         "recent_12m": {
           "recent_trades": 8,
@@ -39,15 +40,53 @@
         }
       }
     },
-    "VOL_B": {
-      "name": "🅱️ 波動爆發非對稱順勢空（Moreira/Muir 變形）",
+    "VOL_A_V2": {
+      "name": "🅰️ V2 W底+連5站VWAP多",
+      "trades": 12,
+      "win_rate": 50.0,
+      "pf": 1.52,
+      "avg_pts": 38.3,
+      "total_ntd": 25787,
+      "pass_count": 3,
+      "tier": "⚠️ B(3/5)",
+      "details": {
+        "mc": {
+          "p95_mdd": 63911,
+          "p99_mdd": 81862,
+          "p05_total": -50456,
+          "ruin_pct": 0.0
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 0,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 0
+          }
+        },
+        "plateau": {
+          "positive_ratio": 75.0
+        },
+        "degrade": {
+          "net_after_trim": -17770,
+          "pf_after_trim": 0.66
+        },
+        "recent_12m": {
+          "recent_trades": 11,
+          "recent_pnl": 27137,
+          "recent_wr": 54.5
+        }
+      }
+    },
+    "VOL_B_V1": {
+      "name": "🅱️ V1 舊版順勢空",
       "trades": 19,
       "win_rate": 36.8,
       "pf": 1.16,
       "avg_pts": 10.6,
       "total_ntd": 19670,
       "pass_count": 1,
-      "tier": "⚠️ B級（留實驗室調整）",
+      "tier": "⚠️ B(1/5)",
       "details": {
         "mc": {
           "p95_mdd": 122312,
@@ -74,6 +113,44 @@
           "recent_trades": 15,
           "recent_pnl": -4200,
           "recent_wr": 26.7
+        }
+      }
+    },
+    "VOL_B_V2": {
+      "name": "🅱️ V2 假跌破濾網+寬追蹤空",
+      "trades": 13,
+      "win_rate": 30.8,
+      "pf": 1.03,
+      "avg_pts": -1.0,
+      "total_ntd": 2130,
+      "pass_count": 1,
+      "tier": "⚠️ B(1/5)",
+      "details": {
+        "mc": {
+          "p95_mdd": 97475,
+          "p99_mdd": 115251,
+          "p05_total": -92185,
+          "ruin_pct": 0.0
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 0,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 0
+          }
+        },
+        "plateau": {
+          "positive_ratio": 50.0
+        },
+        "degrade": {
+          "net_after_trim": -59270,
+          "pf_after_trim": 0.27
+        },
+        "recent_12m": {
+          "recent_trades": 10,
+          "recent_pnl": -9200,
+          "recent_wr": 20.0
         }
       }
     }
