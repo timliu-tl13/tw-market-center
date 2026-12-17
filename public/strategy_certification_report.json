@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-17 11:57",
+  "updated_at": "2026-12-17 12:06",
   "strategies": {
     "S1": {
       "name": "① 隔日打黑K v5.0",
@@ -201,46 +201,6 @@
         }
       }
     },
-    "S6": {
-      "name": "⑥ 外資誘多波段空",
-      "pass_count": 1,
-      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
-      "gates": {
-        "mc": false,
-        "crisis": true,
-        "plateau": false,
-        "degrade": false,
-        "recent_12m": false
-      },
-      "details": {
-        "mc": {
-          "p95_mdd": 1037082,
-          "p99_mdd": 1238898,
-          "p05_total": -888755,
-          "ruin_pct": 99.78
-        },
-        "crisis": {
-          "worst_crisis_pnl": 0,
-          "windows": {
-            "2022升息空頭年": 140540,
-            "2024/08千點熔斷股災": 154280,
-            "2025/04關稅風暴急殺": 200120
-          }
-        },
-        "plateau": {
-          "positive_ratio": 0.0
-        },
-        "degrade": {
-          "net_after_trim": -1543786,
-          "pf_after_trim": 0.52
-        },
-        "recent_12m": {
-          "recent_trades": 96,
-          "recent_pnl": -88760,
-          "recent_wr": 31.2
-        }
-      }
-    },
     "S7": {
       "name": "⑦ 法人賣超正價差空",
       "pass_count": 3,
@@ -363,41 +323,160 @@
     }
   },
   "portfolio": {
-    "pass_count": 3,
+    "strategy_count": 8,
+    "pass_count": 2,
     "gates": {
       "mc": false,
-      "crisis": true,
+      "crisis": false,
       "plateau": true,
       "degrade": false,
       "recent_12m": true
     },
     "details": {
       "mc": {
-        "p95_mdd": 568001,
-        "p99_mdd": 721290,
-        "p05_total": 1936190,
-        "ruin_pct": 97.6
+        "p95_mdd": 409981,
+        "p99_mdd": 514011,
+        "p05_total": 2356527,
+        "ruin_pct": 77.42
       },
       "crisis": {
-        "worst_crisis_pnl": -68051,
+        "worst_crisis_pnl": -208591,
         "windows": {
-          "2022升息空頭年": -68051,
-          "2024/08千點熔斷股災": 187843,
-          "2025/04關稅風暴急殺": 126640
+          "2022升息空頭年": -208591,
+          "2024/08千點熔斷股災": 33563,
+          "2025/04關稅風暴急殺": -73480
         }
       },
       "plateau": {
         "positive_ratio": 100.0
       },
       "degrade": {
-        "net_after_trim": -4819483,
-        "pf_after_trim": 0.68
+        "net_after_trim": -3187569,
+        "pf_after_trim": 0.73
       },
       "recent_12m": {
-        "recent_trades": 688,
-        "recent_pnl": 2135692,
-        "recent_wr": 56.7
+        "recent_trades": 592,
+        "recent_pnl": 2224452,
+        "recent_wr": 60.8
       }
     }
-  }
+  },
+  "dual_stop_test": {
+    "無災難硬停": {
+      "S7": {
+        "pass_count": 3,
+        "icons": "❌✅✅❌✅",
+        "worst_pts": -927.0,
+        "p95_mdd": 368053,
+        "pf_deg": 0.73,
+        "recent_pnl": 425680
+      },
+      "S8": {
+        "pass_count": 4,
+        "icons": "❌✅✅✅✅",
+        "worst_pts": -507.0,
+        "p95_mdd": 74595,
+        "pf_deg": 1.55,
+        "recent_pnl": 11760
+      }
+    },
+    "災難硬停650點": {
+      "S7": {
+        "pass_count": 3,
+        "icons": "❌✅✅❌✅",
+        "worst_pts": -927.0,
+        "p95_mdd": 369761,
+        "pf_deg": 0.73,
+        "recent_pnl": 424450
+      },
+      "S8": {
+        "pass_count": 1,
+        "icons": "❌✅❌❌❌",
+        "worst_pts": -656.0,
+        "p95_mdd": 128639,
+        "pf_deg": 0.82,
+        "recent_pnl": -59040
+      }
+    },
+    "災難硬停800點": {
+      "S7": {
+        "pass_count": 3,
+        "icons": "❌✅✅❌✅",
+        "worst_pts": -927.0,
+        "p95_mdd": 368053,
+        "pf_deg": 0.73,
+        "recent_pnl": 425680
+      },
+      "S8": {
+        "pass_count": 1,
+        "icons": "❌✅❌❌❌",
+        "worst_pts": -806.0,
+        "p95_mdd": 147967,
+        "pf_deg": 0.75,
+        "recent_pnl": -72540
+      }
+    }
+  },
+  "s7_optimization_top5": [
+    {
+      "name": "高價差(-100/0.25/SL0.6/災650)",
+      "trades": 90,
+      "wr": 45.6,
+      "pass_count": 3,
+      "icons": "❌✅✅❌✅",
+      "p95_mdd": 252101,
+      "pf_deg": 1.04,
+      "plateau": 100.0,
+      "recent_pnl": 452230,
+      "total_pnl": 368220
+    },
+    {
+      "name": "極嚴高勝(-200/0.20/SL0.8/無保本)",
+      "trades": 96,
+      "wr": 46.9,
+      "pass_count": 3,
+      "icons": "❌✅✅❌✅",
+      "p95_mdd": 221860,
+      "pf_deg": 0.91,
+      "plateau": 100.0,
+      "recent_pnl": 277160,
+      "total_pnl": 174280
+    },
+    {
+      "name": "嚴賣超(-200/0.15/SL0.6/災650)",
+      "trades": 121,
+      "wr": 47.9,
+      "pass_count": 3,
+      "icons": "❌✅✅❌✅",
+      "p95_mdd": 300495,
+      "pf_deg": 0.86,
+      "plateau": 100.0,
+      "recent_pnl": 481070,
+      "total_pnl": 380470
+    },
+    {
+      "name": "純收盤(-150/0.20/SL1.0/純抱1日)",
+      "trades": 104,
+      "wr": 43.3,
+      "pass_count": 3,
+      "icons": "❌✅✅❌✅",
+      "p95_mdd": 243982,
+      "pf_deg": 0.78,
+      "plateau": 100.0,
+      "recent_pnl": 302840,
+      "total_pnl": 149100
+    },
+    {
+      "name": "嚴賣超(-150/0.15/SL0.6/災650)",
+      "trades": 131,
+      "wr": 45.0,
+      "pass_count": 3,
+      "icons": "❌✅✅❌✅",
+      "p95_mdd": 351927,
+      "pf_deg": 0.77,
+      "plateau": 100.0,
+      "recent_pnl": 457720,
+      "total_pnl": 286100
+    }
+  ]
 }
