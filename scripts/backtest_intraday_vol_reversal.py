@@ -15,10 +15,10 @@ from daily_alpha_lab import (
 PARQUET_1M_PATH = "data/tx_1m_5y.parquet"
 CERT_INTRA_REPORT_PATH = "public/intraday_vol_cert_report.json"
 
-ACCOUNT_EQUITY = 1_000_000      # 帳戶淨值 100 萬台幣
-RISK_PER_TRADE_PCT = 0.012      # 日內波動策略單筆風險預算 1.2% = 12,000 元
-TMF_POINT_VALUE = 10            # 微台指每點 10 元
-N_SIMULATIONS = 5000            # 蒙地卡羅平行宇宙模擬次數
+ACCOUNT_EQUITY = 1_000_000
+RISK_PER_TRADE_PCT = 0.012
+TMF_POINT_VALUE = 10
+N_SIMULATIONS = 5000
 
 CRISIS_WINDOWS = [
     ("2022升息空頭年", "2022-01-01", "2022-10-31"),
@@ -28,7 +28,6 @@ CRISIS_WINDOWS = [
 
 
 def load_tx_1m_dataframe():
-    """優先載入本地台指期 1 分鐘 K 線快取，修正 date+minute 並鎖定每日主力合約"""
     df = pd.DataFrame()
     if os.path.exists(PARQUET_1M_PATH):
         try:
@@ -42,7 +41,7 @@ def load_tx_1m_dataframe():
         end_str = now_tw.strftime("%Y-%m-%d")
         start_str = (now_tw - timedelta(days=730)).strftime("%Y-%m-%d")
         print("📡 從 FinMind 下載台指期 1 分鐘 K 線資料...")
-        df = fetch_finmind("TaiwanFuturesKLine", data_id="TX", start_date=start_str, end_date=end_str, ignore_budget=True)
+        df = fetch_finmind("TaiwanFuturesKBar", data_id="TX", start_date=start_str, end_date=end_str, ignore_budget=True)
 
     if df.empty:
         return pd.DataFrame()
@@ -56,10 +55,7 @@ def load_tx_1m_dataframe():
         df = df.rename(columns=col_map)
 
     for col in ["open", "high", "low", "close", "volume"]:
-        if col in df.columns:
-            df[col] = df[col].apply(sfloat)
-        else:
-            df[col] = 0.0
+        df[col] = df[col].apply(sfloat) if col in df.columns else 0.0
 
     df = df[df["close"] > 0].copy()
     if "minute" in df.columns:
@@ -90,7 +86,6 @@ def load_tx_1m_dataframe():
             .drop_duplicates("trade_date")[["trade_date", "contract_date"]]
         )
         df = df.merge(main_contracts, on=["trade_date", "contract_date"], how="inner")
-        print(f"🔎 [診斷] 已鎖定每日主力合約，過濾後總筆數: {len(df):,} | 合約範例: {main_contracts['contract_date'].head(3).tolist()}")
 
     df = df.sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
     print(f"🔎 [診斷] 實際資料區間: {df['trade_date'].min()} ~ {df['trade_date'].max()} | 總筆數: {len(df):,}")
@@ -98,7 +93,6 @@ def load_tx_1m_dataframe():
 
 
 def build_daily_atr_and_prev_levels(df_1m):
-    """計算每日日盤基準（08:45~13:45）的 ATR20、前日收盤、前日低點與 20 日早盤均量"""
     reg = df_1m[(df_1m["hhmm"] >= 845) & (df_1m["hhmm"] <= 1345)].copy()
     daily = reg.groupby("trade_date").agg(
         day_open=("open", "first"),
@@ -125,21 +119,59 @@ def build_daily_atr_and_prev_levels(df_1m):
     return daily.set_index("trade_date").to_dict("index")
 
 
-def simulate_ab_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0):
-    """
-    同場回測 V1 (Baseline) 與 V2 (Optimized) 共 4 支日內策略（13:40 強制平倉）：
-    - VOL_A_V1: 舊版 V 轉多（1.25x ATR20、站回 38.2% 與 VWAP 進場）
-    - VOL_A_V2: W 底 V 轉多（1.00x ATR20、反彈->第二腳不破低->破頸線＋連5根站穩 VWAP）
-    - VOL_B_V1: 舊版順勢空（破前低即空，追蹤停利 0.45x / 0.25x）
-    - VOL_B_V2: 優化順勢空（連3根壓在前低與VWAP下且不過前30分高＋寬追蹤 0.70x / 0.35x）
-    """
+def _run_short_variant(bars, atr20, prev_low, morn_vol_avg, first30_high, d_str, risk_budget_ntd, param_mult, cost_pts,
+                       use_3bar=False, use_f30_cap=False, trail_start=0.45, trail_pull=0.25):
+    in_pos, entry, best, exit_raw = False, 0.0, 0.0, None
+    sl_pts = float(np.clip(atr20 * 0.45 * param_mult, 65.0, 220.0))
+    r_hi, r_lo, r_vol = float(bars.iloc[0]["high"]), float(bars.iloc[0]["low"]), 0.0
+    below_cnt = 0
+    for _, b in bars.iterrows():
+        hhmm = int(b["hhmm"])
+        hi, lo, cl, vwap = float(b["high"]), float(b["low"]), float(b["close"]), float(b["vwap"])
+        r_hi, r_lo, r_vol = max(r_hi, hi), min(r_lo, lo), r_vol + float(b["volume"])
+        below_cnt = (below_cnt + 1) if (cl < prev_low and cl < vwap) else 0
+        if not in_pos:
+            cond_bar = (below_cnt >= 3) if use_3bar else (cl < prev_low and cl < vwap)
+            cond_f30 = (r_hi <= first30_high * 1.001) if use_f30_cap else True
+            if (
+                910 <= hhmm <= 1200
+                and (r_hi - r_lo) >= (atr20 * 1.15 * param_mult)
+                and cond_bar
+                and cond_f30
+                and (r_vol / morn_vol_avg) >= 1.15
+            ):
+                in_pos = True
+                entry = cl
+        else:
+            if hhmm >= 1340:
+                exit_raw = entry - cl
+                break
+            eff_sl = -(best - atr20 * trail_pull) if best >= atr20 * trail_start else sl_pts
+            if (entry - hi) <= -eff_sl:
+                exit_raw = -eff_sl
+                break
+            best = max(best, entry - lo)
+    if in_pos and exit_raw is None:
+        exit_raw = entry - float(bars.iloc[-1]["close"])
+    if in_pos and exit_raw is not None:
+        net_pts = exit_raw - cost_pts
+        lots = max(1, int(risk_budget_ntd // (sl_pts * TMF_POINT_VALUE)))
+        return {"date": d_str, "pnl_ntd": net_pts * TMF_POINT_VALUE * lots, "pts": net_pts, "lots": lots}
+    return None
+
+
+def simulate_ablation_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0):
     risk_budget_ntd = ACCOUNT_EQUITY * RISK_PER_TRADE_PCT
-    trades = {"VOL_A_V1": [], "VOL_A_V2": [], "VOL_B_V1": [], "VOL_B_V2": []}
+    trades = {
+        "A2_V2": [],
+        "B1_BASE": [],
+        "B1_WIDE_TRAIL": [],
+        "B1_3BAR": [],
+        "B1_F30_CAP": []
+    }
 
     reg_df = df_1m[(df_1m["hhmm"] >= 845) & (df_1m["hhmm"] <= 1345)].copy()
-    grouped = reg_df.groupby("trade_date", sort=True)
-
-    for d_str, day_bars in grouped:
+    for d_str, day_bars in reg_df.groupby("trade_date", sort=True):
         info = daily_map.get(d_str)
         if not info or len(day_bars) < 60:
             continue
@@ -169,67 +201,29 @@ def simulate_ab_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0):
         first30_bars = bars[bars["hhmm"] <= 915]
         first30_high = float(first30_bars["high"].max()) if not first30_bars.empty else float(bars.iloc[0]["high"])
 
-        # ------------------------------------------------------------------
-        # 1) VOL_A_V1（舊版 V 轉多）
-        # ------------------------------------------------------------------
-        if morn_drop_pts >= (atr20 * 1.25 * param_mult) and morn_vol_ratio >= (1.20 * param_mult):
-            rebound_trigger = morn_low + morn_drop_pts * 0.382
-            in_pos, entry, sl_pts, best, exit_raw = False, 0.0, 0.0, 0.0, None
-            for _, b in bars[bars["hhmm"] > 1015].iterrows():
-                hhmm = int(b["hhmm"])
-                hi, lo, cl, vwap = float(b["high"]), float(b["low"]), float(b["close"]), float(b["vwap"])
-                if not in_pos:
-                    if hhmm <= 1230 and lo > morn_low and cl >= rebound_trigger and cl > vwap:
-                        in_pos = True
-                        entry = cl
-                        sl_pts = float(np.clip((entry - morn_low) + atr20 * 0.20, 70.0, 260.0))
-                else:
-                    if hhmm >= 1340:
-                        exit_raw = cl - entry
-                        break
-                    cur_sl = -(best - atr20 * 0.30) if best >= atr20 * 0.60 else sl_pts
-                    if (lo - entry) <= -cur_sl:
-                        exit_raw = -cur_sl
-                        break
-                    best = max(best, hi - entry)
-            if in_pos and exit_raw is None:
-                exit_raw = float(bars.iloc[-1]["close"]) - entry
-            if in_pos and exit_raw is not None:
-                net_pts = exit_raw - cost_pts
-                lots = max(1, int(risk_budget_ntd // (sl_pts * TMF_POINT_VALUE)))
-                trades["VOL_A_V1"].append({"date": d_str, "pnl_ntd": net_pts * TMF_POINT_VALUE * lots, "pts": net_pts, "lots": lots})
-
-        # ------------------------------------------------------------------
-        # 2) VOL_A_V2（W 底確認＋連 5 根 1 分 K 站穩 VWAP）
-        # ------------------------------------------------------------------
+        # A2_V2：W 底確認＋連 5 根 1 分 K 站穩 VWAP
         if morn_drop_pts >= (atr20 * 1.00 * param_mult) and morn_vol_ratio >= (1.15 * param_mult):
             in_pos, entry, sl_pts, best, exit_raw = False, 0.0, 0.0, 0.0, None
-            stage = 0  # 0=等反彈, 1=等第二腳回測, 2=等破頸線+連5根站穩VWAP
-            neck_high = morn_low
-            second_low = morn_low
-            vwap_hold_cnt = 0
+            stage, neck_high, second_low, vwap_hold_cnt = 0, morn_low, morn_low, 0
+            cur_morn_low = morn_low
             for _, b in bars[bars["hhmm"] > 1000].iterrows():
                 hhmm = int(b["hhmm"])
                 hi, lo, cl, vwap = float(b["high"]), float(b["low"]), float(b["close"]), float(b["vwap"])
                 vwap_hold_cnt = (vwap_hold_cnt + 1) if cl > vwap else 0
                 if not in_pos:
-                    if lo < morn_low:
-                        # 破早盤新低，重設結構
-                        morn_low = lo
+                    if lo < cur_morn_low:
+                        cur_morn_low = lo
                         neck_high = lo
                         second_low = lo
                         stage = 0
                         continue
-                    if stage == 0:
-                        if hi >= morn_low + atr20 * 0.20:
-                            neck_high = hi
-                            stage = 1
+                    if stage == 0 and hi >= cur_morn_low + atr20 * 0.20:
+                        neck_high, stage = hi, 1
                     elif stage == 1:
                         if hi > neck_high:
                             neck_high = hi
-                        elif lo <= neck_high - atr20 * 0.12 and lo > morn_low:
-                            second_low = lo
-                            stage = 2
+                        elif lo <= neck_high - atr20 * 0.12 and lo > cur_morn_low:
+                            second_low, stage = lo, 2
                     elif stage == 2:
                         second_low = min(second_low, lo)
                         if hhmm <= 1245 and cl >= neck_high and vwap_hold_cnt >= 5:
@@ -250,83 +244,21 @@ def simulate_ab_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0):
             if in_pos and exit_raw is not None:
                 net_pts = exit_raw - cost_pts
                 lots = max(1, int(risk_budget_ntd // (sl_pts * TMF_POINT_VALUE)))
-                trades["VOL_A_V2"].append({"date": d_str, "pnl_ntd": net_pts * TMF_POINT_VALUE * lots, "pts": net_pts, "lots": lots})
+                trades["A2_V2"].append({"date": d_str, "pnl_ntd": net_pts * TMF_POINT_VALUE * lots, "pts": net_pts, "lots": lots})
 
-        # ------------------------------------------------------------------
-        # 3) VOL_B_V1（舊版波動順勢空）
-        # ------------------------------------------------------------------
-        in_pos, entry, best, exit_raw = False, 0.0, 0.0, None
-        sl_pts_b1 = float(np.clip(atr20 * 0.45 * param_mult, 65.0, 220.0))
-        r_hi, r_lo, r_vol = float(bars.iloc[0]["high"]), float(bars.iloc[0]["low"]), 0.0
-        for _, b in bars.iterrows():
-            hhmm = int(b["hhmm"])
-            hi, lo, cl, vwap = float(b["high"]), float(b["low"]), float(b["close"]), float(b["vwap"])
-            r_hi, r_lo, r_vol = max(r_hi, hi), min(r_lo, lo), r_vol + float(b["volume"])
-            if not in_pos:
-                if 910 <= hhmm <= 1200 and (r_hi - r_lo) >= (atr20 * 1.15 * param_mult) and cl < prev_low and cl < vwap and (r_vol / morn_vol_avg) >= 1.15:
-                    in_pos = True
-                    entry = cl
-            else:
-                if hhmm >= 1340:
-                    exit_raw = entry - cl
-                    break
-                eff_sl = -(best - atr20 * 0.25) if best >= atr20 * 0.45 else sl_pts_b1
-                if (entry - hi) <= -eff_sl:
-                    exit_raw = -eff_sl
-                    break
-                best = max(best, entry - lo)
-        if in_pos and exit_raw is None:
-            exit_raw = entry - float(bars.iloc[-1]["close"])
-        if in_pos and exit_raw is not None:
-            net_pts = exit_raw - cost_pts
-            lots = max(1, int(risk_budget_ntd // (sl_pts_b1 * TMF_POINT_VALUE)))
-            trades["VOL_B_V1"].append({"date": d_str, "pnl_ntd": net_pts * TMF_POINT_VALUE * lots, "pts": net_pts, "lots": lots})
-
-        # ------------------------------------------------------------------
-        # 4) VOL_B_V2（假跌破過濾：連 3 根壓在前低與VWAP下且不過前30分高＋寬追蹤）
-        # ------------------------------------------------------------------
-        in_pos, entry, best, exit_raw = False, 0.0, 0.0, None
-        sl_pts_b2 = float(np.clip(atr20 * 0.45 * param_mult, 65.0, 220.0))
-        r_hi, r_lo, r_vol = float(bars.iloc[0]["high"]), float(bars.iloc[0]["low"]), 0.0
-        below_cnt = 0
-        for _, b in bars.iterrows():
-            hhmm = int(b["hhmm"])
-            hi, lo, cl, vwap = float(b["high"]), float(b["low"]), float(b["close"]), float(b["vwap"])
-            r_hi, r_lo, r_vol = max(r_hi, hi), min(r_lo, lo), r_vol + float(b["volume"])
-            below_cnt = (below_cnt + 1) if (cl < prev_low and cl < vwap) else 0
-            if not in_pos:
-                if (
-                    915 <= hhmm <= 1215
-                    and (r_hi - r_lo) >= (atr20 * 1.15 * param_mult)
-                    and below_cnt >= 3
-                    and r_hi <= first30_high * 1.001
-                    and (r_vol / morn_vol_avg) >= 1.15
-                ):
-                    in_pos = True
-                    entry = cl
-            else:
-                if hhmm >= 1340:
-                    exit_raw = entry - cl
-                    break
-                # 寬追蹤移動停利：浮盈達 0.70x ATR20 後，回吐 0.35x ATR20 才出場
-                eff_sl = -(best - atr20 * 0.35) if best >= atr20 * 0.70 else sl_pts_b2
-                if (entry - hi) <= -eff_sl:
-                    exit_raw = -eff_sl
-                    break
-                best = max(best, entry - lo)
-        if in_pos and exit_raw is None:
-            exit_raw = entry - float(bars.iloc[-1]["close"])
-        if in_pos and exit_raw is not None:
-            net_pts = exit_raw - cost_pts
-            lots = max(1, int(risk_budget_ntd // (sl_pts_b2 * TMF_POINT_VALUE)))
-            trades["VOL_B_V2"].append({"date": d_str, "pnl_ntd": net_pts * TMF_POINT_VALUE * lots, "pts": net_pts, "lots": lots})
+        # B1 單變數拆測四組
+        for key, kw in [
+            ("B1_BASE",       dict(use_3bar=False, use_f30_cap=False, trail_start=0.45, trail_pull=0.25)),
+            ("B1_WIDE_TRAIL", dict(use_3bar=False, use_f30_cap=False, trail_start=0.70, trail_pull=0.35)),
+            ("B1_3BAR",       dict(use_3bar=True,  use_f30_cap=False, trail_start=0.45, trail_pull=0.25)),
+            ("B1_F30_CAP",    dict(use_3bar=False, use_f30_cap=True,  trail_start=0.45, trail_pull=0.25)),
+        ]:
+            rec = _run_short_variant(bars, atr20, prev_low, morn_vol_avg, first30_high, d_str, risk_budget_ntd, param_mult, cost_pts, **kw)
+            if rec:
+                trades[key].append(rec)
 
     return trades
 
-
-# ==============================================================================
-# 五關機構級極端壓力認證引擎
-# ==============================================================================
 
 def gate1_monte_carlo(pnl_arr, max_mdd_limit=150_000.0):
     arr = np.asarray(pnl_arr, dtype=float)
@@ -334,22 +266,14 @@ def gate1_monte_carlo(pnl_arr, max_mdd_limit=150_000.0):
     rng = np.random.default_rng(42)
     idx_mat = rng.integers(0, n, size=(N_SIMULATIONS, n))
     noise = rng.normal(loc=-120.0, scale=450.0, size=(N_SIMULATIONS, n))
-    sim_pnls = arr[idx_mat] + noise
-
-    cum = np.cumsum(sim_pnls, axis=1)
+    cum = np.cumsum(arr[idx_mat] + noise, axis=1)
     cum_z = np.concatenate([np.zeros((N_SIMULATIONS, 1)), cum], axis=1)
-    peaks = np.maximum.accumulate(cum_z, axis=1)
-    max_dds = np.max(peaks[:, 1:] - cum, axis=1)
-    totals = cum[:, -1]
-
+    max_dds = np.max(np.maximum.accumulate(cum_z, axis=1)[:, 1:] - cum, axis=1)
     p95_mdd = float(np.percentile(max_dds, 95))
-    p99_mdd = float(np.percentile(max_dds, 99))
-    p05_tot = float(np.percentile(totals, 5))
+    p05_tot = float(np.percentile(cum[:, -1], 5))
     ruin_pct = float(np.mean(max_dds >= max_mdd_limit) * 100.0)
-    passed = (p95_mdd <= max_mdd_limit) and (ruin_pct < 5.0) and (p05_tot > 0)
-    return passed, {
+    return (p95_mdd <= max_mdd_limit) and (ruin_pct < 5.0) and (p05_tot > 0), {
         "p95_mdd": int(round(p95_mdd)),
-        "p99_mdd": int(round(p99_mdd)),
         "p05_total": int(round(p05_tot)),
         "ruin_pct": round(ruin_pct, 2)
     }
@@ -367,8 +291,7 @@ def gate2_crisis_stress(records, max_crisis_loss=120_000.0):
 
 
 def gate3_parameter_plateau(neighbor_totals):
-    pos_cnt = sum(1 for tot in neighbor_totals if tot > 0)
-    ratio = round(pos_cnt / len(neighbor_totals) * 100.0, 1) if neighbor_totals else 100.0
+    ratio = round(sum(1 for tot in neighbor_totals if tot > 0) / len(neighbor_totals) * 100.0, 1) if neighbor_totals else 100.0
     return ratio >= 75.0, {"positive_ratio": ratio}
 
 
@@ -376,12 +299,11 @@ def gate4_execution_degradation(degraded_pnl_arr):
     arr = np.sort(np.asarray(degraded_pnl_arr, dtype=float))
     if len(arr) < 8:
         return False, {"net_after_trim": 0, "pf_after_trim": 0.0}
-    cut_n = max(1, int(len(arr) * 0.05))
-    trimmed = arr[:-cut_n]
+    trimmed = arr[:-max(1, int(len(arr) * 0.05))]
     net_sum = float(np.sum(trimmed))
-    gross_win = float(np.sum(trimmed[trimmed > 0]))
-    gross_loss = abs(float(np.sum(trimmed[trimmed < 0])))
-    pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else 9.99
+    g_win = float(np.sum(trimmed[trimmed > 0]))
+    g_loss = abs(float(np.sum(trimmed[trimmed < 0])))
+    pf = round(g_win / g_loss, 2) if g_loss > 0 else 9.99
     return (net_sum > 0) and (pf >= 1.15), {"net_after_trim": int(round(net_sum)), "pf_after_trim": pf}
 
 
@@ -402,7 +324,6 @@ def main():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     recent_12m_cutoff = (now_tw - timedelta(days=365)).strftime("%Y-%m-%d")
 
-    print(f"⚡ 啟動【超大波動日內雙向策略（1分K）・V1 vs V2 A/B 對照認證】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
     df_1m = load_tx_1m_dataframe()
     if df_1m.empty:
         print("❌ 無法取得台指期 1 分鐘 K 線資料。")
@@ -410,28 +331,24 @@ def main():
 
     date_span = f"{df_1m['trade_date'].min()} ~ {df_1m['trade_date'].max()}"
     daily_map = build_daily_atr_and_prev_levels(df_1m)
-    print(f"🔎 [診斷] 有效交易日數: {len(daily_map)}")
 
-    base_trades = simulate_ab_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0)
-    deg_trades = simulate_ab_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=14.0)
-    neigh_runs = [
-        simulate_ab_strategies(df_1m, daily_map, param_mult=m, cost_pts=6.0)
-        for m in [0.80, 0.90, 1.10, 1.20]
-    ]
+    base_trades = simulate_ablation_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0)
+    deg_trades = simulate_ablation_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=14.0)
+    neigh_runs = [simulate_ablation_strategies(df_1m, daily_map, param_mult=m, cost_pts=6.0) for m in [0.80, 0.90, 1.10, 1.20]]
 
     catalog = [
-        ("VOL_A_V1", "🅰️ V1 舊版 V 轉多"),
-        ("VOL_A_V2", "🅰️ V2 W底+連5站VWAP多"),
-        ("VOL_B_V1", "🅱️ V1 舊版順勢空"),
-        ("VOL_B_V2", "🅱️ V2 假跌破濾網+寬追蹤空")
+        ("A2_V2",         "🅰️ A2 W底+連5站VWAP多"),
+        ("B1_BASE",       "🅱️ B1 原版順勢空"),
+        ("B1_WIDE_TRAIL", "🔬 B1 只改寬追蹤(0.70/0.35)"),
+        ("B1_3BAR",       "🔬 B1 只加連3根破底確認"),
+        ("B1_F30_CAP",    "🔬 B1 只加不過前30分高")
     ]
 
     lines = [
-        "⚡ <b>【超大波動日內雙向策略・V1 vs V2 A/B 對照報告】</b>",
+        "🧪 <b>【B1 單變數拆測 ＋ A2+B1 組合認證報告】</b>",
         f"（區間：{date_span}｜100萬淨值 1.2%風控｜13:40 平倉）",
         "━━━━━━━━━━━━━━━━━━"
     ]
-
     report_json = {"updated_at": now_tw.strftime("%Y-%m-%d %H:%M"), "date_span": date_span, "strategies": {}}
 
     for sid, sname in catalog:
@@ -439,7 +356,6 @@ def main():
         if len(recs) < 5:
             lines.append(f"• <b>{sname}</b>：樣本不足（{len(recs)} 筆）")
             continue
-
         pnls = [x["pnl_ntd"] for x in recs]
         pts_list = [x["pts"] for x in recs]
         deg_pnls = [x["pnl_ntd"] for x in deg_trades.get(sid, [])]
@@ -448,8 +364,7 @@ def main():
         wr = round(sum(1 for x in pnls if x > 0) / len(pnls) * 100.0, 1)
         tot_ntd = int(round(sum(pnls)))
         avg_pts = round(float(np.mean(pts_list)), 1)
-        g_win = sum(x for x in pnls if x > 0)
-        g_loss = abs(sum(x for x in pnls if x < 0))
+        g_win, g_loss = sum(x for x in pnls if x > 0), abs(sum(x for x in pnls if x < 0))
         pf = round(g_win / g_loss, 2) if g_loss > 0 else 9.99
 
         g1_ok, g1_d = gate1_monte_carlo(pnls, max_mdd_limit=150_000.0)
@@ -459,42 +374,39 @@ def main():
         g5_ok, g5_d = gate5_walk_forward_recent(recs, recent_12m_cutoff)
 
         gates = [g1_ok, g2_ok, g3_ok, g4_ok, g5_ok]
-        pass_cnt = sum(1 for g in gates if g)
+        pass_cnt = sum(gates)
         icons = "".join("✅" if g else "❌" for g in gates)
         tier = "🏆 AAA" if pass_cnt == 5 else ("✅ AA" if pass_cnt == 4 else f"⚠️ B({pass_cnt}/5)")
 
         report_json["strategies"][sid] = {
-            "name": sname,
-            "trades": len(recs),
-            "win_rate": wr,
-            "pf": pf,
-            "avg_pts": avg_pts,
-            "total_ntd": tot_ntd,
-            "pass_count": pass_cnt,
-            "tier": tier,
+            "name": sname, "trades": len(recs), "win_rate": wr, "pf": pf,
+            "avg_pts": avg_pts, "total_ntd": tot_ntd, "pass_count": pass_cnt, "tier": tier,
             "details": {"mc": g1_d, "crisis": g2_d, "plateau": g3_d, "degrade": g4_d, "recent_12m": g5_d}
         }
-
         lines.append(
             f"• <b>{sname}</b>\n"
-            f"   ├ 實測：<b>{len(recs)} 筆</b>｜勝率 <b>{wr}%</b>｜PF <b>{pf}</b>｜均 <b>{avg_pts:+.1f}點</b>（<b>{tot_ntd:+,}元</b>）\n"
-            f"   └ 五關：[{icons}] {tier}｜MDD <b>-{g1_d['p95_mdd']:,}</b>｜劣化PF <b>{g4_d['pf_after_trim']}</b>｜近1年 <b>{g5_d['recent_pnl']:+,}</b>"
+            f"   ├ {len(recs)}筆｜勝率 <b>{wr}%</b>｜PF <b>{pf}</b>｜均 <b>{avg_pts:+.1f}點</b>（<b>{tot_ntd:+,}元</b>）\n"
+            f"   └ [{icons}] {tier}｜MDD <b>-{g1_d['p95_mdd']:,}</b>｜劣化PF <b>{g4_d['pf_after_trim']}</b>｜崩盤 <b>{g2_d['worst_crisis_pnl']:+,}</b>"
         )
 
-    # 雙向組合 A/B 加總對照
-    for label, ids in [("V1 舊版組合 (A1+B1)", ["VOL_A_V1", "VOL_B_V1"]), ("V2 優化組合 (A2+B2)", ["VOL_A_V2", "VOL_B_V2"])]:
-        c_recs = sorted([r for i in ids for r in base_trades.get(i, [])], key=lambda x: x["date"])
-        c_deg = [r["pnl_ntd"] for i in ids for r in deg_trades.get(i, [])]
-        if len(c_recs) >= 5:
-            c_pnls = [x["pnl_ntd"] for x in c_recs]
-            c_wr = round(sum(1 for x in c_pnls if x > 0) / len(c_pnls) * 100.0, 1)
-            c_tot = int(round(sum(c_pnls)))
-            _, p_g1_d = gate1_monte_carlo(c_pnls, max_mdd_limit=160_000.0)
-            _, p_g4_d = gate4_execution_degradation(c_deg)
-            lines.append(
-                f"━━━━━━━━━━━━━━━━━━\n"
-                f"🔥 <b>{label}</b>：{len(c_pnls)}筆｜勝率 <b>{c_wr}%</b>｜淨賺 <b>{c_tot:+,}元</b>｜MDD <b>-{p_g1_d['p95_mdd']:,}</b>｜劣化PF <b>{p_g4_d['pf_after_trim']}</b>"
-            )
+    # A2 + B1_BASE 雙向組合報告
+    c_recs = sorted(base_trades.get("A2_V2", []) + base_trades.get("B1_BASE", []), key=lambda x: x["date"])
+    c_deg = [r["pnl_ntd"] for r in (deg_trades.get("A2_V2", []) + deg_trades.get("B1_BASE", []))]
+    if len(c_recs) >= 5:
+        c_pnls = [x["pnl_ntd"] for x in c_recs]
+        c_wr = round(sum(1 for x in c_pnls if x > 0) / len(c_pnls) * 100.0, 1)
+        c_tot = int(round(sum(c_pnls)))
+        g_win, g_loss = sum(x for x in c_pnls if x > 0), abs(sum(x for x in c_pnls if x < 0))
+        c_pf = round(g_win / g_loss, 2) if g_loss > 0 else 9.99
+        _, p_g1 = gate1_monte_carlo(c_pnls, max_mdd_limit=160_000.0)
+        _, p_g2 = gate2_crisis_stress(c_recs, max_crisis_loss=120_000.0)
+        _, p_g4 = gate4_execution_degradation(c_deg)
+        lines.append(
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"🔥 <b>最佳雙向組合 (A2 + B1_BASE)</b>\n"
+            f"   ├ 總計：<b>{len(c_pnls)} 筆</b>｜勝率 <b>{c_wr}%</b>｜PF <b>{c_pf}</b>｜淨賺 <b>{c_tot:+,} 元</b>\n"
+            f"   └ MC MDD <b>-{p_g1['p95_mdd']:,}</b>｜劣化PF <b>{p_g4['pf_after_trim']}</b>｜崩盤最差 <b>{p_g2['worst_crisis_pnl']:+,}</b>"
+        )
 
     os.makedirs(os.path.dirname(CERT_INTRA_REPORT_PATH), exist_ok=True)
     with open(CERT_INTRA_REPORT_PATH, "w", encoding="utf-8") as f:
@@ -502,7 +414,7 @@ def main():
 
     msg = "\n".join(lines)
     print(msg.replace("<b>", "").replace("</b>", ""))
-    send_telegram_text(msg, label="超大波動日內雙向策略V1vsV2對照報告")
+    send_telegram_text(msg, label="B1單變數拆測與A2+B1組合認證報告")
 
 
 if __name__ == "__main__":
