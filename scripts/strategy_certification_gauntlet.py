@@ -119,15 +119,20 @@ def load_5y_tx_full_session(start_str, end_str):
     return tx
 
 
-def load_tx_1m_session_map(tx_dates):
-    """載入 data/tx_1m_5y.parquet，鎖定主力合約並依夜盤/日盤歸戶成 {sess_date: (o, h, l, c)}"""
+def load_tx_15m_locked_contract_data(tx_dates):
+    """
+    載入 data/tx_1m_5y.parquet，保留所有 contract_date 並聚合成 15 分 K。
+    回傳:
+      main_contract_map: {sess_date: dominant_contract_date}
+      bars_15m_map: {(sess_date, contract_date): (o_arr, h_arr, l_arr, c_arr)}
+    """
     if not os.path.exists(PARQUET_1M_PATH):
         print(f"⚠️ 找不到 {PARQUET_1M_PATH}，台指期將暫用兩段式 OHLC 模擬。")
-        return {}
+        return {}, {}
 
     df = pd.read_parquet(PARQUET_1M_PATH)
     if df.empty:
-        return {}
+        return {}, {}
 
     col_map = {}
     if "max" in df.columns and "high" not in df.columns:
@@ -139,6 +144,11 @@ def load_tx_1m_session_map(tx_dates):
 
     for col in ["open", "high", "low", "close", "volume"]:
         df[col] = df[col].apply(sfloat) if col in df.columns else 0.0
+
+    if "contract_date" not in df.columns:
+        df["contract_date"] = "ALL"
+    else:
+        df["contract_date"] = df["contract_date"].astype(str).str.strip()
 
     df = df[df["close"] > 0].copy()
     if "minute" in df.columns:
@@ -161,15 +171,7 @@ def load_tx_1m_session_map(tx_dates):
         df["trade_date"] = df["dt"].dt.strftime("%Y-%m-%d")
         df["hhmm"] = df["dt"].dt.hour * 100 + df["dt"].dt.minute
 
-    if "contract_date" in df.columns:
-        vol_by_c = df.groupby(["trade_date", "contract_date"])["volume"].sum().reset_index()
-        main_c = (
-            vol_by_c.sort_values(["trade_date", "volume"], ascending=[True, False])
-            .drop_duplicates("trade_date")[["trade_date", "contract_date"]]
-        )
-        df = df.merge(main_c, on=["trade_date", "contract_date"], how="inner")
-
-    df = df.sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
+    df = df.sort_values(["contract_date", "dt"]).drop_duplicates(["contract_date", "dt"], keep="last").reset_index(drop=True)
 
     # 將每根 1 分 K 歸戶到對應的台指期交易日（夜盤歸下一交易日）
     sorted_dates = sorted(str(d) for d in tx_dates)
@@ -188,23 +190,48 @@ def load_tx_1m_session_map(tx_dates):
     df["sess_date"] = [_map_sess(td, hm) for td, hm in zip(df["trade_date"], df["hhmm"])]
     df = df.dropna(subset=["sess_date"]).copy()
 
-    sess_map = {}
-    for sd, grp in df.groupby("sess_date", sort=False):
-        sess_map[sd] = (
+    # 決定每個交易日進場時的預設主力合約（總成交量最大）
+    vol_by_sc = df.groupby(["sess_date", "contract_date"])["volume"].sum().reset_index()
+    main_df = (
+        vol_by_sc.sort_values(["sess_date", "volume"], ascending=[True, False])
+        .drop_duplicates("sess_date")
+    )
+    main_contract_map = dict(zip(main_df["sess_date"], main_df["contract_date"]))
+
+    # 將各 (sess_date, contract_date) 聚合成 15 分 K
+    df["dt_15m"] = df["dt"].dt.floor("15min")
+    df_15m = (
+        df.groupby(["sess_date", "contract_date", "dt_15m"], sort=True)
+        .agg(
+            open=("open", "first"),
+            high=("high", "max"),
+            low=("low", "min"),
+            close=("close", "last")
+        )
+        .reset_index()
+    )
+
+    bars_15m_map = {}
+    for (sd, cd), grp in df_15m.groupby(["sess_date", "contract_date"], sort=False):
+        bars_15m_map[(sd, cd)] = (
             grp["open"].to_numpy(dtype=float),
             grp["high"].to_numpy(dtype=float),
             grp["low"].to_numpy(dtype=float),
             grp["close"].to_numpy(dtype=float),
         )
-    print(f"✅ 已載入 1 分 K 交易日映射：{len(sess_map)} 個完整日夜盤（區間 {df['trade_date'].min()} ~ {df['trade_date'].max()}）")
-    return sess_map
+
+    print(
+        f"✅ 已載入【鎖同合約 15 分 K】映射：{len(main_contract_map)} 個交易日｜"
+        f"{len(bars_15m_map)} 組(日期,合約)（區間 {df['trade_date'].min()} ~ {df['trade_date'].max()}）"
+    )
+    return main_contract_map, bars_15m_map
 
 
-def extract_futures_trades(tx, sess_1m_map=None, param_mult=1.0, cost_pts=6.0):
-    """支援 1 分 K 逐根停損/移動停利（含參數擾動與成本壓力倍增）之期貨回測器"""
+def extract_futures_trades(tx, main_contract_map=None, bars_15m_map=None, param_mult=1.0, cost_pts=6.0):
+    """鎖定同一 contract_date ＋ 15 分 K 收盤價確認停損/移動停利之期貨回測器"""
     risk_budget_ntd = ACCOUNT_EQUITY * RISK_PER_TRADE_PCT
     trades = {"S6": [], "S7": [], "S8": [], "S9": []}
-    used_1m_cnt, fallback_ohlc_cnt = 0, 0
+    used_15m_cnt, fallback_ohlc_cnt, expired_early_cnt = 0, 0, 0
 
     for i in range(25, len(tx) - 4):
         r = tx.iloc[i]
@@ -236,36 +263,36 @@ def extract_futures_trades(tx, sess_1m_map=None, param_mult=1.0, cost_pts=6.0):
 
         for sid, direction, hold_d, init_sl, be_t, tr_t, tr_b in triggered:
             first_d_str = str(tx.iloc[i + 1]["date"])
-            first_1m = sess_1m_map.get(first_d_str) if sess_1m_map else None
-            entry_p = float(first_1m[0][0]) if (first_1m is not None and len(first_1m[0]) > 0) else float(tx.iloc[i + 1]["open"])
-            cur_sl = init_sl
-            best_p = 0.0
-            exit_raw = None
-            last_close = float(tx.iloc[i + hold_d]["close"])
-            used_any_1m = False
+            locked_c = main_contract_map.get(first_d_str) if main_contract_map else None
+            first_bars = bars_15m_map.get((first_d_str, locked_c)) if (bars_15m_map and locked_c) else None
 
-            for step in range(1, hold_d + 1):
-                day_r = tx.iloc[i + step]
-                d_str = str(day_r["date"])
-                bars_1m = sess_1m_map.get(d_str) if sess_1m_map else None
+            if first_bars is not None and len(first_bars[0]) > 0:
+                entry_p = float(first_bars[0][0])
+                cur_sl = init_sl
+                best_p = 0.0
+                exit_raw = None
+                last_close = entry_p
+                used_15m_cnt += 1
 
-                if bars_1m is not None and len(bars_1m[0]) > 0:
-                    used_any_1m = True
-                    o_arr, h_arr, l_arr, c_arr = bars_1m
+                for step in range(1, hold_d + 1):
+                    d_str = str(tx.iloc[i + step]["date"])
+                    bars = bars_15m_map.get((d_str, locked_c))
+                    if bars is None or len(bars[3]) == 0:
+                        # 該合約已到期無報價，直接用同合約最後一根收盤價平倉（絕不換月混算）
+                        expired_early_cnt += 1
+                        break
+
+                    _, _, _, c_arr = bars
                     last_close = float(c_arr[-1])
-                    for k in range(len(o_arr)):
-                        s_o, s_hi, s_lo = float(o_arr[k]), float(h_arr[k]), float(l_arr[k])
-                        open_pnl = (s_o - entry_p) * direction
-                        if open_pnl <= -cur_sl:
-                            exit_raw = open_pnl
+                    for k in range(len(c_arr)):
+                        s_cl = float(c_arr[k])
+                        cl_pnl = (s_cl - entry_p) * direction
+                        # 15 分 K 收盤確認停損 / 移動停利
+                        if cl_pnl <= -cur_sl:
+                            exit_raw = cl_pnl
                             break
-                        worst_pnl = (s_lo - entry_p) if direction == 1 else (entry_p - s_hi)
-                        best_pnl = (s_hi - entry_p) if direction == 1 else (entry_p - s_lo)
-                        if worst_pnl <= -cur_sl:
-                            exit_raw = -cur_sl
-                            break
-                        if best_pnl > best_p:
-                            best_p = best_pnl
+                        if cl_pnl > best_p:
+                            best_p = cl_pnl
                         if be_t is not None and best_p >= be_t:
                             cur_sl = min(cur_sl, -20.0)
                         if tr_t is not None and tr_b is not None and best_p >= tr_t:
@@ -273,8 +300,20 @@ def extract_futures_trades(tx, sess_1m_map=None, param_mult=1.0, cost_pts=6.0):
                             if direction == -1 and best_p >= atr3 * 1.5:
                                 eff_back = min(eff_back, atr3 * 0.35)
                             cur_sl = min(cur_sl, -(best_p - eff_back))
-                else:
-                    # 單日無 1 分 K 時自動退回原本兩段式 OHLC
+                    if exit_raw is not None:
+                        break
+
+                if exit_raw is None:
+                    exit_raw = (last_close - entry_p) * direction
+            else:
+                # 少數早於快取區間的舊日期退回兩段式 OHLC
+                fallback_ohlc_cnt += 1
+                entry_p = float(tx.iloc[i + 1]["open"])
+                cur_sl = init_sl
+                best_p = 0.0
+                exit_raw = None
+                for step in range(1, hold_d + 1):
+                    day_r = tx.iloc[i + step]
                     for s_o, s_hi, s_lo in [
                         (day_r["night_open"], day_r["night_max"], day_r["night_min"]),
                         (day_r["day_open"], day_r["day_max"], day_r["day_min"])
@@ -296,28 +335,26 @@ def extract_futures_trades(tx, sess_1m_map=None, param_mult=1.0, cost_pts=6.0):
                             if direction == -1 and best_p >= atr3 * 1.5:
                                 eff_back = min(eff_back, atr3 * 0.35)
                             cur_sl = min(cur_sl, -(best_p - eff_back))
-                if exit_raw is not None:
-                    break
-
-            if used_any_1m:
-                used_1m_cnt += 1
-            else:
-                fallback_ohlc_cnt += 1
-
-            if exit_raw is None:
-                exit_raw = (last_close - entry_p) * direction
+                    if exit_raw is not None:
+                        break
+                if exit_raw is None:
+                    exit_raw = (float(tx.iloc[i + hold_d]["close"]) - entry_p) * direction
 
             net_pts = exit_raw - cost_pts
             lots = max(1, int(risk_budget_ntd // (init_sl * TMF_POINT_VALUE)))
             pnl_ntd = net_pts * TMF_POINT_VALUE * lots
             trades[sid].append({
                 "date": first_d_str,
+                "contract": locked_c or "OHLC",
                 "pnl_ntd": pnl_ntd,
-                "pts": net_pts
+                "pts": round(net_pts, 1)
             })
 
     if param_mult == 1.0 and cost_pts == 6.0:
-        print(f"🔎 [診斷] 期貨基準組撮合明細：1分K逐根 {used_1m_cnt} 筆｜OHLC備援 {fallback_ohlc_cnt} 筆")
+        print(
+            f"🔎 [診斷] 鎖同合約15分K收盤撮合：15分K {used_15m_cnt} 筆｜"
+            f"合約到期提前平倉 {expired_early_cnt} 筆｜OHLC備援 {fallback_ohlc_cnt} 筆"
+        )
     return trades
 
 
@@ -534,14 +571,13 @@ def main():
     print(f"🛡️ 啟動【正式上線策略庫・機構級五關極端壓力認證引擎】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     tx = load_5y_tx_full_session(start_str, end_str)
-    sess_1m_map = load_tx_1m_session_map(tx["date"].tolist())
+    main_c_map, bars_15m_map = load_tx_15m_locked_contract_data(tx["date"].tolist())
     tx_regime_map = dict(zip(tx["date"], tx["regime_bull"]))
     universe = get_stock_universe()
     stock_dfs = preload_stock_data(universe, tx_regime_map, start_str, end_str)
 
     # 1. 基準組（1.0x 參數，標準成本）
-    base_fut = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=1.0, cost_pts=6.0)
-    # 診斷：檢查 S6~S9 是否有跨日換月跳空暴衝，或單純被 1 分 K 雜訊掃停損
+    base_fut = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=6.0)
     for sid in ["S6", "S7", "S8", "S9"]:
         sample = base_fut.get(sid, [])
         if sample:
@@ -556,7 +592,7 @@ def main():
     base_all = {**base_stk, **base_fut}
 
     # 2. 成本翻倍組（期貨 14 點、個股 0.55%，供關卡 4 使用）
-    deg_fut = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=1.0, cost_pts=14.0)
+    deg_fut = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=14.0)
     deg_stk = extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.55)
     deg_all = {**deg_stk, **deg_fut}
 
@@ -564,7 +600,7 @@ def main():
     neighbor_mults = [0.75, 0.85, 1.15, 1.25]
     neighbor_runs = []
     for m in neighbor_mults:
-        nf = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=m, cost_pts=6.0)
+        nf = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=m, cost_pts=6.0)
         ns = extract_stock_trades(stock_dfs, param_mult=m, cost_pct=0.25)
         neighbor_runs.append({**ns, **nf})
 
@@ -582,7 +618,7 @@ def main():
 
     report_lines = [
         "🛡️ <b>【正式上線策略庫・機構級五關極端壓力認證】</b>",
-        "（期貨採 5 年 1 分 K 逐根撮合｜關卡：①蒙地卡羅 ②歷史崩盤 ③參數高原 ④成本翻倍拔Top5% ⑤近一年盲測）",
+        "（期貨採鎖同合約＋15分K收盤停損｜關卡：①蒙地卡羅 ②歷史崩盤 ③參數高原 ④成本翻倍拔Top5% ⑤近一年盲測）",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
