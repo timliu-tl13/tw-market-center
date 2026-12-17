@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-17 12:06",
+  "updated_at": "2026-12-17 16:45",
   "strategies": {
     "S1": {
       "name": "① 隔日打黑K v5.0",
@@ -478,5 +478,65 @@
       "recent_pnl": 457720,
       "total_pnl": 286100
     }
-  ]
+  ],
+  "txo_filter_comparison": {
+    "S7": {
+      "無濾網(基準)": {
+        "trades": 90,
+        "wr": 45.6,
+        "pass_count": 3,
+        "icons": "❌✅✅❌✅",
+        "p95_mdd": 252008,
+        "pf_deg": 1.04,
+        "recent_pnl": 453460
+      },
+      "離Call最大OI<=1.5%": {
+        "trades": 22,
+        "wr": 59.1,
+        "pass_count": 3,
+        "icons": "❌✅✅❌✅",
+        "p95_mdd": 129099,
+        "pf_deg": 0.94,
+        "recent_pnl": 26800
+      },
+      "P/C乖離20日<0": {
+        "trades": 75,
+        "wr": 48.0,
+        "pass_count": 4,
+        "icons": "❌✅✅✅✅",
+        "p95_mdd": 191583,
+        "pf_deg": 1.41,
+        "recent_pnl": 517810
+      },
+      "TXO VIX上升": {
+        "trades": 21,
+        "wr": 57.1,
+        "pass_count": 5,
+        "icons": "✅✅✅✅✅",
+        "p95_mdd": 108825,
+        "pf_deg": 2.22,
+        "recent_pnl": 251520
+      }
+    },
+    "S8": {
+      "無濾網(基準)": {
+        "trades": 20,
+        "wr": 60.0,
+        "pass_count": 4,
+        "icons": "❌✅✅✅✅",
+        "p95_mdd": 74595,
+        "pf_deg": 1.55,
+        "recent_pnl": 11760
+      },
+      "P/C Ratio>=100%": {
+        "trades": 19,
+        "wr": 57.9,
+        "pass_count": 4,
+        "icons": "❌✅✅✅✅",
+        "p95_mdd": 76571,
+        "pf_deg": 1.5,
+        "recent_pnl": 11760
+      }
+    }
+  }
 }
