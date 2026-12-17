@@ -75,6 +75,16 @@ def load_tx_1m_dataframe():
     df = df.dropna(subset=["dt"]).copy()
     df["trade_date"] = df["dt"].dt.strftime("%Y-%m-%d")
     df["hhmm"] = df["dt"].dt.hour * 100 + df["dt"].dt.minute
+    # 鎖定每個交易日總成交量最大的主力近月合約，避免混入遠月冷門合約造成價格跳空
+    if "contract_date" in df.columns:
+        vol_by_contract = df.groupby(["trade_date", "contract_date"])["volume"].sum().reset_index()
+        main_contracts = (
+            vol_by_contract.sort_values(["trade_date", "volume"], ascending=[True, False])
+            .drop_duplicates("trade_date")[["trade_date", "contract_date"]]
+        )
+        df = df.merge(main_contracts, on=["trade_date", "contract_date"], how="inner")
+        print(f"🔎 [診斷] 已鎖定每日主力合約，過濾後總筆數: {len(df):,} | 合約範例: {main_contracts['contract_date'].head(3).tolist()}")
+
     df = df.sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
     print(f"🔎 [診斷] 原始欄位: {list(df.columns)}")
     print(f"🔎 [診斷] 時間範圍: {df['dt'].min()} ~ {df['dt'].max()} | 總筆數: {len(df):,}")
@@ -188,8 +198,12 @@ def simulate_intraday_vol_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=
                     if hhmm >= 1340:
                         exit_raw_a = cl - entry_a
                         break
-                    # 檢查停損 / 移動停利
-                    cur_sl_level = sl_pts_a - max(0.0, best_a - atr20 * 0.55) if best_a >= atr20 * 0.55 else sl_pts_a
+                    # 修正後移動停利：獲利達 0.6x ATR20 後鎖利（回吐 0.3x ATR20 即出場）
+                    if best_a >= atr20 * 0.60:
+                        locked_a = best_a - atr20 * 0.30
+                        cur_sl_level = -locked_a
+                    else:
+                        cur_sl_level = sl_pts_a
                     if (lo - entry_a) <= -cur_sl_level:
                         exit_raw_a = -cur_sl_level
                         break
@@ -355,6 +369,8 @@ def main():
 
     # 基準組（6點交易成本）
     base_trades = simulate_intraday_vol_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=6.0)
+    for k in ["VOL_A", "VOL_B"]:
+        print(f"🔎 [{k}] 前 5 筆交易明細: {base_trades.get(k, [])[:5]}")
     # 成本翻倍劣化組（14點交易成本）
     deg_trades = simulate_intraday_vol_strategies(df_1m, daily_map, param_mult=1.0, cost_pts=14.0)
     # 參數高原鄰域組（0.80x, 0.90x, 1.10x, 1.20x）
