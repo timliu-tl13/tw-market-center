@@ -890,10 +890,10 @@ def main():
 
     if actual_chip_date:
         target_5_days = [d for d in recent_5_days if d <= actual_chip_date][-5:]
-        for st in scan_targets:
+
+        def _scan_one_stock(st):
             if API_CALL_COUNT >= MAX_API_CALLS_PER_RUN:
-                print(f"⚠️ 已達單次執行預算 ({API_CALL_COUNT})，完成分點掃描 ({len(v7_stocks)} 檔)。")
-                break
+                return None, []
 
             code, vol, close_p, open_p, chg_pct = st["c"], st["v"], st["p"], st["o"], st["chg"]
             high_p = st.get("h", max(close_p, open_p))
@@ -922,6 +922,7 @@ def main():
             f_lots = foreign_lots_today_map.get(code, 0.0)
             m_chg_lots = margin_map.get(code, {}).get("mc", 0)
 
+            local_snipers = []
             if (
                 dist_high20 >= -3.0
                 and bias_ma20 > 8.0
@@ -929,7 +930,7 @@ def main():
                 and upper_shadow_pct >= 2.0
                 and f_lots < -300.0
             ):
-                event_sniper_picks.append({
+                local_snipers.append({
                     "c": code, "n": st["n"], "p": close_p, "chg": chg_pct,
                     "bias_ma20": bias_ma20, "vr5": vr5, "upper_shadow_pct": upper_shadow_pct,
                     "foreign_lots": int(round(f_lots)), "margin_chg": m_chg_lots,
@@ -943,7 +944,7 @@ def main():
                 and f_lots < -300.0
                 and m_chg_lots >= 200
             ):
-                event_sniper_picks.append({
+                local_snipers.append({
                     "c": code, "n": st["n"], "p": close_p, "chg": chg_pct,
                     "bias_ma20": bias_ma20, "vr5": vr5, "upper_shadow_pct": upper_shadow_pct,
                     "foreign_lots": int(round(f_lots)), "margin_chg": m_chg_lots,
@@ -960,11 +961,11 @@ def main():
                 if not df_d.empty:
                     br_frames.append(df_d)
             if not br_frames:
-                continue
+                return None, local_snipers
             br_df = pd.concat(br_frames, ignore_index=True)
             br_df = br_df[br_df["date"].isin(target_5_days)].copy()
             if br_df.empty:
-                continue
+                return None, local_snipers
             br_df["net_lots"] = (br_df["buy"] - br_df["sell"]) / 1000.0
 
             br_1d = br_df[br_df["date"] == actual_chip_date].groupby("securities_trader_id")["net_lots"].sum()
@@ -1035,7 +1036,7 @@ def main():
             else:
                 adv = "－中性觀望"
 
-            v7_stocks.append({
+            stock_obj = {
                 "c": code, "n": st["n"], "p": close_p, "chg": chg_pct, "v": vol,
                 "vr1": vr1, "vr5": vr5, "vin": vin, "vtag": "🔥爆量點火" if vin else "－",
                 "pin": pin, "ptag": "🏆帶量創高" if pin else "－",
@@ -1047,7 +1048,22 @@ def main():
                 "it5_amt": it5_amt, "sit": sit,
                 "bs": bs, "sg": sg, "sit_buy": sit_buy, "sms": sms,
                 "sc": sc, "adv": adv, "news_risk": []
-            })
+            }
+            return stock_obj, local_snipers
+
+        print(f"⚡ 啟動 6 執行緒並行掃描 {len(scan_targets)} 檔近 5 日分點明細...")
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futures = {ex.submit(_scan_one_stock, st): st for st in scan_targets}
+            for fut in as_completed(futures):
+                try:
+                    s_obj, snipers = fut.result()
+                    if s_obj:
+                        v7_stocks.append(s_obj)
+                    if snipers:
+                        event_sniper_picks.extend(snipers)
+                except Exception:
+                    pass
+        print(f"✅ 並行分點掃描完成：共取得 {len(v7_stocks)} 檔完整籌碼（API 累計：{API_CALL_COUNT}）")
 
     # 對打黑 K 候選前 30 檔執行突發利多新聞防雷掃描（含漲停板直接標記）
     black_k_top = sorted(
