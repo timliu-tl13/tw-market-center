@@ -5,14 +5,13 @@ from datetime import datetime, timedelta
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from daily_alpha_lab import load_history, save_history
 
-# 精準鎖定 7 支最終定案核心主力（每支只匹配最新 1 筆）
-EXACT_7_PRODUCTION = [
+# 精準鎖定最終定案核心主力（已移除除役之 S6「外資流出震盪拉回放空」）
+EXACT_PRODUCTION = [
     "打黑K無量誘多終極版",
     "波段多頭基礎動能版 (v1.0",
     "波段首選漲停基因終極版 (v3.0",
     "股東會除權息前土洋雙買",
     "營收公布前法人潛伏量縮整理多",
-    "外資流出震盪拉回放空",
     "三大法人現貨賣超>100億"
 ]
 
@@ -37,11 +36,11 @@ def sync_vault():
 
     cleaned_exps = list(dedup_map.values())
 
-    # 2. 重設所有策略的 production 狀態，僅精準標記這 7 支主力
+    # 2. 重設所有策略的 production 狀態，僅精準標記最終定案主力
     prod_count = 0
     for item in cleaned_exps:
         name = str(item.get("name", ""))
-        if any(kw in name for kw in EXACT_7_PRODUCTION):
+        if any(kw in name for kw in EXACT_PRODUCTION):
             item["tier"] = "production"
             item["passed"] = True
             prod_count += 1
