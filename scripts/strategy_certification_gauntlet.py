@@ -542,6 +542,8 @@ def main():
 
     # 1. 基準組（1.0x 參數，標準成本）
     base_fut = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=1.0, cost_pts=6.0)
+    for sid in ["S6", "S7", "S8", "S9"]:
+        print(f"🔎 [{sid}] 前5筆:", base_fut.get(sid, [])[:5])
     base_stk = extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.25)
     base_all = {**base_stk, **base_fut}
 
