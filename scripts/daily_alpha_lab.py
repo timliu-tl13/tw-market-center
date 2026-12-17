@@ -25,6 +25,7 @@ ENCRYPTED_VAULT_PATH = "public/alpha_lab_vault.json"
 DASHBOARD_DATA_PATH = "public/market_dashboard_data.json"
 PROFILE_PATH = "data/researcher_profile.json"
 TX_1M_CACHE_PATH = "data/tx_1m_5y.parquet"
+TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 STOCK_CACHE_PATH = "data/stock_5y_cache.parquet"
 
 DEFAULT_STOCK_UNIVERSE = [
@@ -35,6 +36,22 @@ DEFAULT_STOCK_UNIVERSE = [
     "2002", "1101", "1301", "1303", "2327", "2492", "3035", "3529", "6415", "8069",
     "3105", "4968", "6239", "6176", "5347", "5483", "6488", "8299", "3264", "6147"
 ]
+
+PROTECTED_COLS = {
+    "date", "code", "open", "max", "min", "close", "volume",
+    "next_open", "next_close", "next_gap_pct",
+    "fwd_1d_oc", "fwd_3d_oc", "fwd_5d_oc",
+    "fwd_1d_pts", "fwd_3d_pts", "fwd_5d_pts",
+    "intraday_0915_1330_pts"
+}
+
+FORBIDDEN_EXPR_TOKENS = (
+    "__", "import", "exec", "eval", "open", "os.", "sys.", "lambda",
+    "def ", "class ", "while ", "for ", "globals", "locals", "getattr",
+    "setattr", "delattr", "subprocess", "requests", "read_", "to_csv",
+    "to_parquet", "to_json", "to_pickle", "fwd_", "next_open", "next_close",
+    "intraday_0915_1330_pts"
+)
 
 _CACHED_MODELS = None
 
@@ -209,6 +226,66 @@ def perturb_expression(expr, scale=0.8):
         val = round(num * scale, 3)
         return str(int(val)) if val.is_integer() else str(val)
     return re.sub(r"(?<![a-zA-Z0-9_])-?\d+(?:\.\d+)?", _repl, expr)
+
+
+def apply_derived_features(df, derived_features, group_col=None):
+    """
+    安全執行沙盒：允許 AI 自創衍生特徵公式（如 "basis_z20 = (ret_1d - ret_1d.rolling(20).mean()) / ret_1d.rolling(20).std()"）。
+    - 個股資料會依 group_col="code" 分組計算，避免跨股污染。
+    - 嚴格禁止寫入未來欄位、覆蓋基礎欄位或使用危險語法。
+    """
+    if not derived_features:
+        return df.copy(), []
+    if not isinstance(derived_features, list):
+        raise ValueError("derived_features 必須為字串陣列")
+
+    parsed = []
+    for raw_line in derived_features[:6]:
+        if not isinstance(raw_line, str) or "=" not in raw_line:
+            continue
+        feat_name, rhs = raw_line.split("=", 1)
+        feat_name = feat_name.strip()
+        rhs = rhs.strip()
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]{1,40}$", feat_name):
+            raise ValueError(f"不合法的衍生特徵名稱：{feat_name}")
+        if feat_name in PROTECTED_COLS:
+            raise ValueError(f"禁止覆蓋保護欄位：{feat_name}")
+        low_rhs = rhs.lower()
+        for bad in FORBIDDEN_EXPR_TOKENS:
+            if bad in low_rhs:
+                raise ValueError(f"衍生特徵公式包含禁用或未來函數關鍵字 ({bad})：{raw_line}")
+        parsed.append((feat_name, rhs))
+
+    if not parsed:
+        return df.copy(), []
+
+    def _eval_block(block_df):
+        b = block_df.copy()
+        local_ns = {col: b[col] for col in b.columns}
+        local_ns["np"] = np
+        local_ns["pd"] = pd
+        safe_builtins = {"abs": abs, "min": min, "max": max, "round": round}
+        for f_name, f_rhs in parsed:
+            res = eval(f_rhs, {"__builtins__": safe_builtins}, local_ns)
+            if isinstance(res, pd.Series):
+                s = res.reindex(b.index)
+            else:
+                s = pd.Series(res, index=b.index)
+            s = pd.to_numeric(s, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            b[f_name] = s
+            local_ns[f_name] = s
+        return b
+
+    if group_col and group_col in df.columns:
+        parts = []
+        for _, grp in df.sort_values([group_col, "date"]).groupby(group_col, sort=False):
+            parts.append(_eval_block(grp))
+        work_df = pd.concat(parts, ignore_index=False).sort_index()
+    else:
+        work_df = _eval_block(df.sort_values("date"))
+
+    applied_exprs = [f"{n} = {r}" for n, r in parsed]
+    return work_df, applied_exprs
 
 
 def get_stock_universe():
@@ -405,7 +482,6 @@ def build_futures_dataset(start_date, end_date):
     day_df = day_df.sort_values("date").reset_index(drop=True)
     night_map = night_df.set_index("date")[["open", "max", "min", "close"]].to_dict("index") if not night_df.empty else {}
 
-    # 融合前一晚夜盤(15:00~05:00) + 當日日盤(08:45~13:45) 形成完整全天候交易日
     full_rows = []
     dates_list = day_df["date"].tolist()
     for idx, row in day_df.iterrows():
@@ -437,11 +513,23 @@ def build_futures_dataset(start_date, end_date):
         inst_df["diff_yi"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1e8
         f_map = inst_df[inst_df["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum()
         t_map = inst_df[inst_df["name"] == "Investment_Trust"].groupby("date")["diff_yi"].sum()
+        tot_map = inst_df.groupby("date")["diff_yi"].sum()
         tx_df["foreign_yi"] = tx_df["date"].map(f_map).fillna(0.0)
         tx_df["trust_yi"] = tx_df["date"].map(t_map).fillna(0.0)
+        tx_df["inst_total_yi"] = tx_df["date"].map(tot_map).fillna(0.0)
     else:
         tx_df["foreign_yi"] = 0.0
         tx_df["trust_yi"] = 0.0
+        tx_df["inst_total_yi"] = 0.0
+
+    taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_date, end_date=end_date)
+    if not taiex.empty:
+        taiex["idx_c"] = taiex["close"].apply(sfloat)
+        taiex = taiex.sort_values("date").drop_duplicates("date")
+        tx_df = tx_df.merge(taiex[["date", "idx_c"]], on="date", how="left")
+        tx_df["basis_pct"] = ((tx_df["close"] - tx_df["idx_c"]) / tx_df["idx_c"] * 100.0).round(3)
+    else:
+        tx_df["basis_pct"] = 0.0
 
     df = tx_df.copy()
     df["prev_close"] = df["close"].shift(1)
@@ -454,6 +542,7 @@ def build_futures_dataset(start_date, end_date):
     df["range_pts"] = df["max"] - df["min"]
     df["range_pct"] = (df["max"] - df["min"]) / df["prev_close"] * 100.0
     df["upper_shadow_pts"] = df["max"] - df[["open", "close"]].max(axis=1)
+    df["lower_shadow_pts"] = df[["open", "close"]].min(axis=1) - df["min"]
 
     df["ma5"] = df["close"].rolling(5).mean()
     df["ma10"] = df["close"].rolling(10).mean()
@@ -466,6 +555,8 @@ def build_futures_dataset(start_date, end_date):
     df["vr1"] = df["volume"] / df["volume"].shift(1).replace(0, np.nan)
     df["vr5"] = df["volume"] / df["vol_ma5"].replace(0, np.nan)
     df["atr3_pts"] = df["range_pts"].rolling(3).mean()
+    df["atr20_pts"] = df["range_pts"].rolling(20).mean()
+    df["atr3_over_atr20"] = df["atr3_pts"] / df["atr20_pts"].replace(0, np.nan)
     df["atr5_pct"] = df["range_pct"].rolling(5).mean()
     df["foreign_3d_yi"] = df["foreign_yi"].rolling(3).sum()
 
@@ -511,11 +602,9 @@ def build_futures_dataset(start_date, end_date):
         except Exception as e:
             print(f"⚠️ 讀取本地台指期 1 分 K 警告: {e}")
 
-
-    txo_cache_path = "data/txo_features_5y.parquet"
-    if os.path.exists(txo_cache_path):
+    if os.path.exists(TXO_CACHE_PATH):
         try:
-            txo_df = pd.read_parquet(txo_cache_path)
+            txo_df = pd.read_parquet(TXO_CACHE_PATH)
             if not txo_df.empty and "date" in txo_df.columns:
                 txo_cols = [
                     c for c in [
@@ -537,6 +626,7 @@ def build_futures_dataset(start_date, end_date):
                 print(f"🎯 成功融合 TXO 選擇權特徵（{len(txo_df)} 個交易日）！")
         except Exception as e:
             print(f"⚠️ 讀取 TXO 選擇權特徵失敗: {e}")
+
     df = df.dropna(subset=["ma20", "next_open", "fwd_1d_pts"]).copy()
     print(f"✅ 台指期 5 年全天候特徵資料庫建立完成：共 {len(df):,} 個交易日")
     return df, has_1m
@@ -729,7 +819,8 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
         prompt = f"""
 {profile_text}
 
-請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台股個股交易假說」，特別著重**漲停基因多頭爆發（Limit-Up DNA）、量縮窒息突破、或短線過度反應均值回歸**。
+請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台股個股交易假說」。
+**你可以自由在 `derived_features` 裡發明 1～3 個全新衍生特徵**（例如量價滾動相關係數、Z-score、偏態 skew、波動加速度、均線斜率等），再於 `pandas_expr` 中引用它們。
 
 【重要頻率要求】：
 過去 5 年約 1,220 個交易日，策略必須具備實戰週轉率（**5 年總交易筆數必須介於 250 筆 ～ 2,500 筆之間**）。
@@ -740,14 +831,18 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【可用特徵欄位（T 日收盤資料，隔日 T+1 開盤進場，絕無未來函數）】：
+【基礎特徵欄位（T 日收盤資料，隔日 T+1 開盤進場，嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
 - 價格漲跌：ret_1d, ret_3d, ret_5d, gap_pct, body_pct, range_pct, upper_shadow_pct, lower_shadow_pct
 - 均線乖離：bias_ma5, bias_ma20, bias_ma60
 - 量能倍數：vr1, vr5, vr20
 - 位階距離：dist_high20, dist_low20
 - 法人籌碼(張)：foreign_lots, trust_lots, trust_3d_lots, trust_5d_lots, foreign_3d_lots, foreign_5d_lots
-- 隔日開盤過濾：next_gap_pct
-- 漲停基因：is_limit_up(今日漲停1/0), prev_limit_up(昨日漲停1/0), upper_shadow_ratio(上影線佔振幅比0~1), vol_contraction_3d(近3日量縮比)
+- 隔日開盤過濾（僅限 pandas_expr）：next_gap_pct
+- 漲停基因：is_limit_up, prev_limit_up, upper_shadow_ratio, vol_contraction_3d
+
+【derived_features 範例（會自動依每檔股票獨立計算，支援 Series.rolling / shift / diff / pct_change / corr / skew / std / mean / rank / np）】：
+- "vol_price_corr10 = ret_1d.rolling(10).corr(vr1)"
+- "trust_z20 = (trust_lots - trust_lots.rolling(20).mean()) / trust_lots.rolling(20).std().replace(0, np.nan)"
 
 {feedback_note}
 
@@ -760,19 +855,22 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
   "hypothesis": "一句話說明背後的台股籌碼或行為金融學假說（45字內）",
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
-  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= =="
+  "derived_features": ["新特徵公式字串，若不需要可留空陣列 []"],
+  "pandas_expr": "合法的 Pandas 布林運算式，可使用基礎欄位與你自創的衍生特徵"
 }}
 """
         idea = call_gemini_json(prompt)
         expr = str(idea.get("pandas_expr", "")).strip()
+        derived_list = idea.get("derived_features", [])
         direction = str(idea.get("direction", "long")).lower().strip()
         hold_days = int(idea.get("hold_days", 1))
         if hold_days not in (1, 3, 5):
             hold_days = 1
 
         try:
-            mask = safe_eval_condition(df, expr)
-            trades = df[mask].copy()
+            work_df, applied_feats = apply_derived_features(df, derived_list, group_col="code")
+            mask = safe_eval_condition(work_df, expr)
+            trades = work_df[mask].copy()
             if len(trades) < 250:
                 feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 筆，未達至少 250 筆標準！請放寬門檻數值。"
                 continue
@@ -787,7 +885,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
             daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index()
             max_dd_pct, _, pf_val, sharpe_val, payoff_val = calc_risk_metrics(daily_port_ret, all_dates)
             worst_trade_pct = round(float(trades["net_ret"].min()), 2)
-            robustness_text = check_parameter_robustness(df, expr, direction, hold_days, is_futures=False)
+            robustness_text = check_parameter_robustness(work_df, expr, direction, hold_days, is_futures=False)
 
             trades_cnt = int(len(trades))
             active_days = int(trades["date"].nunique())
@@ -804,7 +902,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 
             lesson_prompt = f"""
 {profile_text}
-策略「{idea['name']}」({idea['hypothesis']})，引用理論：{idea.get('cited_theory', '')}
+策略「{idea['name']}」({idea['hypothesis']})，引用理論：{idea.get('cited_theory', '')}，自創特徵：{applied_feats}
 5年實測結果：共 {trades_cnt} 筆，勝率 {win_rate}%，賺賠比 {payoff_val}:1，單筆均報 {avg_ret:+.2f}%，PF {pf_val}，夏普 {sharpe_val}，MDD -{max_dd_pct:.1f}%。
 請寫出一段「深度量化學習心得」（130～180字繁體中文）。
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
@@ -823,6 +921,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 "hypothesis": idea["hypothesis"],
                 "condition_desc": idea["condition_desc"],
                 "param_rationale": idea.get("param_rationale", ""),
+                "derived_features": applied_feats,
                 "robustness": robustness_text,
                 "pandas_expr": expr,
                 "trades": trades_cnt,
@@ -842,7 +941,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 "lesson": deep_lesson
             }
         except Exception as e:
-            feedback_note = f"⚠️ 上一次運算式 `{expr}` 執行錯誤（{e}），請確保只使用指定欄位與 & | 括號語法。"
+            feedback_note = f"⚠️ 上一次特徵或條件執行錯誤（{e}），請確保 derived_features 語法正確且只引用基礎欄位。"
 
     return None
 
@@ -858,6 +957,10 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     dir_zh = "做多" if is_long else "放空"
     use_intraday_1m = (not is_swing) and has_1m and ("intraday_0915_1330_pts" in df.columns)
 
+    dir_override = (
+        "【本題特別指示】：忽略上方偏重放空的預設限制，本題請專注設計台指期短線做多策略。"
+        if is_long else ""
+    )
     role_desc = (
         f"「台指期日盤＋夜盤全天候波段{dir_zh}策略（direction 必須為 {dir_code}，持有 3 或 5 個完整交易日）」"
         if is_swing
@@ -868,9 +971,9 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
         )
     )
     micro_hint = (
-        "多方微結構、夜盤跳空續攻、急殺止穩或法人買盤籌碼假說"
+        "多方微結構、夜盤跳空續攻、急殺止穩、選擇權支撐或法人買盤籌碼假說"
         if is_long
-        else "空方不對稱微結構、夜盤跳空誘多或法人賣超籌碼假說"
+        else "空方不對稱微結構、夜盤跳空誘多、選擇權壓力或法人賣超籌碼假說"
     )
     hold_rule = "3 或 5" if is_swing else "1"
     extra_1m_fields = "\n- 早盤1分K微結構：orb30_pts, orb30_ret_pct" if use_intraday_1m else ""
@@ -879,8 +982,10 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     for attempt in range(4):
         prompt = f"""
 {profile_text}
+{dir_override}
 
-請提出 1 個**全新、與過去歷史紀錄完全不重複**的{role_desc}，並轉化為可回測的 Pandas 條件表達式。
+請提出 1 個**全新、與過去歷史紀錄完全不重複**的{role_desc}。
+**你可以自由在 `derived_features` 裡發明 1～3 個全新衍生特徵**（例如基差 Z-score、量價滾動相關係數、報酬偏態/峰態、波動率加速度、期貨×選擇權二階背離等），再於 `pandas_expr` 中引用它們。
 方向強制為{dir_zh}（`"direction": "{dir_code}"`），5 年交易次數必須介於 120 次 ～ 600 次之間。
 
 【已納入大腦的經典量化理論庫】：
@@ -889,13 +994,18 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【可用特徵欄位（已整合夜盤＋日盤全天候行情）】：
-- 期貨價格動能：ret_1d, ret_3d, gap_pct, night_ret_pct, body_pts, body_pct, range_pts, range_pct, upper_shadow_pts, atr3_pts, atr5_pct
-- 均線乖離：bias_ma5, bias_ma20
+【基礎特徵欄位（已整合夜盤＋日盤全天候行情；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
+- 期貨價格動能：ret_1d, ret_3d, gap_pct, night_ret_pct, body_pts, body_pct, range_pts, range_pct, upper_shadow_pts, lower_shadow_pts, atr3_pts, atr20_pts, atr3_over_atr20, atr5_pct
+- 均線乖離與基差：bias_ma5, bias_ma20, basis_pct
 - 量能倍數：vr1, vr5
-- 現貨三大法人(億元)：foreign_yi, trust_yi, foreign_3d_yi
-- 隔日開盤過濾：next_gap_pct{extra_1m_fields}
-- 選擇權情緒與支撐壓力：txo_vix, txo_vix_chg, txo_pc_ratio, txo_pc_bias20, dist_call_oi_pct(離Call最大OI天花板距離%), dist_put_oi_pct(離Put最大OI地板距離%)
+- 現貨三大法人(億元)：foreign_yi, trust_yi, inst_total_yi, foreign_3d_yi
+- 選擇權情緒與支撐壓力：txo_vix, txo_vix_chg, txo_pc_ratio, txo_pc_bias20, dist_call_oi_pct, dist_put_oi_pct
+- 隔日開盤過濾（僅限 pandas_expr）：next_gap_pct{extra_1m_fields}
+
+【derived_features 範例（支援 Series.rolling / shift / diff / pct_change / corr / skew / kurt / std / mean / rank / np）】：
+- "basis_z20 = (basis_pct - basis_pct.rolling(20).mean()) / basis_pct.rolling(20).std().replace(0, np.nan)"
+- "vix_accel = txo_vix.diff(1) - txo_vix.shift(1).diff(1)"
+- "vol_price_corr10 = ret_1d.rolling(10).corr(vr1)"
 
 {feedback_note}
 
@@ -908,11 +1018,13 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
   "hypothesis": "一句話說明背後的{micro_hint}（45字內）",
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
-  "pandas_expr": "合法的 Pandas 布林運算式，僅使用上述欄位與 & | > < >= <= =="
+  "derived_features": ["新特徵公式字串，若不需要可留空陣列 []"],
+  "pandas_expr": "合法的 Pandas 布林運算式，可使用基礎欄位與你自創的衍生特徵"
 }}
 """
         idea = call_gemini_json(prompt)
         expr = str(idea.get("pandas_expr", "")).strip()
+        derived_list = idea.get("derived_features", [])
         hold_days = int(idea.get("hold_days", 3 if is_swing else 1))
         if is_swing and hold_days not in (3, 5):
             hold_days = 3
@@ -920,8 +1032,9 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             hold_days = 1
 
         try:
-            mask = safe_eval_condition(df, expr)
-            trades = df[mask].copy()
+            work_df, applied_feats = apply_derived_features(df, derived_list, group_col=None)
+            mask = safe_eval_condition(work_df, expr)
+            trades = work_df[mask].copy()
             if len(trades) < 120:
                 feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次，未達至少 120 次標準！請放寬門檻數值。"
                 continue
@@ -941,7 +1054,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             daily_pts = trades.set_index("date")["net_pts"]
             max_dd_pts, worst_trade_pts, pf_val, sharpe_val, payoff_val = calc_risk_metrics(daily_pts, all_dates)
             robustness_text = check_parameter_robustness(
-                df, expr, dir_code, hold_days, is_futures=True, is_intraday=use_intraday_1m
+                work_df, expr, dir_code, hold_days, is_futures=True, is_intraday=use_intraday_1m
             )
 
             trades_cnt = int(len(trades))
@@ -960,7 +1073,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             hold_label = "日內09:15-13:30" if use_intraday_1m else f"日夜盤抱{hold_days}日"
             lesson_prompt = f"""
 {profile_text}
-台指期{dir_zh}策略「{idea['name']}」({idea['hypothesis']})，週期：{hold_label}。
+台指期{dir_zh}策略「{idea['name']}」({idea['hypothesis']})，週期：{hold_label}，自創特徵：{applied_feats}。
 5年實測結果：共 {trades_cnt} 次，勝率 {win_rate}%，賺賠比 {payoff_val}:1，均賺 {avg_pts:+.1f} 點，PF {pf_val}，夏普 {sharpe_val}，MDD -{max_dd_pts} 點。
 請寫出一段「深度量化學習心得」（130～180字繁體中文）。
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
@@ -980,6 +1093,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 "hypothesis": idea["hypothesis"],
                 "condition_desc": idea["condition_desc"],
                 "param_rationale": idea.get("param_rationale", ""),
+                "derived_features": applied_feats,
                 "robustness": robustness_text,
                 "pandas_expr": expr,
                 "trades": trades_cnt,
@@ -998,7 +1112,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 "lesson": deep_lesson
             }
         except Exception as e:
-            feedback_note = f"⚠️ 上一次運算式 `{expr}` 執行錯誤（{e}），請確保只使用指定欄位與 & | 括號語法。"
+            feedback_note = f"⚠️ 上一次特徵或條件執行錯誤（{e}），請確保 derived_features 語法正確且只引用基礎欄位。"
 
     return None
 
@@ -1006,7 +1120,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 def evolve_existing_production_strategy(
     stock_df, futures_df, past_experiments, past_literature, profile_text, today_str, target_idx=None
 ):
-    """挑選 1 支現有主力策略，針對其虧損樣本提出 1 個具體優化濾網並實際回測驗證"""
+    """挑選 1 支現有主力策略，針對其虧損樣本提出 1 個具體優化濾網（支援自創衍生特徵與 TXO 選擇權）並回測驗證"""
     prod_list = [x for x in past_experiments if x.get("tier") == "production" and x.get("pandas_expr")]
     if not prod_list:
         return None
@@ -1019,6 +1133,16 @@ def evolve_existing_production_strategy(
         return None
 
     lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in past_literature[-9:]])
+    avail_fields = (
+        "ret_1d, ret_3d, gap_pct, night_ret_pct, body_pct, range_pct, upper_shadow_pts, lower_shadow_pts, "
+        "bias_ma5, bias_ma20, basis_pct, vr1, vr5, atr3_pts, atr20_pts, atr3_over_atr20, atr5_pct, "
+        "foreign_yi, trust_yi, inst_total_yi, foreign_3d_yi, "
+        "txo_vix, txo_vix_chg, txo_pc_ratio, txo_pc_bias20, dist_call_oi_pct, dist_put_oi_pct"
+        if is_fut else
+        "ret_1d, ret_3d, ret_5d, bias_ma5, bias_ma20, bias_ma60, vr1, vr5, vr20, dist_high20, "
+        "foreign_lots, trust_lots, trust_3d_lots, foreign_3d_lots, is_limit_up, prev_limit_up, "
+        "upper_shadow_ratio, vol_contraction_3d"
+    )
     prompt = f"""
 {profile_text}
 
@@ -1030,26 +1154,29 @@ def evolve_existing_production_strategy(
 【可用經典理論靈感】：
 {lit_context}
 
-請結合上述經典金融理論，提出 **1 個具體的濾網優化或出場改進條件**，寫成新的 `pandas_expr`（必須在原條件基礎上加上更精準的籌碼、波動度 ATR、夜盤動能或均線過濾，嚴禁修改欄位名稱）。
-可用欄位：{"ret_1d, ret_3d, gap_pct, night_ret_pct, body_pct, range_pct, bias_ma5, bias_ma20, vr1, vr5, atr3_pts, atr5_pct, foreign_yi, trust_yi, foreign_3d_yi" if is_fut else "ret_1d, ret_3d, ret_5d, bias_ma5, bias_ma20, bias_ma60, vr1, vr5, vr20, dist_high20, foreign_lots, trust_lots, trust_3d_lots, foreign_3d_lots, is_limit_up, prev_limit_up, upper_shadow_ratio, vol_contraction_3d"}
+請結合上述經典金融理論，提出 **1 個具體的濾網優化或出場改進條件**（可視需要於 `derived_features` 自創 1～2 個新特徵公式，並於 `pandas_expr` 中使用）。
+可用基礎欄位：{avail_fields}
 
 請嚴格輸出 JSON：
 {{
   "opt_name": "優化版策略名稱（含原策略名與版本號，20字內）",
   "opt_theory": "引用的金融理論依據",
   "opt_rationale": "為何這個新濾網能過濾掉原策略的虧損陷阱（60字內）",
+  "derived_features": ["新特徵公式字串，若不需要可留空陣列 []"],
   "pandas_expr": "優化後的完整 Pandas 布林運算式"
 }}
 """
     try:
         idea = call_gemini_json(prompt)
         new_expr = str(idea.get("pandas_expr", "")).strip()
-        mask = safe_eval_condition(df, new_expr)
+        derived_list = idea.get("derived_features", [])
+        work_df, applied_feats = apply_derived_features(df, derived_list, group_col=(None if is_fut else "code"))
+        mask = safe_eval_condition(work_df, new_expr)
         hold_days = int(target.get("hold_days", 3 if is_fut else 5))
         if hold_days not in (1, 3, 5):
             hold_days = 3 if is_fut else 5
         ret_col = f"fwd_{hold_days}d_pts" if is_fut else f"fwd_{hold_days}d_oc"
-        sub = df[mask].dropna(subset=[ret_col]).copy()
+        sub = work_df[mask].dropna(subset=[ret_col]).copy()
         if len(sub) < 40:
             return None
 
@@ -1083,6 +1210,7 @@ def evolve_existing_production_strategy(
             "hypothesis": idea.get("opt_rationale", ""),
             "condition_desc": f"基於【{target.get('name')}】新增濾網優化",
             "delta_note": f"原版夏普 {target.get('sharpe')} ➔ 優化版夏普 {sharpe}｜勝率 {target.get('win_rate')}% ➔ {wr}%｜賺賠比 {target.get('payoff_ratio')}:1 ➔ {payoff}:1",
+            "derived_features": applied_feats,
             "pandas_expr": new_expr,
             "trades": int(len(sub)),
             "win_rate": wr,
@@ -1156,18 +1284,23 @@ def send_telegram_text(msg_text, label="日報"):
 def format_futures_card(res, title_prefix):
     h_label = res.get("hold_label", f"抱{res.get('hold_days', 1)}日")
     t_label = res.get("tier_label") or ("✅ 建議上架觀察" if res["passed"] else "❌ 淘汰（累積經驗）")
-    return [
+    lines = [
         f"{title_prefix} <b>{res['name']}</b>（{res['direction']}・{h_label}）",
         f"🏛️ 引用理論：{res.get('cited_theory', '市場微結構假說')}",
         f"💡 假說：{res['hypothesis']}",
         f"🔍 條件：<code>{res['condition_desc']}</code>",
+    ]
+    if res.get("derived_features"):
+        lines.append(f"🧬 自創特徵：<code>{'；'.join(res['derived_features'])}</code>")
+    lines.extend([
         f"📐 參數依據：{res.get('param_rationale', '')}",
         f"📊 5年實測：<b>{res['trades']} 次</b>｜勝率 <b>{res['win_rate']}%</b>｜賺賠比 <b>{res.get('payoff_ratio', '-')}:1</b>｜均賺 <b>{res['avg_pts']:+.1f} 點</b>",
         f"⚖️ 獲利因子 PF：<b>{res['profit_factor']}</b>｜年化夏普：<b>{res['sharpe']}</b>｜MDD：<b>-{res['max_dd']} 點</b>",
         f"🔬 鄰域穩健度：{res.get('robustness', '')}",
         f"🏷️ 判定：{t_label}",
         f"🧠 <b>深度學習心得：</b>{res['lesson']}"
-    ]
+    ])
+    return lines
 
 
 def send_daily_report(
@@ -1198,13 +1331,17 @@ def send_daily_report(
             f"🏛️ 引用理論：{stock_res.get('cited_theory', '市場微結構假說')}",
             f"💡 假說：{stock_res['hypothesis']}",
             f"🔍 條件：<code>{stock_res['condition_desc']}</code>",
+        ]
+        if stock_res.get("derived_features"):
+            s_lines.append(f"🧬 自創特徵：<code>{'；'.join(stock_res['derived_features'])}</code>")
+        s_lines.extend([
             f"📐 參數依據：{stock_res.get('param_rationale', '')}",
             f"📊 5年實測：<b>{stock_res['trades']} 筆</b>（{stock_res.get('active_days', '-')}日）｜勝率 <b>{stock_res['win_rate']}%</b>｜賺賠比 <b>{stock_res.get('payoff_ratio', '-')}:1</b>｜均報 <b>{stock_res['avg_ret']:+.2f}%</b>",
             f"⚖️ 獲利因子 PF：<b>{stock_res['profit_factor']}</b>｜年化夏普：<b>{stock_res['sharpe']}</b>｜MDD：<b>-{stock_res['max_dd']:.1f}%</b>",
             f"🔬 鄰域穩健度：{stock_res.get('robustness', '')}",
             f"🏷️ 判定：{t_label}",
             f"🧠 <b>深度學習心得：</b>{stock_res['lesson']}"
-        ]
+        ])
         send_telegram_text("\n".join(s_lines), label="每日個股實驗日報")
         time.sleep(1)
 
@@ -1229,7 +1366,7 @@ def run_daily():
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print(f"🚀 啟動每日 AI 策略研發實驗室 ({today_str}｜短線多空各1＋優化2主力)...")
+    print(f"🚀 啟動每日 AI 策略研發實驗室 ({today_str}｜自創特徵沙盒＋TXO選擇權＋短線多空各1＋優化2主力)...")
     profile_text = load_researcher_profile()
     history = load_history()
     past_experiments = history.get("experiments", [])
@@ -1312,11 +1449,12 @@ def run_daily():
             history["experiments"] = past_experiments
             save_history(history)
             print(f"🧬 [4/4 現有主力屍檢優化 {k+1}/{opt_targets}] {opt_res['name']} | {opt_res['delta_note']}")
+            feat_line = f"\n🧬 自創特徵：<code>{'；'.join(opt_res['derived_features'])}</code>" if opt_res.get("derived_features") else ""
             send_telegram_text(
                 f"🧬 <b>【每日既有主力策略進化優化報告 {k+1}/{opt_targets}】</b>（{today_str}）\n"
                 f"🎯 優化標的：<b>{opt_res['name']}</b>\n"
                 f"🏛️ 融入理論：{opt_res['cited_theory']}\n"
-                f"💡 改進邏輯：{opt_res['hypothesis']}\n"
+                f"💡 改進邏輯：{opt_res['hypothesis']}{feat_line}\n"
                 f"📊 5年對比：<b>{opt_res['delta_note']}</b>\n"
                 f"🔍 新條件式：<code>{opt_res['pandas_expr']}</code>",
                 label=f"每日主力優化報告({k+1}/{opt_targets})"
