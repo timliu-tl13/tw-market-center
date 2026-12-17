@@ -582,7 +582,7 @@ def call_gemini_json(prompt):
                 "responseMimeType": "application/json"
             }
         }
-        for attempt in range(4):
+        for attempt in range(2):
             try:
                 r = requests.post(url, json=payload, timeout=75)
                 if r.status_code == 200:
@@ -590,17 +590,22 @@ def call_gemini_json(prompt):
                     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
                     cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip())
                     return json.loads(cleaned)
-                last_err = f"[{model_name}] HTTP {r.status_code}: {r.text[:250]}"
+
+                err_text = r.text[:250]
+                last_err = f"[{model_name}] HTTP {r.status_code}: {err_text}"
                 if r.status_code == 404:
                     break
+                if r.status_code == 429 and "exceeded your current quota" in err_text.lower():
+                    print(f"⛔ {model_name} 配額已用完，立刻切換下一個模型...")
+                    break
                 if r.status_code in (429, 500, 502, 503, 504):
-                    wait_sec = 10 * (attempt + 1)
+                    wait_sec = 5 if attempt == 0 else 15
                     print(f"⚠️ {model_name} 暫時忙碌 ({r.status_code})，等待 {wait_sec} 秒後重試...")
                     time.sleep(wait_sec)
                     continue
             except Exception as e:
                 last_err = f"[{model_name}] {str(e)}"
-            time.sleep(4)
+            time.sleep(3)
     raise RuntimeError(f"Gemini API 呼叫失敗: {last_err}")
 
 
