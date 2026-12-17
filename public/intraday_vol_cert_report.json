@@ -1,4 +1,81 @@
 {
-  "updated_at": "2026-12-17 08:54",
-  "strategies": {}
+  "updated_at": "2026-12-17 10:29",
+  "strategies": {
+    "VOL_A": {
+      "name": "🅰️ 日內恐慌竭盡 V 轉多（專吃殺千點爆量反轉）",
+      "trades": 14,
+      "win_rate": 0.0,
+      "pf": 0.0,
+      "avg_pts": -247.2,
+      "total_ntd": -138440,
+      "pass_count": 2,
+      "tier": "⚠️ B級（留實驗室調整）",
+      "details": {
+        "mc": {
+          "p95_mdd": 152467,
+          "p99_mdd": 153730,
+          "p05_total": -152467,
+          "ruin_pct": 23.38
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 0,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 0
+          }
+        },
+        "plateau": {
+          "positive_ratio": 0.0
+        },
+        "degrade": {
+          "net_after_trim": -142480,
+          "pf_after_trim": 0.0
+        },
+        "recent_12m": {
+          "recent_trades": 0,
+          "recent_pnl": 0,
+          "recent_wr": 0.0
+        }
+      }
+    },
+    "VOL_B": {
+      "name": "🅱️ 波動爆發非對稱順勢空（Moreira/Muir 變形）",
+      "trades": 14,
+      "win_rate": 0.0,
+      "pf": 0.0,
+      "avg_pts": -178.0,
+      "total_ntd": -165640,
+      "pass_count": 1,
+      "tier": "⚠️ B級（留實驗室調整）",
+      "details": {
+        "mc": {
+          "p95_mdd": 172078,
+          "p99_mdd": 174135,
+          "p05_total": -172078,
+          "ruin_pct": 100.0
+        },
+        "crisis": {
+          "worst_crisis_pnl": 0,
+          "windows": {
+            "2022升息空頭年": 0,
+            "2024/08千點熔斷股災": 0,
+            "2025/04關稅風暴急殺": 0
+          }
+        },
+        "plateau": {
+          "positive_ratio": 25.0
+        },
+        "degrade": {
+          "net_after_trim": -162420,
+          "pf_after_trim": 0.0
+        },
+        "recent_12m": {
+          "recent_trades": 8,
+          "recent_pnl": -90400,
+          "recent_wr": 0.0
+        }
+      }
+    }
+  }
 }
