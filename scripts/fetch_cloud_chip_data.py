@@ -18,7 +18,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # ==============================================================================
 FINMIND_PLAN = "Sponsor"
 FINMIND_HOURLY_QUOTA = 6000
-MAX_API_CALLS_PER_RUN = 3500
+MAX_API_CALLS_PER_RUN = 4000
 SCAN_TOP_N_STOCKS = 400
 
 FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
@@ -1118,7 +1118,7 @@ def main():
     monthly_revenue = fetch_sponsor_monthly_revenue(stocks_map, now_tw, existing_rev)
 
     # 驗證本次分點數據覆蓋率是否達 50% 以上，若未達標則保留上一份完整籌碼檔不覆蓋
-    valid_chip_cnt = sum(1 for x in v7_stocks if abs(float(x.get("d1", 0))) > 0.001 or abs(float(x.get("mf1", 0))) > 0.001)
+    valid_chip_cnt = sum(1 for x in v7_stocks if abs(float(x.get("d1", 0))) > 0.001)
     is_v7_complete = len(v7_stocks) > 0 and (valid_chip_cnt / len(v7_stocks) >= 0.50)
 
     if is_v7_complete:
