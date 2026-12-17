@@ -120,12 +120,7 @@ def load_5y_tx_full_session(start_str, end_str):
 
 
 def load_tx_15m_locked_contract_data(tx_dates):
-    """
-    載入 data/tx_1m_5y.parquet，保留所有 contract_date 並聚合成 15 分 K。
-    回傳:
-      main_contract_map: {sess_date: dominant_contract_date}
-      bars_15m_map: {(sess_date, contract_date): (o_arr, h_arr, l_arr, c_arr)}
-    """
+    """載入 data/tx_1m_5y.parquet，保留所有 contract_date 並聚合成 15 分 K。"""
     if not os.path.exists(PARQUET_1M_PATH):
         print(f"⚠️ 找不到 {PARQUET_1M_PATH}，台指期將暫用兩段式 OHLC 模擬。")
         return {}, {}
@@ -173,7 +168,6 @@ def load_tx_15m_locked_contract_data(tx_dates):
 
     df = df.sort_values(["contract_date", "dt"]).drop_duplicates(["contract_date", "dt"], keep="last").reset_index(drop=True)
 
-    # 將每根 1 分 K 歸戶到對應的台指期交易日（夜盤歸下一交易日）
     sorted_dates = sorted(str(d) for d in tx_dates)
     n_dates = len(sorted_dates)
 
@@ -190,7 +184,6 @@ def load_tx_15m_locked_contract_data(tx_dates):
     df["sess_date"] = [_map_sess(td, hm) for td, hm in zip(df["trade_date"], df["hhmm"])]
     df = df.dropna(subset=["sess_date"]).copy()
 
-    # 決定每個交易日進場時的預設主力合約（總成交量最大）
     vol_by_sc = df.groupby(["sess_date", "contract_date"])["volume"].sum().reset_index()
     main_df = (
         vol_by_sc.sort_values(["sess_date", "volume"], ascending=[True, False])
@@ -198,7 +191,6 @@ def load_tx_15m_locked_contract_data(tx_dates):
     )
     main_contract_map = dict(zip(main_df["sess_date"], main_df["contract_date"]))
 
-    # 將各 (sess_date, contract_date) 聚合成 15 分 K
     df["dt_15m"] = df["dt"].dt.floor("15min")
     df_15m = (
         df.groupby(["sess_date", "contract_date", "dt_15m"], sort=True)
@@ -227,11 +219,133 @@ def load_tx_15m_locked_contract_data(tx_dates):
     return main_contract_map, bars_15m_map
 
 
-def extract_futures_trades(tx, main_contract_map=None, bars_15m_map=None, param_mult=1.0, cost_pts=6.0):
-    """鎖定同一 contract_date ＋ 15 分 K 收盤價確認停損/移動停利之期貨回測器"""
+def _simulate_locked_futures_trade(
+    tx, i, direction, hold_d, init_sl, be_t, tr_t, tr_b, atr3,
+    main_contract_map, bars_15m_map, cost_pts=6.0, cat_sl_pts=None
+):
+    """單筆期貨模擬：鎖同合約 + 15分K收盤停損/移動停利 + 可選盤中災難硬停損（cat_sl_pts）"""
+    first_d_str = str(tx.iloc[i + 1]["date"])
+    locked_c = main_contract_map.get(first_d_str) if main_contract_map else None
+    first_bars = bars_15m_map.get((first_d_str, locked_c)) if (bars_15m_map and locked_c) else None
+
+    if first_bars is not None and len(first_bars[0]) > 0:
+        entry_p = float(first_bars[0][0])
+        cur_sl = init_sl
+        best_p = 0.0
+        exit_raw = None
+        last_close = entry_p
+        mode = "15m"
+
+        for step in range(1, hold_d + 1):
+            d_str = str(tx.iloc[i + step]["date"])
+            bars = bars_15m_map.get((d_str, locked_c))
+            if bars is None or len(bars[3]) == 0:
+                mode = "expired"
+                break
+
+            o_arr, h_arr, l_arr, c_arr = bars
+            last_close = float(c_arr[-1])
+            for k in range(len(c_arr)):
+                s_o = float(o_arr[k])
+                s_hi = float(h_arr[k])
+                s_lo = float(l_arr[k])
+                s_cl = float(c_arr[k])
+
+                # 雙軌風控：盤中極端災難硬停損（防閃崩黑天鵝）
+                if cat_sl_pts is not None:
+                    open_pnl = (s_o - entry_p) * direction
+                    if open_pnl <= -cat_sl_pts:
+                        exit_raw = open_pnl
+                        break
+                    worst_pnl = (s_lo - entry_p) if direction == 1 else (entry_p - s_hi)
+                    if worst_pnl <= -cat_sl_pts:
+                        exit_raw = -cat_sl_pts
+                        break
+
+                # 平常風控：15 分 K 收盤價確認停損 / 保本 / 移動停利
+                cl_pnl = (s_cl - entry_p) * direction
+                if cl_pnl <= -cur_sl:
+                    exit_raw = cl_pnl
+                    break
+                if cl_pnl > best_p:
+                    best_p = cl_pnl
+                if be_t is not None and best_p >= be_t:
+                    cur_sl = min(cur_sl, -20.0)
+                if tr_t is not None and tr_b is not None and best_p >= tr_t:
+                    eff_back = tr_b
+                    if direction == -1 and best_p >= atr3 * 1.5:
+                        eff_back = min(eff_back, atr3 * 0.35)
+                    cur_sl = min(cur_sl, -(best_p - eff_back))
+            if exit_raw is not None:
+                break
+
+        if exit_raw is None:
+            exit_raw = (last_close - entry_p) * direction
+    else:
+        mode = "ohlc"
+        entry_p = float(tx.iloc[i + 1]["open"])
+        cur_sl = init_sl
+        best_p = 0.0
+        exit_raw = None
+        for step in range(1, hold_d + 1):
+            day_r = tx.iloc[i + step]
+            for s_o, s_hi, s_lo in [
+                (day_r["night_open"], day_r["night_max"], day_r["night_min"]),
+                (day_r["day_open"], day_r["day_max"], day_r["day_min"])
+            ]:
+                open_pnl = (s_o - entry_p) * direction
+                if open_pnl <= -cur_sl:
+                    exit_raw = open_pnl
+                    break
+                worst_pnl = (s_lo - entry_p) if direction == 1 else (entry_p - s_hi)
+                best_pnl = (s_hi - entry_p) if direction == 1 else (entry_p - s_lo)
+                if worst_pnl <= -cur_sl:
+                    exit_raw = -cur_sl
+                    break
+                best_p = max(best_p, best_pnl)
+                if be_t is not None and best_p >= be_t:
+                    cur_sl = min(cur_sl, -20.0)
+                if tr_t is not None and tr_b is not None and best_p >= tr_t:
+                    eff_back = tr_b
+                    if direction == -1 and best_p >= atr3 * 1.5:
+                        eff_back = min(eff_back, atr3 * 0.35)
+                    cur_sl = min(cur_sl, -(best_p - eff_back))
+            if exit_raw is not None:
+                break
+        if exit_raw is None:
+            exit_raw = (float(tx.iloc[i + hold_d]["close"]) - entry_p) * direction
+
+    net_pts = exit_raw - cost_pts
     risk_budget_ntd = ACCOUNT_EQUITY * RISK_PER_TRADE_PCT
-    trades = {"S6": [], "S7": [], "S8": [], "S9": []}
+    lots = max(1, int(risk_budget_ntd // (init_sl * TMF_POINT_VALUE)))
+    pnl_ntd = net_pts * TMF_POINT_VALUE * lots
+    return {
+        "date": first_d_str,
+        "contract": locked_c or "OHLC",
+        "pnl_ntd": pnl_ntd,
+        "pts": round(net_pts, 1),
+        "mode": mode
+    }
+
+
+def extract_futures_trades(
+    tx, main_contract_map=None, bars_15m_map=None,
+    param_mult=1.0, cost_pts=6.0, cat_sl_pts=None,
+    s7_cfg=None
+):
+    """提取台指期交易（已排除淘汰的 S6，僅保留 S7/S8/S9）。"""
+    trades = {"S7": [], "S8": [], "S9": []}
     used_15m_cnt, fallback_ohlc_cnt, expired_early_cnt = 0, 0, 0
+
+    s7_inst = s7_cfg["inst_th"] if s7_cfg else -100.0
+    s7_basis = s7_cfg["basis_th"] if s7_cfg else 0.15
+    s7_sl_mult = s7_cfg["sl_mult"] if s7_cfg else 0.6
+    s7_sl_cap = s7_cfg["sl_cap"] if s7_cfg else 500.0
+    s7_hold = s7_cfg["hold_d"] if s7_cfg else 1
+    s7_be_mult = s7_cfg.get("be_mult", 0.45) if s7_cfg else 0.45
+    s7_tr_mult = s7_cfg.get("tr_mult", 0.90) if s7_cfg else 0.90
+    s7_back_mult = s7_cfg.get("back_mult", 0.45) if s7_cfg else 0.45
+    s7_cat_sl = s7_cfg.get("cat_sl_pts", cat_sl_pts) if s7_cfg else cat_sl_pts
 
     for i in range(25, len(tx) - 4):
         r = tx.iloc[i]
@@ -239,120 +353,47 @@ def extract_futures_trades(tx, main_contract_map=None, bars_15m_map=None, param_
         dt_next = datetime.strptime(str(tx.iloc[i + 1]["date"]), "%Y-%m-%d")
         triggered = []
 
-        # S6: 外資誘多波段空（參數擾動作用於 ATR 停損倍數與乖離門檻）
-        if (not bool(r["regime_bull"])) and r["foreign_3d_yi"] < 0 and r["foreign_yi"] < 0 and r["bias_ma5"] < (0.8 * param_mult):
-            sl = float(np.clip(min(atr3 * 0.8 * param_mult, 600.0), 80.0, 600.0))
-            triggered.append(("S6", -1, 3, sl, None, None, None))
-
-        # S7: 法人賣超>100億＋正價差空
-        inst_th = -100.0 / param_mult if param_mult > 0 else -100.0
-        basis_th = 0.15 * param_mult
+        # S7: 法人賣超＋正價差空
+        inst_th = s7_inst / param_mult if param_mult > 0 else s7_inst
+        basis_th = s7_basis * param_mult
         if r["inst_total_yi"] < inst_th and r["basis_pct"] > basis_th:
-            sl = float(np.clip(min(atr3 * 0.6 * param_mult, 500.0), 80.0, 500.0))
-            triggered.append(("S7", -1, 1, sl, atr3 * 0.45 * param_mult, atr3 * 0.90 * param_mult, atr3 * 0.45 * param_mult))
+            sl = float(np.clip(min(atr3 * s7_sl_mult * param_mult, s7_sl_cap), 80.0, s7_sl_cap))
+            be_t = atr3 * s7_be_mult * param_mult if s7_be_mult is not None else None
+            tr_t = atr3 * s7_tr_mult * param_mult if s7_tr_mult is not None else None
+            tr_b = atr3 * s7_back_mult * param_mult if s7_back_mult is not None else None
+            triggered.append(("S7", -1, s7_hold, sl, be_t, tr_t, tr_b, s7_cat_sl))
 
         # S8: 月結算日偏多順勢
         if is_third_wednesday(dt_next) and r["bias_ma20"] > 0 and r["foreign_yi"] > 0:
             sl = float(np.clip(min(atr3 * 0.6 * param_mult, 500.0), 80.0, 500.0))
-            triggered.append(("S8", 1, 1, sl, None, atr3 * 0.90 * param_mult, atr3 * 0.45 * param_mult))
+            triggered.append(("S8", 1, 1, sl, None, atr3 * 0.90 * param_mult, atr3 * 0.45 * param_mult, cat_sl_pts))
 
         # S9: VIX 恐慌次日不再破前低抄底多
         if bool(r["vix_right_side_buy"]):
             sl = float(np.clip(min(atr3 * 0.8 * param_mult, 600.0), 80.0, 600.0))
-            triggered.append(("S9", 1, 3, sl, None, atr3 * 1.40 * param_mult, atr3 * 0.70 * param_mult))
+            triggered.append(("S9", 1, 3, sl, None, atr3 * 1.40 * param_mult, atr3 * 0.70 * param_mult, cat_sl_pts))
 
-        for sid, direction, hold_d, init_sl, be_t, tr_t, tr_b in triggered:
-            first_d_str = str(tx.iloc[i + 1]["date"])
-            locked_c = main_contract_map.get(first_d_str) if main_contract_map else None
-            first_bars = bars_15m_map.get((first_d_str, locked_c)) if (bars_15m_map and locked_c) else None
-
-            if first_bars is not None and len(first_bars[0]) > 0:
-                entry_p = float(first_bars[0][0])
-                cur_sl = init_sl
-                best_p = 0.0
-                exit_raw = None
-                last_close = entry_p
+        for sid, direction, hold_d, init_sl, be_t, tr_t, tr_b, eff_cat in triggered:
+            res = _simulate_locked_futures_trade(
+                tx, i, direction, hold_d, init_sl, be_t, tr_t, tr_b, atr3,
+                main_contract_map, bars_15m_map, cost_pts=cost_pts, cat_sl_pts=eff_cat
+            )
+            if res["mode"] == "15m":
                 used_15m_cnt += 1
-
-                for step in range(1, hold_d + 1):
-                    d_str = str(tx.iloc[i + step]["date"])
-                    bars = bars_15m_map.get((d_str, locked_c))
-                    if bars is None or len(bars[3]) == 0:
-                        # 該合約已到期無報價，直接用同合約最後一根收盤價平倉（絕不換月混算）
-                        expired_early_cnt += 1
-                        break
-
-                    _, _, _, c_arr = bars
-                    last_close = float(c_arr[-1])
-                    for k in range(len(c_arr)):
-                        s_cl = float(c_arr[k])
-                        cl_pnl = (s_cl - entry_p) * direction
-                        # 15 分 K 收盤確認停損 / 移動停利
-                        if cl_pnl <= -cur_sl:
-                            exit_raw = cl_pnl
-                            break
-                        if cl_pnl > best_p:
-                            best_p = cl_pnl
-                        if be_t is not None and best_p >= be_t:
-                            cur_sl = min(cur_sl, -20.0)
-                        if tr_t is not None and tr_b is not None and best_p >= tr_t:
-                            eff_back = tr_b
-                            if direction == -1 and best_p >= atr3 * 1.5:
-                                eff_back = min(eff_back, atr3 * 0.35)
-                            cur_sl = min(cur_sl, -(best_p - eff_back))
-                    if exit_raw is not None:
-                        break
-
-                if exit_raw is None:
-                    exit_raw = (last_close - entry_p) * direction
+            elif res["mode"] == "expired":
+                expired_early_cnt += 1
             else:
-                # 少數早於快取區間的舊日期退回兩段式 OHLC
                 fallback_ohlc_cnt += 1
-                entry_p = float(tx.iloc[i + 1]["open"])
-                cur_sl = init_sl
-                best_p = 0.0
-                exit_raw = None
-                for step in range(1, hold_d + 1):
-                    day_r = tx.iloc[i + step]
-                    for s_o, s_hi, s_lo in [
-                        (day_r["night_open"], day_r["night_max"], day_r["night_min"]),
-                        (day_r["day_open"], day_r["day_max"], day_r["day_min"])
-                    ]:
-                        open_pnl = (s_o - entry_p) * direction
-                        if open_pnl <= -cur_sl:
-                            exit_raw = open_pnl
-                            break
-                        worst_pnl = (s_lo - entry_p) if direction == 1 else (entry_p - s_hi)
-                        best_pnl = (s_hi - entry_p) if direction == 1 else (entry_p - s_lo)
-                        if worst_pnl <= -cur_sl:
-                            exit_raw = -cur_sl
-                            break
-                        best_p = max(best_p, best_pnl)
-                        if be_t is not None and best_p >= be_t:
-                            cur_sl = min(cur_sl, -20.0)
-                        if tr_t is not None and tr_b is not None and best_p >= tr_t:
-                            eff_back = tr_b
-                            if direction == -1 and best_p >= atr3 * 1.5:
-                                eff_back = min(eff_back, atr3 * 0.35)
-                            cur_sl = min(cur_sl, -(best_p - eff_back))
-                    if exit_raw is not None:
-                        break
-                if exit_raw is None:
-                    exit_raw = (float(tx.iloc[i + hold_d]["close"]) - entry_p) * direction
-
-            net_pts = exit_raw - cost_pts
-            lots = max(1, int(risk_budget_ntd // (init_sl * TMF_POINT_VALUE)))
-            pnl_ntd = net_pts * TMF_POINT_VALUE * lots
             trades[sid].append({
-                "date": first_d_str,
-                "contract": locked_c or "OHLC",
-                "pnl_ntd": pnl_ntd,
-                "pts": round(net_pts, 1)
+                "date": res["date"],
+                "contract": res["contract"],
+                "pnl_ntd": res["pnl_ntd"],
+                "pts": res["pts"]
             })
 
-    if param_mult == 1.0 and cost_pts == 6.0:
+    if param_mult == 1.0 and cost_pts == 6.0 and s7_cfg is None and cat_sl_pts is None:
         print(
-            f"🔎 [診斷] 鎖同合約15分K收盤撮合：15分K {used_15m_cnt} 筆｜"
+            f"🔎 [診斷] 鎖同合約15分K收盤撮合(不含S6)：15分K {used_15m_cnt} 筆｜"
             f"合約到期提前平倉 {expired_early_cnt} 筆｜OHLC備援 {fallback_ohlc_cnt} 筆"
         )
     return trades
@@ -482,7 +523,6 @@ def extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.25):
 # ==============================================================================
 
 def gate1_monte_carlo(pnl_arr, max_mdd_limit=180_000.0):
-    """關卡 1：5,000 次蒙地卡羅平行宇宙抽樣重排 + 隨機滑價擾動"""
     arr = np.asarray(pnl_arr, dtype=float)
     n = len(arr)
     rng = np.random.default_rng(42)
@@ -500,7 +540,7 @@ def gate1_monte_carlo(pnl_arr, max_mdd_limit=180_000.0):
     p99_mdd = float(np.percentile(max_dds, 99))
     p05_tot = float(np.percentile(totals, 5))
     ruin_pct = float(np.mean(max_dds >= max_mdd_limit) * 100.0)
-    passed = (p95_mdd <= max_mdd_limit) and (ruin_pct < 5.0) and (p05_tot > 0)
+    passed = bool((p95_mdd <= max_mdd_limit) and (ruin_pct < 5.0) and (p05_tot > 0))
     return passed, {
         "p95_mdd": int(round(p95_mdd)),
         "p99_mdd": int(round(p99_mdd)),
@@ -510,7 +550,6 @@ def gate1_monte_carlo(pnl_arr, max_mdd_limit=180_000.0):
 
 
 def gate2_crisis_stress(records, max_crisis_loss=150_000.0):
-    """關卡 2：歷史黑天鵝崩盤週期壓力測試（2022空頭年 / 2024.08千點熔斷 / 2025.04關稅風暴）"""
     crisis_details = {}
     worst_loss = 0.0
     for c_name, c_start, c_end in CRISIS_WINDOWS:
@@ -519,21 +558,19 @@ def gate2_crisis_stress(records, max_crisis_loss=150_000.0):
         crisis_details[c_name] = int(round(net_c))
         if net_c < worst_loss:
             worst_loss = net_c
-    passed = abs(worst_loss) <= max_crisis_loss
+    passed = bool(abs(worst_loss) <= max_crisis_loss)
     return passed, {"worst_crisis_pnl": int(round(worst_loss)), "windows": crisis_details}
 
 
 def gate3_parameter_plateau(neighbor_pnls_list):
-    """關卡 3：參數高原穩健度測試（參數 ±15% 與 ±30% 鄰域組合必須 ≥ 75% 為正期望值）"""
     if not neighbor_pnls_list:
         return True, {"positive_ratio": 100.0}
     pos_cnt = sum(1 for tot in neighbor_pnls_list if tot > 0)
     ratio = round(pos_cnt / len(neighbor_pnls_list) * 100.0, 1)
-    return ratio >= 75.0, {"positive_ratio": ratio}
+    return bool(ratio >= 75.0), {"positive_ratio": ratio}
 
 
 def gate4_execution_degradation(degraded_pnl_arr):
-    """關卡 4：執行惡化測試（交易成本翻倍 ＋ 強制拔除最賺錢的 Top 5% 暴利單）"""
     arr = np.sort(np.asarray(degraded_pnl_arr, dtype=float))
     if len(arr) < 10:
         return False, {"net_after_trim": 0, "pf_after_trim": 0.0}
@@ -543,22 +580,42 @@ def gate4_execution_degradation(degraded_pnl_arr):
     gross_win = float(np.sum(trimmed[trimmed > 0]))
     gross_loss = abs(float(np.sum(trimmed[trimmed < 0])))
     pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else 9.99
-    passed = (net_sum > 0) and (pf >= 1.15)
+    passed = bool((net_sum > 0) and (pf >= 1.15))
     return passed, {"net_after_trim": int(round(net_sum)), "pf_after_trim": pf}
 
 
 def gate5_walk_forward_recent(records, cutoff_date):
-    """關卡 5：滾動樣本外前進測試（檢驗最近 12 個月新盤勢是否仍具正期望值，防策略老化）"""
     recent = [r["pnl_ntd"] for r in records if r["date"] >= cutoff_date]
     if len(recent) < 3:
         return True, {"recent_trades": len(recent), "recent_pnl": int(round(sum(recent))), "recent_wr": 0.0}
     net_rec = float(np.sum(recent))
     wr_rec = round(sum(1 for x in recent if x > 0) / len(recent) * 100.0, 1)
-    passed = (net_rec > 0) and (wr_rec >= 45.0)
+    passed = bool((net_rec > 0) and (wr_rec >= 45.0))
     return passed, {
         "recent_trades": len(recent),
         "recent_pnl": int(round(net_rec)),
         "recent_wr": wr_rec
+    }
+
+
+def eval_5gates(recs, deg_pnls, neigh_totals, recent_cutoff, mdd_limit=180_000.0, crisis_limit=150_000.0):
+    pnls = [x["pnl_ntd"] for x in recs]
+    g1_ok, g1_d = gate1_monte_carlo(pnls, max_mdd_limit=mdd_limit)
+    g2_ok, g2_d = gate2_crisis_stress(recs, max_crisis_loss=crisis_limit)
+    g3_ok, g3_d = gate3_parameter_plateau(neigh_totals)
+    g4_ok, g4_d = gate4_execution_degradation(deg_pnls)
+    g5_ok, g5_d = gate5_walk_forward_recent(recs, recent_cutoff)
+    gates = [g1_ok, g2_ok, g3_ok, g4_ok, g5_ok]
+    pass_cnt = sum(1 for g in gates if g)
+    icons = "".join("✅" if g else "❌" for g in gates)
+    if pass_cnt == 5:
+        tier = "🏆 AAA級（滿倉 1.5% 風險）"
+    elif pass_cnt == 4:
+        tier = "✅ AA級（建議降倉 1.0% 風險）"
+    else:
+        tier = "⚠️ B級（建議降倉 0.5% 或留觀察）"
+    return pass_cnt, icons, tier, gates, {
+        "mc": g1_d, "crisis": g2_d, "plateau": g3_d, "degrade": g4_d, "recent_12m": g5_d
     }
 
 
@@ -567,8 +624,9 @@ def main():
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
     recent_12m_cutoff = (now_tw - timedelta(days=365)).strftime("%Y-%m-%d")
+    neighbor_mults = [0.75, 0.85, 1.15, 1.25]
 
-    print(f"🛡️ 啟動【正式上線策略庫・機構級五關極端壓力認證引擎】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"🛡️ 啟動【8 策略組合五關認證 ＋ S7/S8 雙軌停損 ＋ S7 參數優化】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     tx = load_5y_tx_full_session(start_str, end_str)
     main_c_map, bars_15m_map = load_tx_15m_locked_contract_data(tx["date"].tolist())
@@ -576,53 +634,46 @@ def main():
     universe = get_stock_universe()
     stock_dfs = preload_stock_data(universe, tx_regime_map, start_str, end_str)
 
-    # 1. 基準組（1.0x 參數，標準成本）
+    # 1. 基準組（已移除 S6）
     base_fut = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=6.0)
-    for sid in ["S6", "S7", "S8", "S9"]:
-        sample = base_fut.get(sid, [])
-        if sample:
-            pts_arr = np.array([x["pts"] for x in sample])
-            print(
-                f"🔎 [{sid}] 筆數:{len(sample)} | 勝率:{(pts_arr > 0).mean() * 100:.1f}% | "
-                f"均點:{pts_arr.mean():+.1f} | 最大單筆:{pts_arr.max():+.1f} / {pts_arr.min():+.1f}"
-            )
-            print(f"   └ 前3筆: {sample[:3]}")
-
     base_stk = extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.25)
     base_all = {**base_stk, **base_fut}
 
-    # 2. 成本翻倍組（期貨 14 點、個股 0.55%，供關卡 4 使用）
     deg_fut = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=14.0)
     deg_stk = extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.55)
     deg_all = {**deg_stk, **deg_fut}
 
-    # 3. 參數高原鄰域組（0.75x, 0.85x, 1.15x, 1.25x 四組鄰近參數）
-    neighbor_mults = [0.75, 0.85, 1.15, 1.25]
     neighbor_runs = []
     for m in neighbor_mults:
         nf = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=m, cost_pts=6.0)
         ns = extract_stock_trades(stock_dfs, param_mult=m, cost_pct=0.25)
         neighbor_runs.append({**ns, **nf})
 
+    # 已除役 ⑥ 外資誘多波段空，保留 8 策略
     catalog = [
         ("S1", "① 隔日打黑K v5.0"),
         ("S2", "② Wave_Long v1.0"),
         ("S3", "③ Wave_Long v3.0"),
         ("S4", "④ 除權息土洋雙買"),
         ("S5", "⑤ 營收前法人潛伏"),
-        ("S6", "⑥ 外資誘多波段空"),
         ("S7", "⑦ 法人賣超正價差空"),
         ("S8", "⑧ 月結算日偏多順勢"),
         ("S9", "⑨ VIX恐慌止跌抄底多")
     ]
 
     report_lines = [
-        "🛡️ <b>【正式上線策略庫・機構級五關極端壓力認證】</b>",
-        "（期貨採鎖同合約＋15分K收盤停損｜關卡：①蒙地卡羅 ②歷史崩盤 ③參數高原 ④成本翻倍拔Top5% ⑤近一年盲測）",
+        "🛡️ <b>【8 策略組合五關認證（已除役 ⑥）】</b>",
+        "（期貨：鎖同合約＋15分K收盤停損｜核心：①AAA＋⑧AA）",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
-    cert_json = {"updated_at": now_tw.strftime("%Y-%m-%d %H:%M"), "strategies": {}, "portfolio": {}}
+    cert_json = {
+        "updated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
+        "strategies": {},
+        "portfolio": {},
+        "dual_stop_test": {},
+        "s7_optimization_top5": []
+    }
     combined_base_records = []
     combined_deg_pnls = []
 
@@ -633,74 +684,124 @@ def main():
             continue
 
         combined_base_records.extend(recs)
-        pnls = [x["pnl_ntd"] for x in recs]
         deg_pnls = [x["pnl_ntd"] for x in deg_all.get(sid, [])]
         combined_deg_pnls.extend(deg_pnls)
         neigh_totals = [sum(x["pnl_ntd"] for x in run.get(sid, [])) for run in neighbor_runs]
 
-        g1_ok, g1_d = gate1_monte_carlo(pnls, max_mdd_limit=180_000.0)
-        g2_ok, g2_d = gate2_crisis_stress(recs, max_crisis_loss=150_000.0)
-        g3_ok, g3_d = gate3_parameter_plateau(neigh_totals)
-        g4_ok, g4_d = gate4_execution_degradation(deg_pnls)
-        g5_ok, g5_d = gate5_walk_forward_recent(recs, recent_12m_cutoff)
+        pass_cnt, icons, tier, gates, details = eval_5gates(
+            recs, deg_pnls, neigh_totals, recent_12m_cutoff, mdd_limit=180_000.0, crisis_limit=150_000.0
+        )
 
-        gates = [g1_ok, g2_ok, g3_ok, g4_ok, g5_ok]
-        pass_cnt = sum(1 for g in gates if g)
-        if pass_cnt == 5:
-            tier = "🏆 AAA級（滿倉 1.5% 風險）"
-        elif pass_cnt == 4:
-            tier = "✅ AA級（建議降倉 1.0% 風險）"
-        else:
-            tier = "⚠️ B級（建議降倉 0.5% 或留觀察）"
-
-        icons = "".join("✅" if g else "❌" for g in gates)
         cert_json["strategies"][sid] = {
-            "name": sname,
-            "pass_count": pass_cnt,
-            "tier": tier,
-            "gates": {"mc": g1_ok, "crisis": g2_ok, "plateau": g3_ok, "degrade": g4_ok, "recent_12m": g5_ok},
-            "details": {"mc": g1_d, "crisis": g2_d, "plateau": g3_d, "degrade": g4_d, "recent_12m": g5_d}
+            "name": sname, "pass_count": pass_cnt, "tier": tier,
+            "gates": {"mc": gates[0], "crisis": gates[1], "plateau": gates[2], "degrade": gates[3], "recent_12m": gates[4]},
+            "details": details
         }
 
         report_lines.append(
             f"• <b>{sname}</b>（{len(recs)}筆）[{icons}] <b>{tier}</b>\n"
-            f"   ├ ①MC 95%MDD：<b>-{g1_d['p95_mdd']:,}元</b>｜②黑天鵝最差：<b>{g2_d['worst_crisis_pnl']:+,}元</b>\n"
-            f"   └ ③高原正報酬：<b>{g3_d['positive_ratio']}%</b>｜④劣化PF：<b>{g4_d['pf_after_trim']}</b>｜⑤近1年：<b>{g5_d['recent_pnl']:+,}元</b>"
+            f"   ├ ①MC 95%MDD：<b>-{details['mc']['p95_mdd']:,}元</b>｜②黑天鵝最差：<b>{details['crisis']['worst_crisis_pnl']:+,}元</b>\n"
+            f"   └ ③高原正報酬：<b>{details['plateau']['positive_ratio']}%</b>｜④劣化PF：<b>{details['degrade']['pf_after_trim']}</b>｜⑤近1年：<b>{details['recent_12m']['recent_pnl']:+,}元</b>"
         )
 
-    # 投資組合整體五關壓力認證
+    # 8 策略投資組合整體五關壓力認證
     combined_base_records.sort(key=lambda x: x["date"])
-    port_pnls = [x["pnl_ntd"] for x in combined_base_records]
     port_neigh_totals = [
         sum(x["pnl_ntd"] for sid_list in run.values() for x in sid_list)
         for run in neighbor_runs
     ]
-
-    p_g1, p_g1_d = gate1_monte_carlo(port_pnls, max_mdd_limit=220_000.0)
-    p_g2, p_g2_d = gate2_crisis_stress(combined_base_records, max_crisis_loss=180_000.0)
-    p_g3, p_g3_d = gate3_parameter_plateau(port_neigh_totals)
-    p_g4, p_g4_d = gate4_execution_degradation(combined_deg_pnls)
-    p_g5, p_g5_d = gate5_walk_forward_recent(combined_base_records, recent_12m_cutoff)
-
-    p_gates = [p_g1, p_g2, p_g3, p_g4, p_g5]
-    p_cnt = sum(1 for g in p_gates if g)
-    p_icons = "".join("✅" if g else "❌" for g in p_gates)
-
+    p_cnt, p_icons, _, p_gates, p_details = eval_5gates(
+        combined_base_records, combined_deg_pnls, port_neigh_totals,
+        recent_12m_cutoff, mdd_limit=220_000.0, crisis_limit=180_000.0
+    )
     cert_json["portfolio"] = {
+        "strategy_count": 8,
         "pass_count": p_cnt,
-        "gates": {"mc": p_g1, "crisis": p_g2, "plateau": p_g3, "degrade": p_g4, "recent_12m": p_g5},
-        "details": {"mc": p_g1_d, "crisis": p_g2_d, "plateau": p_g3_d, "degrade": p_g4_d, "recent_12m": p_g5_d}
+        "gates": {"mc": p_gates[0], "crisis": p_gates[1], "plateau": p_gates[2], "degrade": p_gates[3], "recent_12m": p_gates[4]},
+        "details": p_details
     }
 
     report_lines.extend([
         "━━━━━━━━━━━━━━━━━━",
-        f"🏦 <b>【9 大策略多空投資組合・五關總認證】</b> [{p_icons}]（通過 {p_cnt}/5 關）",
-        f"• ① 5,000次蒙地卡羅 95% 最壞 MDD：<b>-{p_g1_d['p95_mdd']:,} 元</b>（99%黑天鵝：-{p_g1_d['p99_mdd']:,} 元）",
-        f"• ② 歷史三大股災最差區間損益：<b>{p_g2_d['worst_crisis_pnl']:+,} 元</b>",
-        f"• ③ 參數 ±25% 高原正報酬率：<b>{p_g3_d['positive_ratio']}%</b>",
-        f"• ④ 成本翻倍＋拔除Top5%暴利後 PF：<b>{p_g4_d['pf_after_trim']}</b>（淨利 {p_g4_d['net_after_trim']:+,} 元）",
-        f"• ⑤ 近 12 個月樣本外新盤勢損益：<b>{p_g5_d['recent_pnl']:+,} 元</b>（勝率 {p_g5_d['recent_wr']}%）"
+        f"🏦 <b>【8 策略投資組合・五關總認證】</b> [{p_icons}]（通過 {p_cnt}/5 關）",
+        f"• ① MC 95% MDD：<b>-{p_details['mc']['p95_mdd']:,} 元</b>（99%：-{p_details['mc']['p99_mdd']:,} 元）",
+        f"• ② 三大股災最差：<b>{p_details['crisis']['worst_crisis_pnl']:+,} 元</b>｜③ 高原：<b>{p_details['plateau']['positive_ratio']}%</b>",
+        f"• ④ 劣化PF：<b>{p_details['degrade']['pf_after_trim']}</b>（淨利 {p_details['degrade']['net_after_trim']:+,} 元）",
+        f"• ⑤ 近12個月：<b>{p_details['recent_12m']['recent_pnl']:+,} 元</b>（勝率 {p_details['recent_12m']['recent_wr']}%）"
     ])
+
+    # 2. ⑦、⑧ 雙軌停損對照：15m收盤停損 vs 15m收盤 ＋ 災難硬停損（650 / 800）
+    report_lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        "🛡️ <b>【⑦ / ⑧ 雙軌停損對照（15分K收盤 ＋ 災難硬停損）】</b>"
+    ])
+    for cat_sl in [None, 650.0, 800.0]:
+        label_sl = "無災難硬停" if cat_sl is None else f"災難硬停{int(cat_sl)}點"
+        bf = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=6.0, cat_sl_pts=cat_sl)
+        df = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=14.0, cat_sl_pts=cat_sl)
+        n_runs = [extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=m, cost_pts=6.0, cat_sl_pts=cat_sl) for m in neighbor_mults]
+        cert_json["dual_stop_test"][label_sl] = {}
+        for sid in ["S7", "S8"]:
+            recs = bf[sid]
+            deg_p = [x["pnl_ntd"] for x in df[sid]]
+            nt = [sum(x["pnl_ntd"] for x in nr[sid]) for nr in n_runs]
+            pc, ic, _, _, dt = eval_5gates(recs, deg_p, nt, recent_12m_cutoff)
+            min_pt = min((x["pts"] for x in recs), default=0.0)
+            cert_json["dual_stop_test"][label_sl][sid] = {
+                "pass_count": pc, "icons": ic, "worst_pts": min_pt,
+                "p95_mdd": dt["mc"]["p95_mdd"], "pf_deg": dt["degrade"]["pf_after_trim"],
+                "recent_pnl": dt["recent_12m"]["recent_pnl"]
+            }
+            report_lines.append(
+                f"• <b>{sid} ({label_sl})</b> [{ic}] {pc}/5｜MDD <b>-{dt['mc']['p95_mdd']:,}</b>｜"
+                f"劣化PF <b>{dt['degrade']['pf_after_trim']}</b>｜最差單筆 <b>{min_pt:+.0f}點</b>"
+            )
+
+    # 3. ⑦ 法人賣超正價差空 參數／出場優化網格
+    s7_grid = [
+        {"name": "基準(-100/0.15/SL0.6/無災難)", "inst_th": -100.0, "basis_th": 0.15, "sl_mult": 0.6, "sl_cap": 500.0, "hold_d": 1, "be_mult": 0.45, "tr_mult": 0.90, "back_mult": 0.45, "cat_sl_pts": None},
+        {"name": "嚴賣超(-150/0.15/SL0.6/災650)", "inst_th": -150.0, "basis_th": 0.15, "sl_mult": 0.6, "sl_cap": 500.0, "hold_d": 1, "be_mult": 0.45, "tr_mult": 0.90, "back_mult": 0.45, "cat_sl_pts": 650.0},
+        {"name": "嚴賣超(-200/0.15/SL0.6/災650)", "inst_th": -200.0, "basis_th": 0.15, "sl_mult": 0.6, "sl_cap": 500.0, "hold_d": 1, "be_mult": 0.45, "tr_mult": 0.90, "back_mult": 0.45, "cat_sl_pts": 650.0},
+        {"name": "高價差(-100/0.25/SL0.6/災650)", "inst_th": -100.0, "basis_th": 0.25, "sl_mult": 0.6, "sl_cap": 500.0, "hold_d": 1, "be_mult": 0.45, "tr_mult": 0.90, "back_mult": 0.45, "cat_sl_pts": 650.0},
+        {"name": "嚴賣高價(-150/0.20/SL0.6/災650)", "inst_th": -150.0, "basis_th": 0.20, "sl_mult": 0.6, "sl_cap": 500.0, "hold_d": 1, "be_mult": 0.45, "tr_mult": 0.90, "back_mult": 0.45, "cat_sl_pts": 650.0},
+        {"name": "寬追蹤(-150/0.15/SL0.8/無保本)", "inst_th": -150.0, "basis_th": 0.15, "sl_mult": 0.8, "sl_cap": 600.0, "hold_d": 1, "be_mult": None, "tr_mult": 1.20, "back_mult": 0.60, "cat_sl_pts": 800.0},
+        {"name": "極嚴高勝(-200/0.20/SL0.8/無保本)", "inst_th": -200.0, "basis_th": 0.20, "sl_mult": 0.8, "sl_cap": 600.0, "hold_d": 1, "be_mult": None, "tr_mult": 1.20, "back_mult": 0.60, "cat_sl_pts": 800.0},
+        {"name": "抱2日(-150/0.20/SL0.8/災800)", "inst_th": -150.0, "basis_th": 0.20, "sl_mult": 0.8, "sl_cap": 600.0, "hold_d": 2, "be_mult": 0.60, "tr_mult": 1.20, "back_mult": 0.55, "cat_sl_pts": 800.0},
+        {"name": "純收盤(-150/0.20/SL1.0/純抱1日)", "inst_th": -150.0, "basis_th": 0.20, "sl_mult": 1.0, "sl_cap": 600.0, "hold_d": 1, "be_mult": None, "tr_mult": None, "back_mult": None, "cat_sl_pts": 800.0},
+    ]
+
+    s7_results = []
+    for cfg in s7_grid:
+        bf = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=6.0, s7_cfg=cfg)["S7"]
+        if len(bf) < 10:
+            continue
+        df = extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=1.0, cost_pts=14.0, s7_cfg=cfg)["S7"]
+        nt = [
+            sum(x["pnl_ntd"] for x in extract_futures_trades(tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map, param_mult=m, cost_pts=6.0, s7_cfg=cfg)["S7"])
+            for m in neighbor_mults
+        ]
+        pc, ic, _, _, dt = eval_5gates(bf, [x["pnl_ntd"] for x in df], nt, recent_12m_cutoff)
+        wr = round(sum(1 for x in bf if x["pts"] > 0) / len(bf) * 100.0, 1)
+        s7_results.append({
+            "name": cfg["name"], "trades": len(bf), "wr": wr,
+            "pass_count": pc, "icons": ic,
+            "p95_mdd": dt["mc"]["p95_mdd"], "pf_deg": dt["degrade"]["pf_after_trim"],
+            "plateau": dt["plateau"]["positive_ratio"], "recent_pnl": dt["recent_12m"]["recent_pnl"],
+            "total_pnl": int(round(sum(x["pnl_ntd"] for x in bf)))
+        })
+
+    s7_results.sort(key=lambda x: (x["pass_count"], x["pf_deg"], -x["p95_mdd"]), reverse=True)
+    cert_json["s7_optimization_top5"] = s7_results[:5]
+
+    report_lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        "🔬 <b>【⑦ 法人賣超正價差空・參數出場優化 Top 5】</b>"
+    ])
+    for idx, res in enumerate(s7_results[:5], 1):
+        report_lines.append(
+            f"{idx}. <b>{res['name']}</b>（{res['trades']}筆｜勝率{res['wr']}%）[{res['icons']}] <b>{res['pass_count']}/5</b>\n"
+            f"   └ MDD <b>-{res['p95_mdd']:,}</b>｜劣化PF <b>{res['pf_deg']}</b>｜高原 {res['plateau']}%｜近1年 <b>{res['recent_pnl']:+,}</b>"
+        )
 
     os.makedirs(os.path.dirname(CERT_REPORT_PATH), exist_ok=True)
     with open(CERT_REPORT_PATH, "w", encoding="utf-8") as f:
@@ -708,7 +809,7 @@ def main():
 
     msg = "\n".join(report_lines)
     print(msg.replace("<b>", "").replace("</b>", ""))
-    send_telegram_text(msg, label="正式上線策略五關極端壓力認證報告")
+    send_telegram_text(msg, label="8策略五關認證與S7優化報告")
 
 
 if __name__ == "__main__":
