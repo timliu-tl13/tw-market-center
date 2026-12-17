@@ -63,11 +63,19 @@ def load_tx_1m_dataframe():
             df[col] = 0.0
 
     df = df[df["close"] > 0].copy()
-    dt_series = pd.to_datetime(df["date"])
+    if "minute" in df.columns:
+        dt_series = pd.to_datetime(
+            df["date"].astype(str).str.slice(0, 10) + " " + df["minute"].astype(str).str.strip(),
+            errors="coerce"
+        )
+    else:
+        dt_series = pd.to_datetime(df["date"], errors="coerce")
+
     df["dt"] = dt_series
-    df["trade_date"] = dt_series.dt.strftime("%Y-%m-%d")
-    df["hhmm"] = dt_series.dt.hour * 100 + dt_series.dt.minute
-    df = df.sort_values("dt").drop_duplicates("dt").reset_index(drop=True)
+    df = df.dropna(subset=["dt"]).copy()
+    df["trade_date"] = df["dt"].dt.strftime("%Y-%m-%d")
+    df["hhmm"] = df["dt"].dt.hour * 100 + df["dt"].dt.minute
+    df = df.sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
     print(f"🔎 [診斷] 原始欄位: {list(df.columns)}")
     print(f"🔎 [診斷] 時間範圍: {df['dt'].min()} ~ {df['dt'].max()} | 總筆數: {len(df):,}")
     reg_cnt = int(((df["hhmm"] >= 845) & (df["hhmm"] <= 1345)).sum())
