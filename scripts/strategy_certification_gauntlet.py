@@ -482,7 +482,6 @@ def gate2_crisis_stress(records, max_crisis_loss=150_000.0):
         crisis_details[c_name] = int(round(net_c))
         if net_c < worst_loss:
             worst_loss = net_c
-    # 黑天鵝週期內單策略累計虧損不得超過 15 萬台幣
     passed = abs(worst_loss) <= max_crisis_loss
     return passed, {"worst_crisis_pnl": int(round(worst_loss)), "windows": crisis_details}
 
@@ -542,8 +541,17 @@ def main():
 
     # 1. 基準組（1.0x 參數，標準成本）
     base_fut = extract_futures_trades(tx, sess_1m_map=sess_1m_map, param_mult=1.0, cost_pts=6.0)
+    # 診斷：檢查 S6~S9 是否有跨日換月跳空暴衝，或單純被 1 分 K 雜訊掃停損
     for sid in ["S6", "S7", "S8", "S9"]:
-        print(f"🔎 [{sid}] 前5筆:", base_fut.get(sid, [])[:5])
+        sample = base_fut.get(sid, [])
+        if sample:
+            pts_arr = np.array([x["pts"] for x in sample])
+            print(
+                f"🔎 [{sid}] 筆數:{len(sample)} | 勝率:{(pts_arr > 0).mean() * 100:.1f}% | "
+                f"均點:{pts_arr.mean():+.1f} | 最大單筆:{pts_arr.max():+.1f} / {pts_arr.min():+.1f}"
+            )
+            print(f"   └ 前3筆: {sample[:3]}")
+
     base_stk = extract_stock_trades(stock_dfs, param_mult=1.0, cost_pct=0.25)
     base_all = {**base_stk, **base_fut}
 
