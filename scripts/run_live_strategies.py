@@ -29,16 +29,14 @@ BASE_RISK_PCT = 0.015        # 基準單筆風險 1.5% = 15,000 元
 TMF_POINT_VALUE = 10         # 微台指每點 10 元
 MAX_CONCURRENT_STOCKS = 3    # 收緊全帳戶同時最多持有 3 檔個股，降低多頭回檔疊加MDD
 
-# 正式上線 8 大精銳策略庫（依五關極端壓力認證分級配置動態風險權重，已淘汰噪音過高的 Wave_Long v1.0）
+# 正式上線 6 大精銳策略庫（依最新五關壓力認證定案：已除役 S6，S9 轉觀察名單不下單）
 STRATEGY_CONFIG = {
-    "S7": {"name": "⑦ 法人賣超正價差空", "priority": 1.31, "tier": "AA", "risk_mult": 0.67},   # 1.0% 風險
-    "S3": {"name": "③ Wave_Long v3.0",   "priority": 1.28, "tier": "B",  "risk_mult": 0.35},   # 0.5% 輕倉
-    "S6": {"name": "⑥ 外資誘多波段空",   "priority": 1.17, "tier": "B",  "risk_mult": 0.35},   # 0.5% 輕倉
-    "S5": {"name": "⑤ 營收前法人潛伏",   "priority": 1.05, "tier": "B",  "risk_mult": 0.35},   # 0.5% 輕倉
-    "S8": {"name": "⑧ 月結算日偏多順勢", "priority": 0.99, "tier": "AAA","risk_mult": 1.00},   # 1.5% 滿倉
-    "S4": {"name": "④ 除權息土洋雙買",   "priority": 0.98, "tier": "B",  "risk_mult": 0.35},   # 0.5% 輕倉
-    "S1": {"name": "① 隔日打黑K v5.0",   "priority": 0.95, "tier": "AAA","risk_mult": 1.00},   # 1.5% 滿倉
-    "S9": {"name": "⑨ VIX恐慌止跌抄底多","priority": 0.90, "tier": "AA", "risk_mult": 0.67}    # 1.0% 風險
+    "S1": {"name": "① 隔日打黑K v5.0",   "priority": 0.95, "tier": "AAA", "risk_mult": 1.00},  # 1.5% 滿倉（核心）
+    "S8": {"name": "⑧ 月結算日偏多順勢", "priority": 0.99, "tier": "AA",  "risk_mult": 0.67},  # 1.0% 風險（核心）
+    "S7": {"name": "⑦ 法人賣超正價差空", "priority": 1.31, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉（0.25%高價差優化版）
+    "S3": {"name": "③ Wave_Long v3.0",   "priority": 1.28, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
+    "S5": {"name": "⑤ 營收前法人潛伏",   "priority": 1.05, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
+    "S4": {"name": "④ 除權息土洋雙買",   "priority": 0.98, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
 }
 
 
@@ -295,8 +293,7 @@ def get_strat_risk_budget(strat_id, regime_score, is_long):
     """根據五關壓力認證等級（AAA=1.5%, AA=1.0%, B=0.5%）與大盤體制連續縮放計算單筆風險預算"""
     cfg = STRATEGY_CONFIG[strat_id]
     base_ntd = ACCOUNT_EQUITY * BASE_RISK_PCT * cfg["risk_mult"]
-    # 大盤體制 <= 8 分時，一般多頭策略採「控倉 0.5x」而非完全歸零，保留高勝率反彈捕捉能力
-    if is_long and regime_score <= 8 and strat_id not in ("S8", "S9"):
+    if is_long and regime_score <= 8 and strat_id != "S8":
         base_ntd *= 0.5
     return max(3000.0, base_ntd)
 
@@ -304,7 +301,7 @@ def get_strat_risk_budget(strat_id, regime_score, is_long):
 def run_live_strategies():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     active_count = len(STRATEGY_CONFIG)
-    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳・五關認證加權版）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳・五關認證定案版）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
@@ -339,6 +336,10 @@ def run_live_strategies():
     active_stock_codes = {p["code"] for p in ledger["open_positions"] if p["asset"] == "stock"}
 
     for sig in ledger["pending_signals"]:
+        if sig.get("strat_id") not in STRATEGY_CONFIG:
+            # 自動略過已除役 / 轉觀察名單之舊訊號（如 S6, S9）
+            continue
+
         if sig.get("signal_date") == latest_date:
             remaining_pending.append(sig)
             continue
@@ -370,7 +371,7 @@ def run_live_strategies():
             }
             ledger["open_positions"].append(pos)
             entered_today_msgs.append(
-                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']}・<b>{tmf_lots}口微台</b>)｜夜盤開盤進場 <b>{open_p:,.0f}</b>（停損 {pos['stop_pts']:.0f}點）"
+                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']}・<b>{tmf_lots}口微台</b>)｜夜盤開盤進場 <b>{open_p:,.0f}</b>（15分K收盤停損 {pos['stop_pts']:.0f}點）"
             )
         elif (not is_fut) and code in stock_today:
             if len(active_stock_codes) >= MAX_CONCURRENT_STOCKS or code in active_stock_codes:
@@ -556,7 +557,7 @@ def run_live_strategies():
 
     ledger["open_positions"] = still_open
 
-    # 步驟 3：掃描今日盤後最新數據 -> 套用五關認證分級倉位權重與偏空控倉（不歸零）
+    # 步驟 3：掃描今日盤後最新數據 -> 僅產生 6 大實盤策略訊號
     raw_candidates = []
     month_num = dt_latest.month
     day_num = dt_latest.day
@@ -582,7 +583,7 @@ def run_live_strategies():
         except Exception:
             pass
 
-    # 3B. ③、④、⑤ 個股多頭（B 級 0.5% 輕倉；偏空體制時再縮為 0.5x 控倉而非完全禁止）
+    # 3B. ③、④、⑤ 個股多頭（B 級 0.5% 輕倉；偏空體制時再縮為 0.5x 控倉）
     for code, r in stock_today.items():
         nm = name_map.get(code, code)
         c_px = float(r["close"])
@@ -627,28 +628,14 @@ def run_live_strategies():
                     "note": f"{regime_tag}｜營收公布前法人量縮卡位（停損 {dyn_stock_sl}%）"
                 })
 
-    # 3C. ⑥、⑦、⑧、⑨ 台指期全天候策略（依 AAA / AA / B 認證等級動態計算微台口數）
+    # 3C. ⑦、⑧ 台指期策略（S6 已除役，S9 轉觀察名單不下單）
     if tx_today:
         c_tx = float(tx_today["close"])
         atr3 = float(tx_today["atr_3"])
         nxt_td = get_next_trading_day_approx(dt_latest)
 
-        if is_bear_regime and tx_today["foreign_3d_yi"] < 0 and tx_today["foreign_yi"] < 0 and tx_today["bias_ma5"] < 0.8:
-            sl_s6 = round(float(np.clip(min(atr3 * 0.8, 600.0), 80.0, 600.0)), 0)
-            bud_s6 = get_strat_risk_budget("S6", regime_score, is_long=False)
-            lots_s6 = max(1, int(bud_s6 // (sl_s6 * TMF_POINT_VALUE)))
-            raw_candidates.append({
-                "strat_id": "S6", "strat_name": "⑥ 外資誘多波段空 [B]",
-                "priority": STRATEGY_CONFIG["S6"]["priority"],
-                "asset": "futures", "code": "TX", "name": "台指期",
-                "direction": "放空", "hold_days": 3, "atr3_ref": atr3,
-                "stop_pts": sl_s6, "be_trig_pts": None, "trail_trig_pts": None, "trail_back_pts": None,
-                "tmf_lots": lots_s6,
-                "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"B級輕倉建議 {lots_s6}口微台｜硬停損 {sl_s6:.0f}點（ATR3={atr3:.0f}，抱3日）"
-            })
-
-        if tx_today["inst_total_yi"] < -100.0 and tx_today["basis_pct"] > 0.15:
+        # S7: 法人賣超 > 100 億 ＋ 正價差 > 0.25%（高價差優化版，B 級 0.5% 風險）
+        if tx_today["inst_total_yi"] < -100.0 and tx_today["basis_pct"] > 0.25:
             sl_s7 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
             be_s7 = round(atr3 * 0.45, 0)
             tr_t7 = round(atr3 * 0.90, 0)
@@ -656,16 +643,17 @@ def run_live_strategies():
             bud_s7 = get_strat_risk_budget("S7", regime_score, is_long=False)
             lots_s7 = max(1, int(bud_s7 // (sl_s7 * TMF_POINT_VALUE)))
             raw_candidates.append({
-                "strat_id": "S7", "strat_name": "⑦ 法人賣超正價差空 [AA]",
+                "strat_id": "S7", "strat_name": "⑦ 法人賣超正價差空 [B]",
                 "priority": STRATEGY_CONFIG["S7"]["priority"],
                 "asset": "futures", "code": "TX", "name": "台指期",
                 "direction": "放空", "hold_days": 1, "atr3_ref": atr3,
                 "stop_pts": sl_s7, "be_trig_pts": be_s7, "trail_trig_pts": tr_t7, "trail_back_pts": tr_b7,
                 "tmf_lots": lots_s7,
                 "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"AA級1.0%風險建議 {lots_s7}口微台｜停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
+                "note": f"B級0.5%風險建議 {lots_s7}口微台｜高價差(>0.25%)｜15分K收盤停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
             })
 
+        # S8: 月結算日偏多順勢（AA 級 1.0% 風險，鎖定純 15 分 K 收盤停損，不掛盤中災難硬停）
         if is_third_wednesday(nxt_td) and tx_today["bias_ma20"] > 0 and tx_today["foreign_yi"] > 0:
             sl_s8 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
             tr_t8 = round(atr3 * 0.90, 0)
@@ -673,31 +661,14 @@ def run_live_strategies():
             bud_s8 = get_strat_risk_budget("S8", regime_score, is_long=True)
             lots_s8 = max(1, int(bud_s8 // (sl_s8 * TMF_POINT_VALUE)))
             raw_candidates.append({
-                "strat_id": "S8", "strat_name": "⑧ 月結算日偏多順勢 [AAA]",
+                "strat_id": "S8", "strat_name": "⑧ 月結算日偏多順勢 [AA]",
                 "priority": STRATEGY_CONFIG["S8"]["priority"],
                 "asset": "futures", "code": "TX", "name": "台指期",
                 "direction": "做多", "hold_days": 1, "atr3_ref": atr3,
                 "stop_pts": sl_s8, "be_trig_pts": None, "trail_trig_pts": tr_t8, "trail_back_pts": tr_b8,
                 "tmf_lots": lots_s8,
                 "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"AAA滿倉建議 {lots_s8}口微台｜停損 {sl_s8:.0f}點｜賺{tr_t8:.0f}回吐{tr_b8:.0f}停利"
-            })
-
-        if bool(tx_today.get("vix_right_side_buy", False)):
-            sl_s9 = round(float(np.clip(min(atr3 * 0.8, 600.0), 80.0, 600.0)), 0)
-            tr_t9 = round(atr3 * 1.40, 0)
-            tr_b9 = round(atr3 * 0.70, 0)
-            bud_s9 = get_strat_risk_budget("S9", regime_score, is_long=True)
-            lots_s9 = max(1, int(bud_s9 // (sl_s9 * TMF_POINT_VALUE)))
-            raw_candidates.append({
-                "strat_id": "S9", "strat_name": "⑨ VIX恐慌止跌抄底多 [AA]",
-                "priority": STRATEGY_CONFIG["S9"]["priority"],
-                "asset": "futures", "code": "TX", "name": "台指期",
-                "direction": "做多", "hold_days": 3, "atr3_ref": atr3,
-                "stop_pts": sl_s9, "be_trig_pts": None, "trail_trig_pts": tr_t9, "trail_back_pts": tr_b9,
-                "tmf_lots": lots_s9,
-                "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"AA級1.0%風險建議 {lots_s9}口微台｜停損 {sl_s9:.0f}點｜賺{tr_t9:.0f}回吐{tr_b9:.0f}抱3日"
+                "note": f"AA級1.0%風險建議 {lots_s8}口微台｜純15分K收盤停損 {sl_s8:.0f}點(不掛盤中災難硬停)｜賺{tr_t8:.0f}回吐{tr_b8:.0f}停利"
             })
 
     # 依夏普值優先權排序並去重
@@ -731,13 +702,11 @@ def run_live_strategies():
     # 步驟 4：組裝正式策略庫累計績效統計並發送 Telegram 每日戰報
     strat_catalog = [
         ("S1", "① 個股隔日打黑K v5.0 [AAA]", "%"),
+        ("S8", "⑧ 月結算日偏多順勢 [AA]", "點"),
+        ("S7", "⑦ 法人賣超正價差空 [B]", "點"),
         ("S3", "③ Wave_Long v3.0 [B]", "%"),
         ("S4", "④ 除權息土洋雙買 [B]", "%"),
         ("S5", "⑤ 營收前法人潛伏 [B]", "%"),
-        ("S6", "⑥ 外資誘多波段空 [B]", "點"),
-        ("S7", "⑦ 法人賣超正價差空 [AA]", "點"),
-        ("S8", "⑧ 月結算日偏多順勢 [AAA]", "點"),
-        ("S9", "⑨ VIX恐慌止跌抄底多 [AA]", "點")
     ]
     summary_lines = []
     for sid, sname, unit in strat_catalog:
@@ -761,7 +730,7 @@ def run_live_strategies():
     atr_txt = f"｜近3日ATR：<b>{tx_today['atr_3']:.0f} 點</b>" if tx_today else ""
 
     report = [
-        f"📡 <b>【正式上線策略庫（{active_count} 大精銳・五關認證加權）每日戰報】</b>（{latest_date}）",
+        f"📡 <b>【正式上線策略庫（{active_count} 大精銳・五關認證定案）每日戰報】</b>（{latest_date}）",
         f"🧭 大盤體制：{regime_status_txt}{atr_txt}",
         "━━━━━━━━━━━━━━━━━━",
         "<b>💰 一、今日到期／觸發出場結算（已實現損益）</b>",
@@ -776,7 +745,7 @@ def run_live_strategies():
         "<b>🎯 四、下一交易日準備進場訊號（依夏普優先權排隊）</b>",
         *(next_sig_lines or ["• 今日盤後無符合條件之新觸發訊號"]),
         "━━━━━━━━━━━━━━━━━━",
-        "<b>📊 五、正式上線策略庫累計虛擬實盤總表</b>",
+        "<b>📊 五、正式上線策略庫累計虛擬實盤總表</b>（S6 已除役｜S9 觀察中）",
         *summary_lines
     ]
 
