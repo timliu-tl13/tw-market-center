@@ -511,6 +511,32 @@ def build_futures_dataset(start_date, end_date):
         except Exception as e:
             print(f"⚠️ 讀取本地台指期 1 分 K 警告: {e}")
 
+
+    txo_cache_path = "data/txo_features_5y.parquet"
+    if os.path.exists(txo_cache_path):
+        try:
+            txo_df = pd.read_parquet(txo_cache_path)
+            if not txo_df.empty and "date" in txo_df.columns:
+                txo_cols = [
+                    c for c in [
+                        "date", "txo_vix", "txo_vix_chg",
+                        "txo_pc_ratio", "txo_pc_bias20",
+                        "txo_max_call_oi_strike", "txo_max_put_oi_strike"
+                    ]
+                    if c in txo_df.columns
+                ]
+                df = df.merge(txo_df[txo_cols], on="date", how="left")
+                if "txo_max_call_oi_strike" in df.columns:
+                    df["dist_call_oi_pct"] = (
+                        (df["txo_max_call_oi_strike"] - df["close"]) / df["close"] * 100.0
+                    ).round(2)
+                if "txo_max_put_oi_strike" in df.columns:
+                    df["dist_put_oi_pct"] = (
+                        (df["close"] - df["txo_max_put_oi_strike"]) / df["close"] * 100.0
+                    ).round(2)
+                print(f"🎯 成功融合 TXO 選擇權特徵（{len(txo_df)} 個交易日）！")
+        except Exception as e:
+            print(f"⚠️ 讀取 TXO 選擇權特徵失敗: {e}")
     df = df.dropna(subset=["ma20", "next_open", "fwd_1d_pts"]).copy()
     print(f"✅ 台指期 5 年全天候特徵資料庫建立完成：共 {len(df):,} 個交易日")
     return df, has_1m
@@ -869,6 +895,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 - 量能倍數：vr1, vr5
 - 現貨三大法人(億元)：foreign_yi, trust_yi, foreign_3d_yi
 - 隔日開盤過濾：next_gap_pct{extra_1m_fields}
+- 選擇權情緒與支撐壓力：txo_vix, txo_vix_chg, txo_pc_ratio, txo_pc_bias20, dist_call_oi_pct(離Call最大OI天花板距離%), dist_put_oi_pct(離Put最大OI地板距離%)
 
 {feedback_note}
 
