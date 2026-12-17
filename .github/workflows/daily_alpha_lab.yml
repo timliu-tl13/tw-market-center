@@ -58,7 +58,7 @@ jobs:
           if [ "${{ github.event.schedule }}" = "0 1 * * 6" ]; then
             python scripts/daily_alpha_lab.py weekly
           elif [ "${{ github.event.inputs.task_mode }}" = "sync_vault" ]; then
-            python scripts/sync_strategy_vault.py
+            python scripts/sync_production_vault.py
           elif [ "${{ github.event.inputs.task_mode }}" = "audit" ]; then
             python scripts/daily_alpha_lab.py audit "${{ github.event.inputs.audit_keyword }}"
           elif [ "${{ github.event.inputs.task_mode }}" = "retest" ]; then
