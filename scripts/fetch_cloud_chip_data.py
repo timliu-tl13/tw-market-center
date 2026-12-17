@@ -954,9 +954,14 @@ def main():
             vin = 1 if (vol > 500 and vr5 >= 2.0) else 0
             pin = 1 if (vr5 >= 1.5 and close_p > open_p and d60 >= -2.0) else 0
 
-            br_df = fetch_finmind("TaiwanStockTradingDailyReport", data_id=code, start_date=target_5_days[0])
-            if br_df.empty:
+            br_frames = []
+            for d_req in target_5_days:
+                df_d = fetch_finmind("TaiwanStockTradingDailyReport", data_id=code, start_date=d_req)
+                if not df_d.empty:
+                    br_frames.append(df_d)
+            if not br_frames:
                 continue
+            br_df = pd.concat(br_frames, ignore_index=True)
             br_df = br_df[br_df["date"].isin(target_5_days)].copy()
             if br_df.empty:
                 continue
