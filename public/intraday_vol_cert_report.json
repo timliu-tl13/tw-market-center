@@ -1,21 +1,21 @@
 {
-  "updated_at": "2026-12-17 10:29",
+  "updated_at": "2026-12-17 10:35",
   "strategies": {
     "VOL_A": {
       "name": "🅰️ 日內恐慌竭盡 V 轉多（專吃殺千點爆量反轉）",
-      "trades": 14,
-      "win_rate": 0.0,
-      "pf": 0.0,
-      "avg_pts": -247.2,
-      "total_ntd": -138440,
-      "pass_count": 2,
+      "trades": 8,
+      "win_rate": 25.0,
+      "pf": 0.6,
+      "avg_pts": -66.5,
+      "total_ntd": -21274,
+      "pass_count": 1,
       "tier": "⚠️ B級（留實驗室調整）",
       "details": {
         "mc": {
-          "p95_mdd": 152467,
-          "p99_mdd": 153730,
-          "p05_total": -152467,
-          "ruin_pct": 23.38
+          "p95_mdd": 72251,
+          "p99_mdd": 78841,
+          "p05_total": -72095,
+          "ruin_pct": 0.0
         },
         "crisis": {
           "worst_crisis_pnl": 0,
@@ -29,31 +29,31 @@
           "positive_ratio": 0.0
         },
         "degrade": {
-          "net_after_trim": -142480,
+          "net_after_trim": 0,
           "pf_after_trim": 0.0
         },
         "recent_12m": {
-          "recent_trades": 0,
-          "recent_pnl": 0,
-          "recent_wr": 0.0
+          "recent_trades": 8,
+          "recent_pnl": -21274,
+          "recent_wr": 25.0
         }
       }
     },
     "VOL_B": {
       "name": "🅱️ 波動爆發非對稱順勢空（Moreira/Muir 變形）",
-      "trades": 14,
-      "win_rate": 0.0,
-      "pf": 0.0,
-      "avg_pts": -178.0,
-      "total_ntd": -165640,
+      "trades": 19,
+      "win_rate": 36.8,
+      "pf": 1.16,
+      "avg_pts": 10.6,
+      "total_ntd": 19670,
       "pass_count": 1,
       "tier": "⚠️ B級（留實驗室調整）",
       "details": {
         "mc": {
-          "p95_mdd": 172078,
-          "p99_mdd": 174135,
-          "p05_total": -172078,
-          "ruin_pct": 100.0
+          "p95_mdd": 122312,
+          "p99_mdd": 146263,
+          "p05_total": -99421,
+          "ruin_pct": 0.78
         },
         "crisis": {
           "worst_crisis_pnl": 0,
@@ -64,16 +64,16 @@
           }
         },
         "plateau": {
-          "positive_ratio": 25.0
+          "positive_ratio": 50.0
         },
         "degrade": {
-          "net_after_trim": -162420,
-          "pf_after_trim": 0.0
+          "net_after_trim": -44610,
+          "pf_after_trim": 0.65
         },
         "recent_12m": {
-          "recent_trades": 8,
-          "recent_pnl": -90400,
-          "recent_wr": 0.0
+          "recent_trades": 15,
+          "recent_pnl": -4200,
+          "recent_wr": 26.7
         }
       }
     }
