@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-17 11:35",
+  "updated_at": "2026-12-17 11:57",
   "strategies": {
     "S1": {
       "name": "① 隔日打黑K v5.0",
@@ -214,90 +214,90 @@
       },
       "details": {
         "mc": {
-          "p95_mdd": 1098457,
-          "p99_mdd": 1297983,
-          "p05_total": -979309,
-          "ruin_pct": 99.9
+          "p95_mdd": 1037082,
+          "p99_mdd": 1238898,
+          "p05_total": -888755,
+          "ruin_pct": 99.78
         },
         "crisis": {
           "worst_crisis_pnl": 0,
           "windows": {
-            "2022升息空頭年": 226735,
-            "2024/08千點熔斷股災": 182870,
-            "2025/04關稅風暴急殺": 214864
+            "2022升息空頭年": 140540,
+            "2024/08千點熔斷股災": 154280,
+            "2025/04關稅風暴急殺": 200120
           }
         },
         "plateau": {
           "positive_ratio": 0.0
         },
         "degrade": {
-          "net_after_trim": -1650387,
-          "pf_after_trim": 0.5
+          "net_after_trim": -1543786,
+          "pf_after_trim": 0.52
         },
         "recent_12m": {
           "recent_trades": 96,
-          "recent_pnl": -182280,
-          "recent_wr": 24.0
+          "recent_pnl": -88760,
+          "recent_wr": 31.2
         }
       }
     },
     "S7": {
       "name": "⑦ 法人賣超正價差空",
-      "pass_count": 1,
+      "pass_count": 3,
       "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
       "gates": {
         "mc": false,
         "crisis": true,
-        "plateau": false,
+        "plateau": true,
         "degrade": false,
-        "recent_12m": false
+        "recent_12m": true
       },
       "details": {
         "mc": {
-          "p95_mdd": 363244,
-          "p99_mdd": 423293,
-          "p05_total": -339993,
-          "ruin_pct": 65.26
+          "p95_mdd": 368053,
+          "p99_mdd": 489142,
+          "p05_total": -169276,
+          "ruin_pct": 53.66
         },
         "crisis": {
-          "worst_crisis_pnl": -21208,
+          "worst_crisis_pnl": -21320,
           "windows": {
-            "2022升息空頭年": 10420,
-            "2024/08千點熔斷股災": -12900,
-            "2025/04關稅風暴急殺": -21208
+            "2022升息空頭年": 9300,
+            "2024/08千點熔斷股災": -11050,
+            "2025/04關稅風暴急殺": -21320
           }
         },
         "plateau": {
-          "positive_ratio": 0.0
+          "positive_ratio": 100.0
         },
         "degrade": {
-          "net_after_trim": -364474,
-          "pf_after_trim": 0.25
+          "net_after_trim": -270300,
+          "pf_after_trim": 0.73
         },
         "recent_12m": {
           "recent_trades": 71,
-          "recent_pnl": -21240,
-          "recent_wr": 36.6
+          "recent_pnl": 425680,
+          "recent_wr": 50.7
         }
       }
     },
     "S8": {
       "name": "⑧ 月結算日偏多順勢",
-      "pass_count": 1,
-      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
+      "pass_count": 4,
+      "tier": "✅ AA級（建議降倉 1.0% 風險）",
       "gates": {
         "mc": false,
         "crisis": true,
-        "plateau": false,
-        "degrade": false,
-        "recent_12m": false
+        "plateau": true,
+        "degrade": true,
+        "recent_12m": true
       },
       "details": {
         "mc": {
-          "p95_mdd": 179513,
-          "p99_mdd": 219117,
-          "p05_total": -164205,
-          "ruin_pct": 4.88
+          "p95_mdd": 74595,
+          "p99_mdd": 102424,
+          "p05_total": -16573,
+          "ruin_pct": 0.0
         },
         "crisis": {
           "worst_crisis_pnl": 0,
@@ -308,16 +308,16 @@
           }
         },
         "plateau": {
-          "positive_ratio": 0.0
+          "positive_ratio": 100.0
         },
         "degrade": {
-          "net_after_trim": -85922,
-          "pf_after_trim": 0.48
+          "net_after_trim": 47780,
+          "pf_after_trim": 1.55
         },
         "recent_12m": {
           "recent_trades": 3,
-          "recent_pnl": -45540,
-          "recent_wr": 0.0
+          "recent_pnl": 11760,
+          "recent_wr": 66.7
         }
       }
     },
@@ -334,29 +334,29 @@
       },
       "details": {
         "mc": {
-          "p95_mdd": 203635,
-          "p99_mdd": 245323,
-          "p05_total": -197487,
-          "ruin_pct": 10.62
+          "p95_mdd": 164318,
+          "p99_mdd": 207790,
+          "p05_total": -139168,
+          "ruin_pct": 3.18
         },
         "crisis": {
-          "worst_crisis_pnl": -54900,
+          "worst_crisis_pnl": -55300,
           "windows": {
-            "2022升息空頭年": -25106,
-            "2024/08千點熔斷股災": 27020,
-            "2025/04關稅風暴急殺": -54900
+            "2022升息空頭年": -24120,
+            "2024/08千點熔斷股災": 25900,
+            "2025/04關稅風暴急殺": -55300
           }
         },
         "plateau": {
           "positive_ratio": 0.0
         },
         "degrade": {
-          "net_after_trim": -116575,
-          "pf_after_trim": 0.27
+          "net_after_trim": -46500,
+          "pf_after_trim": 0.66
         },
         "recent_12m": {
           "recent_trades": 2,
-          "recent_pnl": -24240,
+          "recent_pnl": 65140,
           "recent_wr": 0.0
         }
       }
@@ -373,30 +373,30 @@
     },
     "details": {
       "mc": {
-        "p95_mdd": 636410,
-        "p99_mdd": 795879,
-        "p05_total": 1256109,
-        "ruin_pct": 98.56
+        "p95_mdd": 568001,
+        "p99_mdd": 721290,
+        "p05_total": 1936190,
+        "ruin_pct": 97.6
       },
       "crisis": {
-        "worst_crisis_pnl": 0,
+        "worst_crisis_pnl": -68051,
         "windows": {
-          "2022升息空頭年": 18278,
-          "2024/08千點熔斷股災": 215703,
-          "2025/04關稅風暴急殺": 141896
+          "2022升息空頭年": -68051,
+          "2024/08千點熔斷股災": 187843,
+          "2025/04關稅風暴急殺": 126640
         }
       },
       "plateau": {
         "positive_ratio": 100.0
       },
       "degrade": {
-        "net_after_trim": -5121889,
-        "pf_after_trim": 0.66
+        "net_after_trim": -4819483,
+        "pf_after_trim": 0.68
       },
       "recent_12m": {
         "recent_trades": 688,
-        "recent_pnl": 1448572,
-        "recent_wr": 53.6
+        "recent_pnl": 2135692,
+        "recent_wr": 56.7
       }
     }
   }
