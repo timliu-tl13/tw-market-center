@@ -22,6 +22,7 @@ STOCK_ALLOC_NTD = 200_000       # 個股每檔配置 20 萬（最多 5 檔 = 100
 N_SIMULATIONS = 5000            # 蒙地卡羅平行宇宙模擬次數
 CERT_REPORT_PATH = "public/strategy_certification_report.json"
 PARQUET_1M_PATH = "data/tx_1m_5y.parquet"
+TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 
 # 台灣歷史黑天鵝極端崩盤與高波動事件區間
 CRISIS_WINDOWS = [
@@ -116,6 +117,27 @@ def load_5y_tx_full_session(start_str, end_str):
     tx["bias_ma5"] = (tx["close"] - tx["ma5"]) / tx["ma5"] * 100.0
     tx["bias_ma20"] = (tx["close"] - tx["ma20"]) / tx["ma20"] * 100.0
     tx["regime_bull"] = (tx["bias_ma20"] > 0) & (tx["foreign_3d_yi"] > -150.0)
+
+    if os.path.exists(TXO_CACHE_PATH):
+        try:
+            txo_df = pd.read_parquet(TXO_CACHE_PATH)
+            txo_cols = [
+                c for c in [
+                    "date", "txo_vix", "txo_vix_chg",
+                    "txo_pc_ratio", "txo_pc_bias20",
+                    "txo_max_call_oi_strike", "txo_max_put_oi_strike"
+                ]
+                if c in txo_df.columns
+            ]
+            tx = tx.merge(txo_df[txo_cols], on="date", how="left")
+            if "txo_max_call_oi_strike" in tx.columns:
+                tx["dist_call_oi_pct"] = ((tx["txo_max_call_oi_strike"] - tx["close"]) / tx["close"] * 100.0).round(2)
+            if "txo_max_put_oi_strike" in tx.columns:
+                tx["dist_put_oi_pct"] = ((tx["close"] - tx["txo_max_put_oi_strike"]) / tx["close"] * 100.0).round(2)
+            print(f"🎯 五關認證已載入 TXO 選擇權特徵：{len(txo_df)} 個交易日")
+        except Exception as e:
+            print(f"⚠️ 讀取 TXO 選擇權特徵失敗：{e}")
+
     return tx
 
 
@@ -331,9 +353,9 @@ def _simulate_locked_futures_trade(
 def extract_futures_trades(
     tx, main_contract_map=None, bars_15m_map=None,
     param_mult=1.0, cost_pts=6.0, cat_sl_pts=None,
-    s7_cfg=None
+    s7_cfg=None, s7_txo_filter=None, s8_txo_filter=None
 ):
-    """提取台指期交易（已排除淘汰的 S6，僅保留 S7/S8/S9）。"""
+    """提取台指期交易（已排除淘汰的 S6，僅保留 S7/S8/S9，支援 TXO 選擇權濾網）。"""
     trades = {"S7": [], "S8": [], "S9": []}
     used_15m_cnt, fallback_ohlc_cnt, expired_early_cnt = 0, 0, 0
 
@@ -353,20 +375,34 @@ def extract_futures_trades(
         dt_next = datetime.strptime(str(tx.iloc[i + 1]["date"]), "%Y-%m-%d")
         triggered = []
 
-        # S7: 法人賣超＋正價差空
+        # S7: 法人賣超＋正價差空（可選 TXO 選擇權濾網）
         inst_th = s7_inst / param_mult if param_mult > 0 else s7_inst
         basis_th = s7_basis * param_mult
         if r["inst_total_yi"] < inst_th and r["basis_pct"] > basis_th:
-            sl = float(np.clip(min(atr3 * s7_sl_mult * param_mult, s7_sl_cap), 80.0, s7_sl_cap))
-            be_t = atr3 * s7_be_mult * param_mult if s7_be_mult is not None else None
-            tr_t = atr3 * s7_tr_mult * param_mult if s7_tr_mult is not None else None
-            tr_b = atr3 * s7_back_mult * param_mult if s7_back_mult is not None else None
-            triggered.append(("S7", -1, s7_hold, sl, be_t, tr_t, tr_b, s7_cat_sl))
+            s7_ok = True
+            if s7_txo_filter == "near_call_oi":
+                s7_ok = pd.notna(r.get("dist_call_oi_pct")) and float(r["dist_call_oi_pct"]) <= 1.5
+            elif s7_txo_filter == "pc_bias_neg":
+                s7_ok = pd.notna(r.get("txo_pc_bias20")) and float(r["txo_pc_bias20"]) < 0
+            elif s7_txo_filter == "vix_up":
+                s7_ok = pd.notna(r.get("txo_vix_chg")) and float(r["txo_vix_chg"]) > 0
+            if s7_ok:
+                sl = float(np.clip(min(atr3 * s7_sl_mult * param_mult, s7_sl_cap), 80.0, s7_sl_cap))
+                be_t = atr3 * s7_be_mult * param_mult if s7_be_mult is not None else None
+                tr_t = atr3 * s7_tr_mult * param_mult if s7_tr_mult is not None else None
+                tr_b = atr3 * s7_back_mult * param_mult if s7_back_mult is not None else None
+                triggered.append(("S7", -1, s7_hold, sl, be_t, tr_t, tr_b, s7_cat_sl))
 
-        # S8: 月結算日偏多順勢
+        # S8: 月結算日偏多順勢（可選 TXO 選擇權濾網）
         if is_third_wednesday(dt_next) and r["bias_ma20"] > 0 and r["foreign_yi"] > 0:
-            sl = float(np.clip(min(atr3 * 0.6 * param_mult, 500.0), 80.0, 500.0))
-            triggered.append(("S8", 1, 1, sl, None, atr3 * 0.90 * param_mult, atr3 * 0.45 * param_mult, cat_sl_pts))
+            s8_ok = True
+            if s8_txo_filter == "pc_high":
+                s8_ok = pd.notna(r.get("txo_pc_ratio")) and float(r["txo_pc_ratio"]) >= 100.0
+            elif s8_txo_filter == "vix_down":
+                s8_ok = pd.notna(r.get("txo_vix_chg")) and float(r["txo_vix_chg"]) < 0
+            if s8_ok:
+                sl = float(np.clip(min(atr3 * 0.6 * param_mult, 500.0), 80.0, 500.0))
+                triggered.append(("S8", 1, 1, sl, None, atr3 * 0.90 * param_mult, atr3 * 0.45 * param_mult, cat_sl_pts))
 
         # S9: VIX 恐慌次日不再破前低抄底多
         if bool(r["vix_right_side_buy"]):
@@ -391,7 +427,10 @@ def extract_futures_trades(
                 "pts": res["pts"]
             })
 
-    if param_mult == 1.0 and cost_pts == 6.0 and s7_cfg is None and cat_sl_pts is None:
+    if (
+        param_mult == 1.0 and cost_pts == 6.0 and s7_cfg is None
+        and cat_sl_pts is None and s7_txo_filter is None and s8_txo_filter is None
+    ):
         print(
             f"🔎 [診斷] 鎖同合約15分K收盤撮合(不含S6)：15分K {used_15m_cnt} 筆｜"
             f"合約到期提前平倉 {expired_early_cnt} 筆｜OHLC備援 {fallback_ohlc_cnt} 筆"
@@ -626,7 +665,7 @@ def main():
     recent_12m_cutoff = (now_tw - timedelta(days=365)).strftime("%Y-%m-%d")
     neighbor_mults = [0.75, 0.85, 1.15, 1.25]
 
-    print(f"🛡️ 啟動【8 策略組合五關認證 ＋ S7/S8 雙軌停損 ＋ S7 參數優化】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"🛡️ 啟動【8 策略組合五關認證 ＋ S7/S8 雙軌停損 ＋ S7 參數優化 ＋ TXO 選擇權濾網對照】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     tx = load_5y_tx_full_session(start_str, end_str)
     main_c_map, bars_15m_map = load_tx_15m_locked_contract_data(tx["date"].tolist())
@@ -672,7 +711,8 @@ def main():
         "strategies": {},
         "portfolio": {},
         "dual_stop_test": {},
-        "s7_optimization_top5": []
+        "s7_optimization_top5": [],
+        "txo_filter_comparison": {"S7": {}, "S8": {}}
     }
     combined_base_records = []
     combined_deg_pnls = []
@@ -803,13 +843,96 @@ def main():
             f"   └ MDD <b>-{res['p95_mdd']:,}</b>｜劣化PF <b>{res['pf_deg']}</b>｜高原 {res['plateau']}%｜近1年 <b>{res['recent_pnl']:+,}</b>"
         )
 
+    # 4. TXO 選擇權濾網五關對照組（S7 高價差0.25% 與 S8 月結算偏多）
+    report_lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        "🎯 <b>【S7(0.25%高價差) / S8 加上 TXO 選擇權濾網五關對照】</b>"
+    ])
+    s7_opt_base = {
+        "inst_th": -100.0, "basis_th": 0.25, "sl_mult": 0.6, "sl_cap": 500.0,
+        "hold_d": 1, "be_mult": 0.45, "tr_mult": 0.90, "back_mult": 0.45, "cat_sl_pts": None
+    }
+
+    for f_label, f_key in [
+        ("無濾網(基準)", None),
+        ("離Call最大OI<=1.5%", "near_call_oi"),
+        ("P/C乖離20日<0", "pc_bias_neg"),
+        ("TXO VIX上升", "vix_up")
+    ]:
+        bf = extract_futures_trades(
+            tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+            param_mult=1.0, cost_pts=6.0, s7_cfg=s7_opt_base, s7_txo_filter=f_key
+        )["S7"]
+        if len(bf) < 5:
+            report_lines.append(f"• <b>S7 [{f_label}]</b>：樣本不足（{len(bf)}筆）")
+            continue
+        df_s7 = extract_futures_trades(
+            tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+            param_mult=1.0, cost_pts=14.0, s7_cfg=s7_opt_base, s7_txo_filter=f_key
+        )["S7"]
+        nt_s7 = [
+            sum(
+                x["pnl_ntd"] for x in extract_futures_trades(
+                    tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+                    param_mult=m, cost_pts=6.0, s7_cfg=s7_opt_base, s7_txo_filter=f_key
+                )["S7"]
+            )
+            for m in neighbor_mults
+        ]
+        pc, ic, _, _, dt = eval_5gates(bf, [x["pnl_ntd"] for x in df_s7], nt_s7, recent_12m_cutoff)
+        wr = round(sum(1 for x in bf if x["pts"] > 0) / len(bf) * 100.0, 1)
+        cert_json["txo_filter_comparison"]["S7"][f_label] = {
+            "trades": len(bf), "wr": wr, "pass_count": pc, "icons": ic,
+            "p95_mdd": dt["mc"]["p95_mdd"], "pf_deg": dt["degrade"]["pf_after_trim"],
+            "recent_pnl": dt["recent_12m"]["recent_pnl"]
+        }
+        report_lines.append(
+            f"• <b>S7 [{f_label}]</b>（{len(bf)}筆｜勝率{wr}%）[{ic}] {pc}/5｜MDD <b>-{dt['mc']['p95_mdd']:,}</b>｜劣化PF <b>{dt['degrade']['pf_after_trim']}</b>｜近1年 <b>{dt['recent_12m']['recent_pnl']:+,}</b>"
+        )
+
+    for f_label, f_key in [
+        ("無濾網(基準)", None),
+        ("P/C Ratio>=100%", "pc_high"),
+        ("TXO VIX下降", "vix_down")
+    ]:
+        bf = extract_futures_trades(
+            tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+            param_mult=1.0, cost_pts=6.0, s8_txo_filter=f_key
+        )["S8"]
+        if len(bf) < 5:
+            report_lines.append(f"• <b>S8 [{f_label}]</b>：樣本不足（{len(bf)}筆）")
+            continue
+        df_s8 = extract_futures_trades(
+            tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+            param_mult=1.0, cost_pts=14.0, s8_txo_filter=f_key
+        )["S8"]
+        nt_s8 = [
+            sum(
+                x["pnl_ntd"] for x in extract_futures_trades(
+                    tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+                    param_mult=m, cost_pts=6.0, s8_txo_filter=f_key
+                )["S8"]
+            )
+            for m in neighbor_mults
+        ]
+        pc, ic, _, _, dt = eval_5gates(bf, [x["pnl_ntd"] for x in df_s8], nt_s8, recent_12m_cutoff)
+        wr = round(sum(1 for x in bf if x["pts"] > 0) / len(bf) * 100.0, 1)
+        cert_json["txo_filter_comparison"]["S8"][f_label] = {
+            "trades": len(bf), "wr": wr, "pass_count": pc, "icons": ic,
+            "p95_mdd": dt["mc"]["p95_mdd"], "pf_deg": dt["degrade"]["pf_after_trim"],
+            "recent_pnl": dt["recent_12m"]["recent_pnl"]
+        }
+        report_lines.append(
+            f"• <b>S8 [{f_label}]</b>（{len(bf)}筆｜勝率{wr}%）[{ic}] {pc}/5｜MDD <b>-{dt['mc']['p95_mdd']:,}</b>｜劣化PF <b>{dt['degrade']['pf_after_trim']}</b>｜近1年 <b>{dt['recent_12m']['recent_pnl']:+,}</b>"
+        )
+
     os.makedirs(os.path.dirname(CERT_REPORT_PATH), exist_ok=True)
     with open(CERT_REPORT_PATH, "w", encoding="utf-8") as f:
         json.dump(cert_json, f, ensure_ascii=False, indent=2, default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
 
     msg = "\n".join(report_lines)
     print(msg.replace("<b>", "").replace("</b>", ""))
-    send_telegram_text(msg, label="8策略五關認證與S7優化報告")
+    send_telegram_text(msg, label="8策略五關認證與TXO濾網對照報告")
 
 
 if __name__ == "__main__":
