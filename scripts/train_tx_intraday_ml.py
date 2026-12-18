@@ -66,22 +66,29 @@ def calc_pf(pts_series):
 
 
 def normalize_columns(df):
-    """自動相容常見的 1 分 K 欄位命名"""
+    """自動相容常見的 1 分 K 欄位命名，並印出診斷資訊"""
+    print(f"🔎 原始 parquet：{df.shape}｜欄位：{list(df.columns)}")
+    print(df.head(3).to_string())
+
     col_map = {c: c.lower().strip() for c in df.columns}
     df = df.rename(columns=col_map)
 
     if "datetime" in df.columns:
-        dt = pd.to_datetime(df["datetime"])
+        dt = pd.to_datetime(df["datetime"], errors="coerce")
     elif "ts" in df.columns:
-        dt = pd.to_datetime(df["ts"])
+        dt = pd.to_datetime(df["ts"], errors="coerce")
     elif "timestamp" in df.columns:
-        dt = pd.to_datetime(df["timestamp"])
+        dt = pd.to_datetime(df["timestamp"], errors="coerce")
     elif "date" in df.columns and "time" in df.columns:
-        dt = pd.to_datetime(df["date"].astype(str) + " " + df["time"].astype(str))
+        dt = pd.to_datetime(df["date"].astype(str) + " " + df["time"].astype(str), errors="coerce")
     elif "date" in df.columns:
-        dt = pd.to_datetime(df["date"])
+        dt = pd.to_datetime(df["date"], errors="coerce")
     else:
         raise ValueError(f"找不到時間欄位，實際欄位：{list(df.columns)}")
+
+    # 若有時區資訊則轉為台灣時間並去除 tz
+    if getattr(dt.dt, "tz", None) is not None:
+        dt = dt.dt.tz_convert("Asia/Taipei").dt.tz_localize(None)
 
     df["dt"] = dt
     for target, candidates in [
@@ -103,8 +110,14 @@ def normalize_columns(df):
     for c in ["open", "high", "low", "close", "volume"]:
         df[c] = pd.to_numeric(df[c], errors="coerce")
 
+    df["volume"] = df["volume"].fillna(0.0)
+    if (df["volume"] > 0).sum() == 0:
+        print("⚠️ volume 欄位全為 0，改用 1.0 代理以防止 VWAP/量能變 NaN")
+        df["volume"] = 1.0
+
     df = df.dropna(subset=["dt", "open", "high", "low", "close"]).copy()
     df = df[df["close"] > 0].sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
+    print(f"✅ 正規化後：{len(df):,} 筆｜時間範圍：{df['dt'].min()} ~ {df['dt'].max()}")
     return df[["dt", "open", "high", "low", "close", "volume"]]
 
 
@@ -113,6 +126,9 @@ def build_intraday_features(df):
     t_min = df["dt"].dt.hour * 60 + df["dt"].dt.minute
     day_mask = (t_min >= 8 * 60 + 45) & (t_min <= 13 * 60 + 45)
     df = df[day_mask].copy().reset_index(drop=True)
+    print(f"🌞 日盤(08:45~13:45)過濾後：{len(df):,} 筆")
+    if df.empty:
+        raise ValueError("日盤過濾後為 0 筆！請檢查 log 中的 dt 時間範圍是否為 UTC 或缺少時分秒。")
 
     df["date"] = df["dt"].dt.strftime("%Y-%m-%d")
     df["minute_of_day"] = df["dt"].dt.hour * 60 + df["dt"].dt.minute - (8 * 60 + 45)
@@ -168,7 +184,9 @@ def build_intraday_features(df):
 
     # 只取開盤滿 60 分鐘後、且收盤前至少留 30 分鐘的整點取樣點
     valid = df.dropna(subset=FEATURE_COLS + ["target_up"]).copy()
+    print(f"🧹 移除 NaN 後：{len(valid):,} 筆")
     valid = valid[valid["minute_of_day"] % SAMPLE_EVERY_MIN == 0].reset_index(drop=True)
+    print(f"⏱️ 每 {SAMPLE_EVERY_MIN} 分鐘取樣後：{len(valid):,} 筆")
     return valid
 
 
