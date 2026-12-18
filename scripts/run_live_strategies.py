@@ -155,15 +155,22 @@ def get_stock_name_map():
 
 
 def get_today_regime():
-    if os.path.exists(REGIME_PATH):
-        try:
-            with open(REGIME_PATH, "r", encoding="utf-8") as f:
-                d = json.load(f)
-                t = d.get("today", {})
-                return int(t.get("score", 4)), bool(t.get("tpex_below_ma20", True))
-        except Exception:
-            pass
-    return 4, True
+    if not os.path.exists(REGIME_PATH):
+        print(f"⚠️ 找不到 {REGIME_PATH}，暫用預設值 4/16 分")
+        return 4, True
+    try:
+        with open(REGIME_PATH, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        t = d.get("today", {})
+        if "score" not in t:
+            print(f"⚠️ {REGIME_PATH} 的 today 缺少 score 欄位，實際 keys: {list(t.keys())}")
+            return 4, True
+        score = int(t["score"])
+        print(f"🧭 已載入大盤體制：{score}/16 分（date={t.get('date', 'unknown')}）")
+        return score, bool(t.get("tpex_below_ma20", True))
+    except Exception as e:
+        print(f"⚠️ 讀取 {REGIME_PATH} 失敗：{e}，暫用預設值 4/16 分")
+        return 4, True
 
 
 def fetch_recent_stock_df(codes, days=120):
