@@ -66,58 +66,61 @@ def calc_pf(pts_series):
 
 
 def normalize_columns(df):
-    """自動相容常見的 1 分 K 欄位命名，並印出診斷資訊"""
+    """對齊實際 parquet 欄位：date + minute、篩選主力合約 contract_date、優先使用 high/low"""
     print(f"🔎 原始 parquet：{df.shape}｜欄位：{list(df.columns)}")
-    print(df.head(3).to_string())
-
     col_map = {c: c.lower().strip() for c in df.columns}
     df = df.rename(columns=col_map)
 
-    if "datetime" in df.columns:
-        dt = pd.to_datetime(df["datetime"], errors="coerce")
-    elif "ts" in df.columns:
-        dt = pd.to_datetime(df["ts"], errors="coerce")
-    elif "timestamp" in df.columns:
-        dt = pd.to_datetime(df["timestamp"], errors="coerce")
+    # 1. 合併 date + minute 成完整時間 dt
+    if "date" in df.columns and "minute" in df.columns:
+        dt = pd.to_datetime(df["date"].astype(str).str.slice(0, 10) + " " + df["minute"].astype(str), errors="coerce")
     elif "date" in df.columns and "time" in df.columns:
-        dt = pd.to_datetime(df["date"].astype(str) + " " + df["time"].astype(str), errors="coerce")
-    elif "date" in df.columns:
-        dt = pd.to_datetime(df["date"], errors="coerce")
+        dt = pd.to_datetime(df["date"].astype(str).str.slice(0, 10) + " " + df["time"].astype(str), errors="coerce")
+    elif "datetime" in df.columns:
+        dt = pd.to_datetime(df["datetime"], errors="coerce")
     else:
         raise ValueError(f"找不到時間欄位，實際欄位：{list(df.columns)}")
 
-    # 若有時區資訊則轉為台灣時間並去除 tz
     if getattr(dt.dt, "tz", None) is not None:
         dt = dt.dt.tz_convert("Asia/Taipei").dt.tz_localize(None)
-
     df["dt"] = dt
-    for target, candidates in [
-        ("open", ["open", "o"]),
-        ("high", ["high", "max", "h"]),
-        ("low", ["low", "min", "l"]),
-        ("close", ["close", "c"]),
-        ("volume", ["volume", "vol", "v"]),
-    ]:
-        if target not in df.columns:
-            found = next((c for c in candidates if c in df.columns), None)
-            if found:
-                df[target] = df[found]
-            elif target == "volume":
-                df["volume"] = 1.0
-            else:
-                raise ValueError(f"找不到必要欄位 {target}，實際欄位：{list(df.columns)}")
 
-    for c in ["open", "high", "low", "close", "volume"]:
-        df[c] = pd.to_numeric(df[c], errors="coerce")
+    # 2. 若同時存在 TX 與其他 futures_id，只留 TX
+    if "futures_id" in df.columns:
+        df = df[df["futures_id"].astype(str).str.strip() == "TX"].copy()
 
-    df["volume"] = df["volume"].fillna(0.0)
+    # 3. 數值轉型（高低價優先用 high / low，若缺值才用 max / min 補）
+    for c in ["open", "high", "low", "max", "min", "close", "volume"]:
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+
+    if "high" in df.columns and "max" in df.columns:
+        df["high"] = df["high"].fillna(df["max"])
+    elif "high" not in df.columns and "max" in df.columns:
+        df["high"] = df["max"]
+
+    if "low" in df.columns and "min" in df.columns:
+        df["low"] = df["low"].fillna(df["min"])
+    elif "low" not in df.columns and "min" in df.columns:
+        df["low"] = df["min"]
+
+    df["volume"] = df["volume"].fillna(0.0) if "volume" in df.columns else 1.0
+    df = df.dropna(subset=["dt", "open", "high", "low", "close"]).copy()
+    df = df[df["close"] > 0].copy()
+
+    # 4. 只保留「每日總成交量最大的主力合約」(contract_date)，避免遠近月混雜
+    if "contract_date" in df.columns:
+        df["_d"] = df["dt"].dt.strftime("%Y-%m-%d")
+        vol_by_contract = df.groupby(["_d", "contract_date"], as_index=False)["volume"].sum()
+        main_contract = vol_by_contract.sort_values("volume", ascending=False).drop_duplicates("_d")[["_d", "contract_date"]]
+        df = df.merge(main_contract, on=["_d", "contract_date"], how="inner").drop(columns=["_d"])
+
     if (df["volume"] > 0).sum() == 0:
-        print("⚠️ volume 欄位全為 0，改用 1.0 代理以防止 VWAP/量能變 NaN")
+        print("⚠️ volume 欄位全為 0，改用 1.0 代理")
         df["volume"] = 1.0
 
-    df = df.dropna(subset=["dt", "open", "high", "low", "close"]).copy()
-    df = df[df["close"] > 0].sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
-    print(f"✅ 正規化後：{len(df):,} 筆｜時間範圍：{df['dt'].min()} ~ {df['dt'].max()}")
+    df = df.sort_values("dt").drop_duplicates("dt", keep="last").reset_index(drop=True)
+    print(f"✅ 主力合約正規化後：{len(df):,} 筆｜時間範圍：{df['dt'].min()} ~ {df['dt'].max()}")
     return df[["dt", "open", "high", "low", "close", "volume"]]
 
 
