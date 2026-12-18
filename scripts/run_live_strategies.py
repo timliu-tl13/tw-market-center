@@ -28,11 +28,11 @@ TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 ACCOUNT_EQUITY = 1_000_000   # 淨值 100 萬台幣
 BASE_RISK_PCT = 0.015        # 基準單筆風險 1.5% = 15,000 元
 TMF_POINT_VALUE = 10         # 微台指每點 10 元
-MAX_CONCURRENT_STOCKS = 3    # 收緊全帳戶同時最多持有 3 檔個股，降低多頭回檔疊加MDD
+MAX_CONCURRENT_STOCKS = 3    # 全帳戶同時最多持有 3 檔個股
 
-# 正式上線 6 大精銳策略庫（依最新五關壓力認證＋TXO濾網升級定案：已除役 S6，S9 轉觀察名單不下單）
+# 正式上線 6 大精銳策略庫（S1 依最新五關認證降級為 B 級輕倉；S7 已升級 TXO 濾網為 AA/AAA）
 STRATEGY_CONFIG = {
-    "S1": {"name": "① 隔日打黑K v5.0",   "priority": 0.95, "tier": "AAA", "risk_mult": 1.00},  # 1.5% 滿倉（核心）
+    "S1": {"name": "① 隔日打黑K v5.0",   "priority": 0.95, "tier": "B",   "risk_mult": 0.35},  # 降級0.5%輕倉（近1年轉負/PF 1.09）
     "S8": {"name": "⑧ 月結算日偏多順勢", "priority": 0.99, "tier": "AA",  "risk_mult": 0.67},  # 1.0% 風險（核心）
     "S7": {"name": "⑦ 法人賣超正價差空", "priority": 1.31, "tier": "AA",  "risk_mult": 0.67},  # 常態1.0%風險（P/C乖離<0）；VIX上升升為1.5%
     "S3": {"name": "③ Wave_Long v3.0",   "priority": 1.28, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
@@ -50,6 +50,53 @@ def get_next_trading_day_approx(dt_obj):
     while nxt.weekday() >= 5:
         nxt += timedelta(days=1)
     return nxt
+
+
+def get_today_temperature():
+    """直接讀取純 0–100 市場溫度計與非線性目標曝險（讀不到回傳 None，絕不偽造預設分數）"""
+    if not os.path.exists(REGIME_PATH):
+        print(f"⚠️ 找不到 {REGIME_PATH}")
+        return None, None, "讀取失敗（保守控倉）"
+    try:
+        with open(REGIME_PATH, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        t = d.get("latest") or {}
+        if "temperature" not in t:
+            print(f"⚠️ {REGIME_PATH} 缺少 latest.temperature 欄位，實際 keys: {list(t.keys())}")
+            return None, None, "讀取失敗（缺少 temperature 欄位，保守控倉）"
+        temp = int(round(float(t["temperature"])))
+        exp_pct = int(round(float(t["target_exposure_pct"]))) if "target_exposure_pct" in t else None
+        cmd = t.get("action_cmd") or "未提供作戰指令"
+        print(
+            f"🌡️ 已載入市場溫度：{temp}/100（目標曝險 {exp_pct:+}%｜{t.get('date', 'unknown')}）"
+            if exp_pct is not None else
+            f"🌡️ 已載入市場溫度：{temp}/100"
+        )
+        return temp, exp_pct, cmd
+    except Exception as e:
+        print(f"⚠️ 讀取 {REGIME_PATH} 失敗：{e}")
+        return None, None, "讀取失敗（保守控倉）"
+
+
+def evaluate_stock_risk_tags(row_dict, base_alloc_ntd):
+    """異常警訊標籤 ＋ ATR 自動縮倉防線"""
+    tags = []
+    alloc = int(base_alloc_ntd)
+
+    atr10 = float(row_dict.get("atr10_pct", 0.0) or 0.0)
+    bias20 = float(row_dict.get("bias_ma20", 0.0) or 0.0)
+    vr1 = float(row_dict.get("vr1", 0.0) or 0.0)
+
+    if atr10 > 4.5:
+        alloc = max(25_000, int(round(alloc * 0.5, -3)))
+        tags.append(f"⚠️ATR10={atr10:.1f}%高波動(部位縮半)")
+    if bias20 >= 12.0:
+        tags.append(f"⚠️月線乖離+{bias20:.1f}%過熱")
+    if vr1 >= 2.5:
+        tags.append(f"⚠️量比{vr1:.1f}x爆量")
+
+    tag_str = "｜".join(tags) if tags else "風險正常"
+    return alloc, tag_str
 
 
 def load_latest_txo_features(txo_cache_path=TXO_CACHE_PATH):
@@ -152,32 +199,6 @@ def get_stock_name_map():
         except Exception:
             pass
     return name_map
-
-
-def get_today_regime():
-    if not os.path.exists(REGIME_PATH):
-        print(f"⚠️ 找不到 {REGIME_PATH}")
-        return None, True
-    try:
-        with open(REGIME_PATH, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        # 優先讀取 latest（相容舊版 today）
-        t = d.get("latest") or d.get("today") or {}
-        if "score" not in t:
-            print(f"⚠️ {REGIME_PATH} 缺少 score 欄位，實際 keys: {list(t.keys())}")
-            return None, True
-        score = int(t["score"])
-        bd = t.get("breakdown", {})
-        # 若無 tpex_below_ma20，則改用櫃買趨勢分數判斷（0 分視為跌破）
-        if "tpex_below_ma20" in t:
-            tpex_below = bool(t["tpex_below_ma20"])
-        else:
-            tpex_below = int(bd.get("2_tpex_trend", 1)) == 0
-        print(f"🧭 已載入大盤體制：{score}/16 分（{t.get('date', 'unknown')}｜{t.get('label', '')}）")
-        return score, tpex_below
-    except Exception as e:
-        print(f"⚠️ 讀取 {REGIME_PATH} 失敗：{e}")
-        return None, True
 
 
 def fetch_recent_stock_df(codes, days=120):
@@ -325,11 +346,11 @@ def fetch_recent_full_session_tx(days=120):
     return tx
 
 
-def get_strat_risk_budget(strat_id, regime_score, is_long):
-    """根據五關壓力認證等級（AAA=1.5%, AA=1.0%, B=0.5%）與大盤體制連續縮放計算單筆風險預算"""
+def get_strat_risk_budget(strat_id, market_temp, is_long):
+    """根據五關壓力認證等級（AAA=1.5%, AA=1.0%, B=0.5%）與 0-100 市場溫度計計算單筆風險預算"""
     cfg = STRATEGY_CONFIG[strat_id]
     base_ntd = ACCOUNT_EQUITY * BASE_RISK_PCT * cfg["risk_mult"]
-    if is_long and (regime_score is None or regime_score <= 8) and strat_id != "S8":
+    if is_long and (market_temp is None or market_temp <= 45) and strat_id != "S8":
         base_ntd *= 0.5
     return max(3000.0, base_ntd)
 
@@ -337,11 +358,11 @@ def get_strat_risk_budget(strat_id, regime_score, is_long):
 def run_live_strategies():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     active_count = len(STRATEGY_CONFIG)
-    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳・五關認證＋TXO濾網升級版）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳・純0-100非線性溫度計＋ATR防線版）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
-    regime_score, tpex_below_ma20 = get_today_regime()
+    market_temp, target_exp_pct, temp_cmd_txt = get_today_temperature()
 
     universe = get_stock_universe()
     sdf = fetch_recent_stock_df(universe, days=120)
@@ -440,7 +461,7 @@ def run_live_strategies():
             }
             ledger["open_positions"].append(pos)
             entered_today_msgs.append(
-                f"• <b>[{sig['strat_name']}]</b> {code} {pos['name']} ({sig['direction']}・配置{pos['alloc_ntd']//10000}萬)｜開盤進場 <b>{open_p:.2f}</b>"
+                f"• <b>[{sig['strat_name']}]</b> {code} {pos['name']} ({sig['direction']}・配置{pos['alloc_ntd']/10000:.1f}萬)｜開盤進場 <b>{open_p:.2f}</b>"
             )
 
     ledger["pending_signals"] = remaining_pending
@@ -596,9 +617,9 @@ def run_live_strategies():
     raw_candidates = []
     month_num = dt_latest.month
     day_num = dt_latest.day
-    is_bear_regime = (regime_score is None) or (regime_score <= 8)
+    is_bear_regime = (market_temp is None) or (market_temp <= 45)
 
-    # 3A. ① 打黑K v5.0（AAA 級滿額 1.5% 風險）
+    # 3A. ① 打黑K v5.0（已依五關認證降級為 B 級輕倉 0.5% / 觀察）
     if os.path.exists(DASHBOARD_DATA_PATH):
         try:
             with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
@@ -606,25 +627,29 @@ def run_live_strategies():
                 for s in dash.get("v7_stocks", []):
                     c = str(s.get("c", ""))
                     if s.get("isBlackKPrime") and not s.get("news_risk"):
+                        base_s1_alloc = 100_000
+                        r_row = stock_today.get(c, {})
+                        eff_s1_alloc, risk_tags = evaluate_stock_risk_tags(r_row, base_s1_alloc)
                         raw_candidates.append({
-                            "strat_id": "S1", "strat_name": "① 隔日打黑K v5.0 [AAA]",
+                            "strat_id": "S1", "strat_name": "① 隔日打黑K v5.0 [B降級]",
                             "priority": STRATEGY_CONFIG["S1"]["priority"],
                             "asset": "stock", "code": c, "name": s.get("n", c),
                             "direction": "放空", "hold_days": 1, "stop_pct": -4.0,
-                            "alloc_ntd": 200_000,
+                            "alloc_ntd": eff_s1_alloc,
                             "signal_date": latest_date, "signal_close": float(s.get("p", 0)),
-                            "note": "AAA滿倉(20萬)｜明早09:15量縮≤0.85x且開高才空"
+                            "note": f"B級降倉({eff_s1_alloc/10000:.1f}萬｜近1年轉負觀察)｜明早09:15量縮≤0.85x且開高才空｜{risk_tags}"
                         })
         except Exception:
             pass
 
-    # 3B. ③、④、⑤ 個股多頭（B 級 0.5% 輕倉；偏空體制時再縮為 0.5x 控倉）
+    # 3B. ③、④、⑤ 個股多頭（B 級 0.5% 輕倉；溫度<=45時再縮為 0.5x，高波動 ATR 自動縮半）
     for code, r in stock_today.items():
         nm = name_map.get(code, code)
         c_px = float(r["close"])
         dyn_stock_sl = -round(float(np.clip(r["atr3_pct"] * 1.5, 3.5, 6.5)), 2)
-        alloc_b = 50_000 if is_bear_regime else 100_000
-        regime_tag = "偏空控倉5萬" if is_bear_regime else "B級輕倉10萬"
+        base_alloc_b = 50_000 if is_bear_regime else 100_000
+        alloc_b, risk_tags = evaluate_stock_risk_tags(r, base_alloc_b)
+        regime_tag = f"{'低溫控倉' if is_bear_regime else 'B級輕倉'}{alloc_b/10000:.1f}萬"
 
         cond_v3_a = (r["vol_contraction_3d"] <= 0.85) and (r["vr1"] >= 1.6) and (1.5 <= r["ret_1d"] <= 7.5)
         cond_v3_b = (r["prev_limit_up"] == 1) and (r["upper_shadow_ratio"] <= 0.25) and (0 < r["ret_1d"] <= 6.5)
@@ -636,7 +661,7 @@ def run_live_strategies():
                 "direction": "做多", "hold_days": 5, "stop_pct": dyn_stock_sl,
                 "alloc_ntd": alloc_b,
                 "signal_date": latest_date, "signal_close": c_px,
-                "note": f"{regime_tag}｜投信認養動能（停損 {dyn_stock_sl}%，賺5%保本）"
+                "note": f"{regime_tag}｜投信認養動能（停損 {dyn_stock_sl}%，賺5%保本）｜{risk_tags}"
             })
 
         if month_num in [3, 4, 5, 6]:
@@ -648,7 +673,7 @@ def run_live_strategies():
                     "direction": "做多", "hold_days": 5, "stop_pct": dyn_stock_sl,
                     "alloc_ntd": alloc_b,
                     "signal_date": latest_date, "signal_close": c_px,
-                    "note": f"{regime_tag}｜旺季土洋雙買量縮（停損 {dyn_stock_sl}%）"
+                    "note": f"{regime_tag}｜旺季土洋雙買量縮（停損 {dyn_stock_sl}%）｜{risk_tags}"
                 })
 
         if 1 <= day_num <= 8:
@@ -660,7 +685,7 @@ def run_live_strategies():
                     "direction": "做多", "hold_days": 5, "stop_pct": dyn_stock_sl,
                     "alloc_ntd": alloc_b,
                     "signal_date": latest_date, "signal_close": c_px,
-                    "note": f"{regime_tag}｜營收公布前法人量縮卡位（停損 {dyn_stock_sl}%）"
+                    "note": f"{regime_tag}｜營收公布前法人量縮卡位（停損 {dyn_stock_sl}%）｜{risk_tags}"
                 })
 
     # 3C. ⑦、⑧ 台指期策略（S6 已除役，S9 轉觀察名單不下單）
@@ -707,7 +732,7 @@ def run_live_strategies():
             sl_s8 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
             tr_t8 = round(atr3 * 0.90, 0)
             tr_b8 = round(atr3 * 0.45, 0)
-            bud_s8 = get_strat_risk_budget("S8", regime_score, is_long=True)
+            bud_s8 = get_strat_risk_budget("S8", market_temp, is_long=True)
             lots_s8 = max(1, int(bud_s8 // (sl_s8 * TMF_POINT_VALUE)))
             raw_candidates.append({
                 "strat_id": "S8", "strat_name": "⑧ 月結算日偏多順勢 [AA]",
@@ -750,7 +775,7 @@ def run_live_strategies():
 
     # 步驟 4：組裝正式策略庫累計績效統計並發送 Telegram 每日戰報
     strat_catalog = [
-        ("S1", "① 個股隔日打黑K v5.0 [AAA]", "%"),
+        ("S1", "① 個股隔日打黑K v5.0 [B降級]", "%"),
         ("S8", "⑧ 月結算日偏多順勢 [AA]", "點"),
         ("S7", "⑦ 法人賣超正價差空 [AA/AAA]", "點"),
         ("S3", "③ Wave_Long v3.0 [B]", "%"),
@@ -775,15 +800,16 @@ def run_live_strategies():
         label_target = "台指期 TX (日夜盤)" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
         next_sig_lines.append(f"• <b>[{s['strat_name']}]</b> {label_target}（{s['direction']}）➔ {s['note']}")
 
-    if regime_score is None:
-        regime_status_txt = "<b>讀取失敗</b>（🟡 保守控倉模式・多頭降為0.5x）"
+    if market_temp is None:
+        regime_status_txt = f"<b>讀取失敗</b>（🟡 {temp_cmd_txt}）"
     else:
-        regime_status_txt = f"<b>{regime_score} / 16 分</b>（{'🟢 多頭滿水位開啟' if not is_bear_regime else '🟡 偏空控倉模式（多頭降為0.5x輕倉・不歸零）'}）"
+        exp_str = f"｜目標曝險 <b>{target_exp_pct:+}%</b>" if target_exp_pct is not None else ""
+        regime_status_txt = f"<b>{market_temp} / 100</b>{exp_str}｜{temp_cmd_txt}"
     atr_txt = f"｜近3日ATR：<b>{tx_today['atr_3']:.0f} 點</b>" if tx_today else ""
 
     report = [
-        f"📡 <b>【正式上線策略庫（{active_count} 大精銳・五關認證定案）每日戰報】</b>（{latest_date}）",
-        f"🧭 大盤體制：{regime_status_txt}{atr_txt}",
+        f"📡 <b>【正式上線策略庫（{active_count} 大精銳・純0-100非線性溫度計＋ATR防線）每日戰報】</b>（{latest_date}）",
+        f"🌡️ 市場溫度：{regime_status_txt}{atr_txt}",
         "━━━━━━━━━━━━━━━━━━",
         "<b>💰 一、今日到期／觸發出場結算（已實現損益）</b>",
         *(exited_today_msgs or ["• 今日無到期或觸發停損之出場部位"]),
