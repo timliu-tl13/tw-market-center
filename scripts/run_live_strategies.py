@@ -781,7 +781,10 @@ def run_live_strategies():
     ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     save_ledger(ledger)
 
-    # 步驟 4：組裝正式策略庫累計績效統計並發送 Telegram 每日戰報
+    # 步驟 4：組裝正式策略庫累計績效統計並發送 Telegram 晨間戰報
+    # 週一 (weekday == 0) 顯示完整報告；週二～五顯示精簡版（空區自動收合）
+    is_monday = now_tw.weekday() == 0
+
     strat_catalog = [
         ("S1", "① 個股隔日打黑K v5.0 [B降級]", "%"),
         ("S8", "⑧ 月結算日偏多順勢 [AA]", "點"),
@@ -791,11 +794,13 @@ def run_live_strategies():
         ("S5", "⑤ 營收前法人潛伏 [B]", "%"),
     ]
     summary_lines = []
+    has_closed = False
     for sid, sname, unit in strat_catalog:
         trs = [t for t in ledger["closed_trades"] if t["strat_id"] == sid]
         if not trs:
             summary_lines.append(f"• {sname}：尚無已平倉紀錄（持續監控中）")
         else:
+            has_closed = True
             cnt = len(trs)
             wins = sum(1 for t in trs if t["net_pnl"] > 0)
             wr = wins / cnt * 100.0
@@ -815,27 +820,53 @@ def run_live_strategies():
         regime_status_txt = f"<b>{market_temp} / 100</b>{exp_str}｜{temp_cmd_txt}"
     atr_txt = f"｜近3日ATR：<b>{tx_today['atr_3']:.0f} 點</b>" if tx_today else ""
 
-    report = [
-        f"📡 <b>【正式上線策略庫（{active_count} 大精銳・純0-100非線性溫度計＋ATR防線）每日戰報】</b>（{latest_date}）",
-        f"🌡️ 市場溫度：{regime_status_txt}{atr_txt}",
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>💰 一、今日到期／觸發出場結算（已實現損益）</b>",
-        *(exited_today_msgs or ["• 今日無到期或觸發停損之出場部位"]),
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>🚀 二、今日新進場部位（T+1 全天候執行）</b>",
-        *(entered_today_msgs or ["• 今日無新成交進場部位"]),
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>📦 三、目前持有中部位（浮動損益）</b>",
-        *(holding_msgs or ["• 目前無持有中部位"]),
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>🎯 四、下一交易日準備進場訊號（依夏普優先權排隊）</b>",
-        *(next_sig_lines or ["• 今日盤後無符合條件之新觸發訊號"]),
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>📊 五、正式上線策略庫累計虛擬實盤總表</b>（S6 已除役｜S9 觀察中）",
-        *summary_lines
-    ]
+    if is_monday:
+        report = [
+            f"📡 <b>【正式上線策略庫（{active_count} 大精銳・週一完整戰報）】</b>（{latest_date} 基準）",
+            f"🌡️ 市場溫度：{regime_status_txt}{atr_txt}",
+            "━━━━━━━━━━━━━━━━━━",
+            "<b>💰 一、今日到期／觸發出場結算（已實現損益）</b>",
+            *(exited_today_msgs or ["• 今日無到期或觸發停損之出場部位"]),
+            "━━━━━━━━━━━━━━━━━━",
+            "<b>🚀 二、今日新進場部位（T+1 全天候執行）</b>",
+            *(entered_today_msgs or ["• 今日無新成交進場部位"]),
+            "━━━━━━━━━━━━━━━━━━",
+            "<b>📦 三、目前持有中部位（浮動損益）</b>",
+            *(holding_msgs or ["• 目前無持有中部位"]),
+            "━━━━━━━━━━━━━━━━━━",
+            "<b>🎯 四、下一交易日準備進場訊號（依夏普優先權排隊）</b>",
+            *(next_sig_lines or ["• 今日盤後無符合條件之新觸發訊號"]),
+            "━━━━━━━━━━━━━━━━━━",
+            "<b>📊 五、正式上線策略庫累計虛擬實盤總表</b>（S6 已除役｜S9 觀察中）",
+            *summary_lines
+        ]
+        send_telegram_text("\n".join(report), label="正式上線策略週一完整戰報")
+    else:
+        report = [
+            f"🌅 <b>【晨間戰情與 6 大精銳】</b>（{latest_date} 基準）",
+            f"🌡️ 市場溫度：{regime_status_txt}{atr_txt}",
+            "━━━━━━━━━━━━━━━━━━",
+        ]
+        has_activity = any([exited_today_msgs, entered_today_msgs, holding_msgs, next_sig_lines])
+        if not has_activity:
+            report.append("📌 今日動態：無到期出場／無新進場／無持有部位／無新觸發訊號")
+        else:
+            if exited_today_msgs:
+                report.extend(["<b>💰 到期／停損出場</b>", *exited_today_msgs])
+            if entered_today_msgs:
+                report.extend(["<b>🚀 新進場部位</b>", *entered_today_msgs])
+            if holding_msgs:
+                report.extend(["<b>📦 持有中部位</b>", *holding_msgs])
+            if next_sig_lines:
+                report.extend(["<b>🎯 明日準備進場訊號</b>", *next_sig_lines])
 
-    send_telegram_text("\n".join(report), label="正式上線策略每日戰報")
+        if has_closed:
+            report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
+        else:
+            report.append(f"📊 累計實盤：{active_count} 策略皆尚無已平倉紀錄（持續監控中）")
+
+        send_telegram_text("\n".join(report), label="正式上線策略晨間精簡戰報")
+
     print("🎉 正式上線策略庫每日進出場追蹤與加密輸出完成！")
 
 
