@@ -329,7 +329,7 @@ def get_strat_risk_budget(strat_id, regime_score, is_long):
     """根據五關壓力認證等級（AAA=1.5%, AA=1.0%, B=0.5%）與大盤體制連續縮放計算單筆風險預算"""
     cfg = STRATEGY_CONFIG[strat_id]
     base_ntd = ACCOUNT_EQUITY * BASE_RISK_PCT * cfg["risk_mult"]
-    if is_long and regime_score <= 8 and strat_id != "S8":
+    if is_long and (regime_score is None or regime_score <= 8) and strat_id != "S8":
         base_ntd *= 0.5
     return max(3000.0, base_ntd)
 
@@ -596,7 +596,7 @@ def run_live_strategies():
     raw_candidates = []
     month_num = dt_latest.month
     day_num = dt_latest.day
-    is_bear_regime = regime_score <= 8
+    is_bear_regime = (regime_score is None) or (regime_score <= 8)
 
     # 3A. ① 打黑K v5.0（AAA 級滿額 1.5% 風險）
     if os.path.exists(DASHBOARD_DATA_PATH):
