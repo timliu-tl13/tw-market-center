@@ -1603,11 +1603,116 @@ def run_weekly():
     print(f"📊 週報統計完成（{cutoff_str} ~ {today_str}）：新策略 {len(new_exps)}、優化 {len(opt_exps)}、文獻 {len(week_lits)}")
 
 
+def run_audit(keyword=""):
+    """依策略名稱關鍵字撈出 5 年逐筆交易明細、年度拆解與最大連虧，並輸出 data/audit_trade_log.csv"""
+    kw = str(keyword or "").strip()
+    if not kw:
+        print("⚠️ 請提供要稽核的策略名稱關鍵字。")
+        return
+
+    history = load_history()
+    exps = history.get("experiments", [])
+    matches = [x for x in exps if kw.lower() in str(x.get("name", "")).lower()]
+    if not matches:
+        print(f"⚠️ 在歷史紀錄中找不到名稱包含「{kw}」的策略（共 {len(exps)} 筆實驗）。")
+        return
+
+    target = matches[-1]
+    is_fut = target.get("type") == "futures"
+    print(f"🔎 找到策略：{target.get('name')}（{target.get('type')} / {target.get('direction')} / date={target.get('date')}）")
+    print(f"🔍 條件式：{target.get('pandas_expr')}")
+    if target.get("derived_features"):
+        print(f"🧬 自創特徵：{target.get('derived_features')}")
+
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
+
+    expr = str(target.get("pandas_expr", "")).strip()
+    derived_list = target.get("derived_features", [])
+    is_short = target.get("direction") == "放空"
+    hold_days = int(target.get("hold_days", 1) or 1)
+    if hold_days not in (0, 1, 3, 5):
+        hold_days = 1
+
+    if is_fut:
+        df, has_1m = build_futures_dataset(start_5y, today_str)
+        if df.empty:
+            print("⚠️ 無法建立台指期資料集。")
+            return
+        use_intraday = (hold_days == 0) and has_1m and ("intraday_0915_1330_pts" in df.columns)
+        pts_col = "intraday_0915_1330_pts" if use_intraday else f"fwd_{max(hold_days, 1)}d_pts"
+        work_df, _ = apply_derived_features(df, derived_list, group_col=None)
+        mask = safe_eval_condition(work_df, expr)
+        trades = work_df[mask].dropna(subset=[pts_col]).sort_values("date").copy()
+        if trades.empty:
+            print("⚠️ 符合條件之交易筆數為 0。")
+            return
+
+        is_swing = hold_days in (3, 5)
+        sl_cap = 600.0 if is_swing else 500.0
+        sl_mult = 0.8 if is_swing else 0.6
+        dyn_sl = (trades["atr3_pts"] * sl_mult).clip(lower=80.0, upper=sl_cap)
+        raw_pts = (-trades[pts_col] if is_short else trades[pts_col]) - 6.0
+        trades["net_pnl"] = np.maximum(raw_pts, -dyn_sl - 6.0).round(1)
+        unit = "點"
+    else:
+        universe = get_stock_universe()
+        df = build_stock_dataset(universe, start_5y, today_str)
+        if df.empty:
+            print("⚠️ 無法建立個股資料集。")
+            return
+        ret_col = f"fwd_{max(hold_days, 1)}d_oc"
+        work_df, _ = apply_derived_features(df, derived_list, group_col="code")
+        mask = safe_eval_condition(work_df, expr)
+        trades = work_df[mask].dropna(subset=[ret_col]).sort_values(["date", "code"]).copy()
+        if trades.empty:
+            print("⚠️ 符合條件之交易筆數為 0。")
+            return
+
+        trades["net_pnl"] = ((-trades[ret_col] if is_short else trades[ret_col]) - 0.25).clip(lower=-5.0).round(2)
+        unit = "%"
+
+    trades["year"] = trades["date"].astype(str).str.slice(0, 4)
+
+    # 計算最大連續虧損次數
+    max_lose_streak = 0
+    curr_streak = 0
+    for val in trades["net_pnl"].tolist():
+        if val <= 0:
+            curr_streak += 1
+            if curr_streak > max_lose_streak:
+                max_lose_streak = curr_streak
+        else:
+            curr_streak = 0
+
+    print("\n📊 === 年度績效拆解 ===")
+    for yr, grp in trades.groupby("year"):
+        wr = float((grp["net_pnl"] > 0).mean() * 100)
+        tot = float(grp["net_pnl"].sum())
+        avg = float(grp["net_pnl"].mean())
+        print(f"  {yr}：{len(grp):>3} 筆｜勝率 {wr:>5.1f}%｜均 {avg:>+6.1f}{unit}｜合計 {tot:>+8.1f}{unit}")
+
+    print(f"\n📌 總計：{len(trades)} 筆｜最大連續虧損：{max_lose_streak} 次｜最差單筆：{trades['net_pnl'].min():+.1f}{unit}｜最佳單筆：{trades['net_pnl'].max():+.1f}{unit}")
+
+    keep_cols = [c for c in ["date", "code", "close", "next_open", "next_gap_pct", "atr3_pts", "txo_pc_ratio", "txo_pc_bias20", "foreign_yi", "inst_total_yi", "net_pnl"] if c in trades.columns]
+    os.makedirs("data", exist_ok=True)
+    out_csv = "data/audit_trade_log.csv"
+    trades[keep_cols].to_csv(out_csv, index=False, encoding="utf-8-sig")
+    print(f"\n💾 完整逐筆明細已匯出：{out_csv}")
+
+    print("\n📝 === 最近 15 筆交易明細 ===")
+    print(trades[keep_cols].tail(15).to_string(index=False))
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "daily"
     if mode == "encrypt_only":
         save_history(load_history())
     elif mode == "weekly":
         run_weekly()
+    elif mode == "audit":
+        kw = sys.argv[2] if len(sys.argv) > 2 else ""
+        run_audit(kw)
     else:
         run_daily()
