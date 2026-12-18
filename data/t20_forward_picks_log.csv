@@ -1,0 +1,6 @@
+﻿signal_date,rank,code,prob_pct,entry_close,atr10_pct,factors_used,status,realized_net_pct
+2026-12-17,1,7765,64.1,507.0,11.1,pos_60d_range|ret_std_40d|up_dn_vol_ratio_20d|ret_std_20d|bias_ma60|mom_60d|f_5d_ratio|vol_compress_10_60|f_20d_ratio,OPEN,
+2026-12-17,2,4958,63.4,309.0,8.1,pos_60d_range|ret_std_40d|up_dn_vol_ratio_20d|ret_std_20d|bias_ma60|mom_60d|f_5d_ratio|vol_compress_10_60|f_20d_ratio,OPEN,
+2026-12-17,3,3324,63.0,863.0,7.4,pos_60d_range|ret_std_40d|up_dn_vol_ratio_20d|ret_std_20d|bias_ma60|mom_60d|f_5d_ratio|vol_compress_10_60|f_20d_ratio,OPEN,
+2026-12-17,4,2408,62.8,317.5,7.6,pos_60d_range|ret_std_40d|up_dn_vol_ratio_20d|ret_std_20d|bias_ma60|mom_60d|f_5d_ratio|vol_compress_10_60|f_20d_ratio,OPEN,
+2026-12-17,5,3665,62.8,1330.0,6.2,pos_60d_range|ret_std_40d|up_dn_vol_ratio_20d|ret_std_20d|bias_ma60|mom_60d|f_5d_ratio|vol_compress_10_60|f_20d_ratio,OPEN,

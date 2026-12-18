@@ -1,0 +1,105 @@
+{
+  "updated_at": "2026-12-18 13:18",
+  "signal_date": "2026-12-17",
+  "train_end_date": "2026-11-19",
+  "train_samples": 106191,
+  "selected_factors": [
+    {
+      "factor": "pos_60d_range",
+      "ic": 0.0454,
+      "icir": 0.256,
+      "abs_icir": 0.256
+    },
+    {
+      "factor": "ret_std_40d",
+      "ic": 0.0635,
+      "icir": 0.253,
+      "abs_icir": 0.253
+    },
+    {
+      "factor": "up_dn_vol_ratio_20d",
+      "ic": 0.0376,
+      "icir": 0.24,
+      "abs_icir": 0.24
+    },
+    {
+      "factor": "ret_std_20d",
+      "ic": 0.0548,
+      "icir": 0.225,
+      "abs_icir": 0.225
+    },
+    {
+      "factor": "bias_ma60",
+      "ic": 0.0434,
+      "icir": 0.22,
+      "abs_icir": 0.22
+    },
+    {
+      "factor": "mom_60d",
+      "ic": 0.0418,
+      "icir": 0.214,
+      "abs_icir": 0.214
+    },
+    {
+      "factor": "f_5d_ratio",
+      "ic": 0.0291,
+      "icir": 0.212,
+      "abs_icir": 0.212
+    },
+    {
+      "factor": "vol_compress_10_60",
+      "ic": 0.0297,
+      "icir": 0.212,
+      "abs_icir": 0.212
+    },
+    {
+      "factor": "f_20d_ratio",
+      "ic": 0.0249,
+      "icir": 0.203,
+      "abs_icir": 0.203
+    }
+  ],
+  "top5": [
+    {
+      "rank": 1,
+      "code": "7765",
+      "prob_pct": 64.1,
+      "close": 507.0,
+      "atr10_pct": 11.1
+    },
+    {
+      "rank": 2,
+      "code": "4958",
+      "prob_pct": 63.4,
+      "close": 309.0,
+      "atr10_pct": 8.1
+    },
+    {
+      "rank": 3,
+      "code": "3324",
+      "prob_pct": 63.0,
+      "close": 863.0,
+      "atr10_pct": 7.4
+    },
+    {
+      "rank": 4,
+      "code": "2408",
+      "prob_pct": 62.8,
+      "close": 317.5,
+      "atr10_pct": 7.6
+    },
+    {
+      "rank": 5,
+      "code": "3665",
+      "prob_pct": 62.8,
+      "close": 1330.0,
+      "atr10_pct": 6.2
+    }
+  ],
+  "forward_summary": {
+    "total_batches": 1,
+    "closed_trades": 0,
+    "avg_net_pct": null,
+    "wr_pct": null
+  }
+}
