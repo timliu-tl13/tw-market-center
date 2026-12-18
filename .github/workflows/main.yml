@@ -2,13 +2,15 @@ name: Daily Market Command Center Update
 
 on:
   schedule:
+    # 0. 晨間 06:00 (UTC 22:00 前一日)：市場溫度計＋6 大精銳戰報（週一完整版／週二～五精簡版）
+    - cron: '0 22 * * 0-4'
     # 1. 早盤 09:05 (UTC 01:05)：提前排隊，捕捉 09:15~09:30 打黑K v5.0 預估量縮點名
     - cron: '5 1 * * 1-5'
-    # 2. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日打黑K勝率
+    # 2. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日「全部」打黑K勝率
     - cron: '15 8 * * 1-5'
     # 3. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收（不重複推 verify）
     - cron: '30 11 * * 1-5'
-    # 4. 晚間 22:30 (UTC 14:30)：推播明日「打黑K首選」名單到 Telegram（不重複推 verify）
+    # 4. 晚間 22:30 (UTC 14:30)：更新資料並推播明日【晚間選股總表】（不重複推 verify）
     - cron: '30 14 * * 1-5'
   workflow_dispatch:
 
@@ -50,8 +52,22 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
           HOUR_UTC=$(date -u +%H)
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$HOUR_UTC" != "01" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || { [ "$HOUR_UTC" != "01" ] && [ "$HOUR_UTC" != "22" ]; }; then
             python -u scripts/fetch_cloud_chip_data.py
+          fi
+
+      - name: Morning Regime & Live Strategies Report (06:00 TW)
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          HOUR_UTC=$(date -u +%H)
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$HOUR_UTC" = "22" ] || [ "$HOUR_UTC" = "23" ]; then
+            python -u scripts/backtest_market_regime.py
+            python -u scripts/run_live_strategies.py
           fi
 
       - name: Afternoon Verify & Night Picks Notification
@@ -63,14 +79,12 @@ jobs:
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           HOUR_UTC=$(date -u +%H)
-          # 瘦身：verify 只在 16:15 (UTC 08) 或手動觸發時推播
+          # verify 只在 16:15 (UTC 08) 或手動觸發時推播
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$HOUR_UTC" = "08" ]; then
             python -u scripts/telegram_notify.py verify
           fi
           # night 只在 22:30 (UTC 14/15) 或手動觸發時推播
           if [ "$HOUR_UTC" = "14" ] || [ "$HOUR_UTC" = "15" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            python -u scripts/backtest_market_regime.py
-            python -u scripts/run_live_strategies.py
             python -u scripts/telegram_notify.py night
           fi
 
