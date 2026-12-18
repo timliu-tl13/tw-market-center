@@ -36,13 +36,20 @@ def sync_vault():
 
     cleaned_exps = list(dedup_map.values())
 
-    # 2. 重設所有策略的 production 狀態，僅精準標記最終定案主力
+    # 2. 重設所有策略的 production 狀態，僅精準標記最終定案主力並同步 S7 最新 TXO 濾網規格
     prod_count = 0
     for item in cleaned_exps:
         name = str(item.get("name", ""))
         if any(kw in name for kw in EXACT_PRODUCTION):
             item["tier"] = "production"
             item["passed"] = True
+            if "三大法人現貨賣超>100億" in name:
+                item["condition_desc"] = (
+                    "法人合計賣超>100億＋台指期正價差>0.25%＋選擇權P/C乖離20日<0（常態1.0%風險）；"
+                    "若TXO VIX同步上升升為高確信1.5%滿倉風險。出場看15分K收盤停損/移動停利。"
+                )
+                item["pandas_expr"] = "(inst_total_yi < -100) & (basis_pct > 0.25) & (txo_pc_bias20 < 0)"
+                item["tier_label"] = "✅ AA級（1.0%風險；VIX上升升為AAA 1.5%）"
             prod_count += 1
         else:
             if item.get("tier") == "production":
@@ -51,7 +58,7 @@ def sync_vault():
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = cleaned_exps
     save_history(history)
-    print(f"✅ 去重複完成（共 {len(cleaned_exps)} 組），已精準鎖定 {prod_count} 支正式定案主力！")
+    print(f"✅ 去重複完成（共 {len(cleaned_exps)} 組），已精準鎖定 {prod_count} 支正式定案主力（已同步 S7 TXO 濾網規格）！")
 
 
 if __name__ == "__main__":
