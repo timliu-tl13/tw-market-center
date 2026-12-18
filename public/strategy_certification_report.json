@@ -1,43 +1,43 @@
 {
-  "updated_at": "2026-12-17 16:45",
+  "updated_at": "2026-12-18 08:14",
   "strategies": {
     "S1": {
       "name": "① 隔日打黑K v5.0",
-      "pass_count": 5,
-      "tier": "🏆 AAA級（滿倉 1.5% 風險）",
+      "pass_count": 3,
+      "tier": "⚠️ B級（建議降倉 0.5% 或留觀察）",
       "gates": {
         "mc": true,
         "crisis": true,
         "plateau": true,
-        "degrade": true,
-        "recent_12m": true
+        "degrade": false,
+        "recent_12m": false
       },
       "details": {
         "mc": {
-          "p95_mdd": 58652,
-          "p99_mdd": 75250,
-          "p05_total": 148377,
+          "p95_mdd": 66037,
+          "p99_mdd": 87835,
+          "p05_total": 83806,
           "ruin_pct": 0.0
         },
         "crisis": {
           "worst_crisis_pnl": 0,
           "windows": {
-            "2022升息空頭年": 5998,
+            "2022升息空頭年": 5867,
             "2024/08千點熔斷股災": 18713,
-            "2025/04關稅風暴急殺": 4597
+            "2025/04關稅風暴急殺": 13097
           }
         },
         "plateau": {
           "positive_ratio": 100.0
         },
         "degrade": {
-          "net_after_trim": 66134,
-          "pf_after_trim": 1.22
+          "net_after_trim": 26851,
+          "pf_after_trim": 1.09
         },
         "recent_12m": {
-          "recent_trades": 55,
-          "recent_pnl": 35850,
-          "recent_wr": 61.8
+          "recent_trades": 57,
+          "recent_pnl": -12944,
+          "recent_wr": 57.9
         }
       }
     },
@@ -54,30 +54,30 @@
       },
       "details": {
         "mc": {
-          "p95_mdd": 406949,
-          "p99_mdd": 532450,
-          "p05_total": 961587,
-          "ruin_pct": 87.66
+          "p95_mdd": 401713,
+          "p99_mdd": 500035,
+          "p05_total": 930402,
+          "ruin_pct": 84.04
         },
         "crisis": {
-          "worst_crisis_pnl": -11755,
+          "worst_crisis_pnl": -51783,
           "windows": {
-            "2022升息空頭年": -4252,
+            "2022升息空頭年": -51783,
             "2024/08千點熔斷股災": 0,
-            "2025/04關稅風暴急殺": -11755
+            "2025/04關稅風暴急殺": -3760
           }
         },
         "plateau": {
           "positive_ratio": 100.0
         },
         "degrade": {
-          "net_after_trim": -1948279,
-          "pf_after_trim": 0.73
+          "net_after_trim": -1733358,
+          "pf_after_trim": 0.74
         },
         "recent_12m": {
-          "recent_trades": 300,
-          "recent_pnl": 892660,
-          "recent_wr": 62.3
+          "recent_trades": 286,
+          "recent_pnl": 933295,
+          "recent_wr": 62.2
         }
       }
     },
@@ -94,15 +94,15 @@
       },
       "details": {
         "mc": {
-          "p95_mdd": 322940,
-          "p99_mdd": 402231,
-          "p05_total": -245893,
-          "ruin_pct": 41.36
+          "p95_mdd": 352406,
+          "p99_mdd": 423778,
+          "p05_total": -288673,
+          "ruin_pct": 48.94
         },
         "crisis": {
-          "worst_crisis_pnl": -64316,
+          "worst_crisis_pnl": -44291,
           "windows": {
-            "2022升息空頭年": -64316,
+            "2022升息空頭年": -44291,
             "2024/08千點熔斷股災": 0,
             "2025/04關稅風暴急殺": 6329
           }
@@ -111,13 +111,13 @@
           "positive_ratio": 100.0
         },
         "degrade": {
-          "net_after_trim": -388944,
-          "pf_after_trim": 0.55
+          "net_after_trim": -428846,
+          "pf_after_trim": 0.5
         },
         "recent_12m": {
-          "recent_trades": 31,
-          "recent_pnl": 114898,
-          "recent_wr": 51.6
+          "recent_trades": 32,
+          "recent_pnl": 107798,
+          "recent_wr": 56.2
         }
       }
     },
@@ -134,15 +134,15 @@
       },
       "details": {
         "mc": {
-          "p95_mdd": 180555,
-          "p99_mdd": 232563,
-          "p05_total": 422841,
-          "ruin_pct": 5.08
+          "p95_mdd": 192549,
+          "p99_mdd": 248368,
+          "p05_total": 373929,
+          "ruin_pct": 7.24
         },
         "crisis": {
-          "worst_crisis_pnl": -110996,
+          "worst_crisis_pnl": -97178,
           "windows": {
-            "2022升息空頭年": -110996,
+            "2022升息空頭年": -97178,
             "2024/08千點熔斷股災": 0,
             "2025/04關稅風暴急殺": 3969
           }
@@ -151,13 +151,13 @@
           "positive_ratio": 100.0
         },
         "degrade": {
-          "net_after_trim": -105184,
-          "pf_after_trim": 0.93
+          "net_after_trim": -144979,
+          "pf_after_trim": 0.91
         },
         "recent_12m": {
-          "recent_trades": 88,
-          "recent_pnl": 635883,
-          "recent_wr": 71.6
+          "recent_trades": 93,
+          "recent_pnl": 618359,
+          "recent_wr": 65.6
         }
       }
     },
@@ -174,15 +174,15 @@
       },
       "details": {
         "mc": {
-          "p95_mdd": 221325,
-          "p99_mdd": 284897,
-          "p05_total": -47340,
-          "ruin_pct": 14.08
+          "p95_mdd": 287450,
+          "p99_mdd": 365580,
+          "p05_total": -160160,
+          "ruin_pct": 29.42
         },
         "crisis": {
-          "worst_crisis_pnl": -20206,
+          "worst_crisis_pnl": -7288,
           "windows": {
-            "2022升息空頭年": -20206,
+            "2022升息空頭年": -7288,
             "2024/08千點熔斷股災": 0,
             "2025/04關稅風暴急殺": 0
           }
@@ -191,13 +191,13 @@
           "positive_ratio": 100.0
         },
         "degrade": {
-          "net_after_trim": -260340,
-          "pf_after_trim": 0.74
+          "net_after_trim": -384504,
+          "pf_after_trim": 0.64
         },
         "recent_12m": {
-          "recent_trades": 42,
-          "recent_pnl": 42580,
-          "recent_wr": 47.6
+          "recent_trades": 44,
+          "recent_pnl": 41829,
+          "recent_wr": 45.5
         }
       }
     },
@@ -235,9 +235,9 @@
           "pf_after_trim": 0.73
         },
         "recent_12m": {
-          "recent_trades": 71,
-          "recent_pnl": 425680,
-          "recent_wr": 50.7
+          "recent_trades": 70,
+          "recent_pnl": 421690,
+          "recent_wr": 50.0
         }
       }
     },
@@ -334,30 +334,30 @@
     },
     "details": {
       "mc": {
-        "p95_mdd": 409981,
-        "p99_mdd": 514011,
-        "p05_total": 2356527,
-        "ruin_pct": 77.42
+        "p95_mdd": 436612,
+        "p99_mdd": 549429,
+        "p05_total": 2069067,
+        "ruin_pct": 79.92
       },
       "crisis": {
-        "worst_crisis_pnl": -208591,
+        "worst_crisis_pnl": -209493,
         "windows": {
-          "2022升息空頭年": -208591,
+          "2022升息空頭年": -209493,
           "2024/08千點熔斷股災": 33563,
-          "2025/04關稅風暴急殺": -73480
+          "2025/04關稅風暴急殺": -56985
         }
       },
       "plateau": {
         "positive_ratio": 100.0
       },
       "degrade": {
-        "net_after_trim": -3187569,
-        "pf_after_trim": 0.73
+        "net_after_trim": -3210951,
+        "pf_after_trim": 0.72
       },
       "recent_12m": {
-        "recent_trades": 592,
-        "recent_pnl": 2224452,
-        "recent_wr": 60.8
+        "recent_trades": 587,
+        "recent_pnl": 2186926,
+        "recent_wr": 59.5
       }
     }
   },
@@ -369,7 +369,7 @@
         "worst_pts": -927.0,
         "p95_mdd": 368053,
         "pf_deg": 0.73,
-        "recent_pnl": 425680
+        "recent_pnl": 421690
       },
       "S8": {
         "pass_count": 4,
@@ -387,7 +387,7 @@
         "worst_pts": -927.0,
         "p95_mdd": 369761,
         "pf_deg": 0.73,
-        "recent_pnl": 424450
+        "recent_pnl": 420460
       },
       "S8": {
         "pass_count": 1,
@@ -405,7 +405,7 @@
         "worst_pts": -927.0,
         "p95_mdd": 368053,
         "pf_deg": 0.73,
-        "recent_pnl": 425680
+        "recent_pnl": 421690
       },
       "S8": {
         "pass_count": 1,
@@ -427,7 +427,7 @@
       "p95_mdd": 252101,
       "pf_deg": 1.04,
       "plateau": 100.0,
-      "recent_pnl": 452230,
+      "recent_pnl": 448240,
       "total_pnl": 368220
     },
     {
@@ -439,7 +439,7 @@
       "p95_mdd": 221860,
       "pf_deg": 0.91,
       "plateau": 100.0,
-      "recent_pnl": 277160,
+      "recent_pnl": 274500,
       "total_pnl": 174280
     },
     {
@@ -451,7 +451,7 @@
       "p95_mdd": 300495,
       "pf_deg": 0.86,
       "plateau": 100.0,
-      "recent_pnl": 481070,
+      "recent_pnl": 477080,
       "total_pnl": 380470
     },
     {
@@ -463,7 +463,7 @@
       "p95_mdd": 243982,
       "pf_deg": 0.78,
       "plateau": 100.0,
-      "recent_pnl": 302840,
+      "recent_pnl": 300180,
       "total_pnl": 149100
     },
     {
@@ -475,7 +475,7 @@
       "p95_mdd": 351927,
       "pf_deg": 0.77,
       "plateau": 100.0,
-      "recent_pnl": 457720,
+      "recent_pnl": 453730,
       "total_pnl": 286100
     }
   ],
@@ -488,7 +488,7 @@
         "icons": "❌✅✅❌✅",
         "p95_mdd": 252008,
         "pf_deg": 1.04,
-        "recent_pnl": 453460
+        "recent_pnl": 449470
       },
       "離Call最大OI<=1.5%": {
         "trades": 22,
@@ -506,7 +506,7 @@
         "icons": "❌✅✅✅✅",
         "p95_mdd": 191583,
         "pf_deg": 1.41,
-        "recent_pnl": 517810
+        "recent_pnl": 513820
       },
       "TXO VIX上升": {
         "trades": 21,
@@ -516,6 +516,15 @@
         "p95_mdd": 108825,
         "pf_deg": 2.22,
         "recent_pnl": 251520
+      },
+      "0.25%+P/C乖離<0 @1.0%風險": {
+        "trades": 75,
+        "wr": 48.0,
+        "pass_count": 5,
+        "icons": "✅✅✅✅✅",
+        "p95_mdd": 129019,
+        "pf_deg": 1.41,
+        "recent_pnl": 342547
       }
     },
     "S8": {
