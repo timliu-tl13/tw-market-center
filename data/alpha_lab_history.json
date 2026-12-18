@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-18 22:15",
+  "updated_at": "2026-12-19 01:44",
   "experiments": [
     {
       "type": "stock",
@@ -1886,6 +1886,72 @@
       "tier_label": "🔍 待評估／可深入（3/5 達標：PF≥1.30、夏普≥0.90、期望值與MDD達標）",
       "lesson": "本策略驗證了 Shleifer & Vishny 的資產拋售螺旋理論，核心在於捕捉法人在高位撤離引發的流動性枯竭。實測發現，空方策略絕非多頭訊號的簡單反轉，高達 49.5% 的 MDD 揭示了套利限制下的市場摩擦。我們必須針對空頭特有的不對稱微結構，如 Gamma 效應與流動性斷層進行深化建模。唯有透過動態 ATR 鎖定波動率加速特徵，才能在急跌的非線性走勢中，真正實現高勝率與高賺賠比的對沖目標。",
       "date": "2026-12-18"
+    },
+    {
+      "type": "stock",
+      "subtype": "個股短線/籌碼",
+      "years": 5,
+      "name": "高位機構清算短均破位空",
+      "direction": "放空",
+      "hold_days": 3,
+      "cited_theory": "Vayanos & Woolley (2013) 基於流量的共動性與清算瀑布理論",
+      "hypothesis": "高檔投信轉賣引發散戶與量化止損踩踏，短均死叉帶量跌破時將形成順勢下殺慣性",
+      "condition_desc": "距高點7%內且投信3日賣超，當日帶量跌破短均線且未超跌，隔日不追極端跳空進場放空",
+      "param_rationale": "高檔7%內鎖定起跌位階，vr1>=1.2確認出貨量，投信賣超破60張表態，乖離>-2.5%防超跌反彈",
+      "derived_features": [
+        "ma_spread = bias_ma5 - bias_ma20"
+      ],
+      "robustness": "放寬/縮減20%(0.8x): 386筆/勝率46.6%/均+0.13%；放大20%(1.2x): 247筆/勝率46.2%/均-0.29%",
+      "pandas_expr": "(dist_high20 >= -7.0) & (ret_1d <= -1.5) & (vr1 >= 1.2) & (trust_3d_lots < -60) & (ma_spread < 0) & (bias_ma20 >= -2.5) & (next_gap_pct >= -1.5) & (next_gap_pct <= 1.0)",
+      "trades": 322,
+      "active_days": 236,
+      "win_rate": 47.8,
+      "payoff_ratio": 1.19,
+      "avg_ret": -0.07,
+      "total_ret": -14.3,
+      "max_dd": 49.6,
+      "worst_trade": -5.0,
+      "profit_factor": 0.95,
+      "sharpe": -0.12,
+      "passed": false,
+      "tier": "rejected",
+      "score": 0,
+      "tier_label": "❌ 淘汰（0/5 達標）",
+      "lesson": "5年實測共 322 筆，勝率 47.8%、PF 0.95、夏普 -0.12，僅 0/5 達標未過關，暫不耗費額外算力撰寫深度檢討。",
+      "date": "2026-12-19"
+    },
+    {
+      "type": "futures",
+      "subtype": "台指期極短線",
+      "years": 5,
+      "name": "台指流動性抽離誘多空",
+      "direction": "放空",
+      "hold_days": 1,
+      "hold_label": "日夜盤抱1日",
+      "cited_theory": "Nagel 流動性供給風險 (2012)",
+      "hypothesis": "P/C比跌破短期均線顯示賣權支撐撤離，夜盤弱勢開高誘多易引發流動性真空斷崖急跌。",
+      "condition_desc": "P/C比跌破5日均線且法人未大買，夜盤漲幅受限，隔日平開或微幅開高進場放空持有1日。",
+      "param_rationale": "P/C差值<0表下檔防線退後；法人<30億排除強勢軋空；夜盤<0.4%防隔夜動能；跳空-0.7%~0.8%抓誘多假突破。",
+      "derived_features": [
+        "pc_decay = txo_pc_ratio - txo_pc_ratio.rolling(5).mean()"
+      ],
+      "robustness": "放寬/縮減20%(0.8x): 94次/勝率52.1%/均+22.7點；放大20%(1.2x): 170次/勝率55.9%/均+70.8點",
+      "pandas_expr": "(pc_decay < 0.0) & (inst_total_yi < 30) & (night_ret_pct < 0.4) & (bias_ma5 < 0.8) & (bias_ma20 > -3.5) & (next_gap_pct >= -0.7) & (next_gap_pct <= 0.8)",
+      "trades": 133,
+      "win_rate": 54.1,
+      "payoff_ratio": 1.42,
+      "avg_pts": 49.9,
+      "total_pts": 6631,
+      "max_dd": 2477,
+      "worst_trade": -506,
+      "profit_factor": 1.68,
+      "sharpe": 0.91,
+      "passed": true,
+      "tier": "passed",
+      "score": 4,
+      "tier_label": "✅ 建議上架觀察（4/5 達標：勝率≥48%、PF≥1.30、夏普≥0.85、期望值與MDD達標）",
+      "lesson": "實測顯示 P/C 比衰退捕捉到造市商賣權支撐抽離的「流動性黑洞」假說，但賺賠比僅 1.42:1，未達 3:1 目標且 MDD 偏大。主因是固定持倉 1 日鈍化了空方特有的恐慌性波動不對稱性。未來應導入動態 ATR 追蹤止盈與負 Gamma 擠壓訊號，在流動性斷崖發生時擴大左尾利潤並嚴控回撤，才能淬煉出真正具保護力的對沖 Alpha。",
+      "date": "2026-12-19"
     }
   ],
   "literature": [
@@ -2104,6 +2170,24 @@
       "core_insight": "市場波動劇烈時，造市者因風險承受降低而撤出供給，導致流動性溢價飆升，資產價格易出現不對稱性的斷崖式下殺。",
       "tw_application": "監控台指期買賣價差與五檔深度，在波動率跳升且深度萎縮時，利用「流動性空洞」進行右側順勢放空。",
       "date": "2026-12-18"
+    },
+    {
+      "title": "Ni等人選擇權結算釘住效應(2005)",
+      "core_insight": "造市商為對沖Gamma將標的釘在特定履約價，一旦跌破防線會迫使其巨量Delta拋售，引發加速度崩跌。",
+      "tw_application": "週三結算日跌破最大Put未平倉履約價時追空，停損設0.5ATR，博取Gamma做空加速度。",
+      "date": "2026-12-19"
+    },
+    {
+      "title": "Stambaugh情緒做空溢價(2012)",
+      "core_insight": "情緒極度樂觀與套利限制使市場高估，情緒轉折時做空能獲得顯著高於多頭的不對稱Alpha與暴跌利潤。",
+      "tw_application": "散戶小台多空比達極度做多時，日盤跌破夜盤低點進場放空，以動態ATR拉開賺賠比至3:1以上。",
+      "date": "2026-12-19"
+    },
+    {
+      "title": "Chordia等人訂單失衡壓力(2002)",
+      "core_insight": "大額賣單失衡迫使造市商降低買價以規避存貨風險，買方流動性瞬間蒸發並引發階梯式非對稱滑價。",
+      "tw_application": "開盤監控台指期委買賣總筆數與委賣大單差，當失衡度超過閾值且跌破早盤低點即刻市價放空。",
+      "date": "2026-12-19"
     }
   ]
 }
