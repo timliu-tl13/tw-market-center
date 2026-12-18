@@ -23,17 +23,18 @@ LEDGER_PATH = "data/live_strategies_ledger.json"
 LEGACY_LEDGER_PATH = "data/live_7_strategies_ledger.json"
 ENCRYPTED_LEDGER_VAULT_PATH = "public/live_strategies_vault.json"
 REGIME_PATH = "public/market_regime_backtest.json"
+TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 
 ACCOUNT_EQUITY = 1_000_000   # 淨值 100 萬台幣
 BASE_RISK_PCT = 0.015        # 基準單筆風險 1.5% = 15,000 元
 TMF_POINT_VALUE = 10         # 微台指每點 10 元
 MAX_CONCURRENT_STOCKS = 3    # 收緊全帳戶同時最多持有 3 檔個股，降低多頭回檔疊加MDD
 
-# 正式上線 6 大精銳策略庫（依最新五關壓力認證定案：已除役 S6，S9 轉觀察名單不下單）
+# 正式上線 6 大精銳策略庫（依最新五關壓力認證＋TXO濾網升級定案：已除役 S6，S9 轉觀察名單不下單）
 STRATEGY_CONFIG = {
     "S1": {"name": "① 隔日打黑K v5.0",   "priority": 0.95, "tier": "AAA", "risk_mult": 1.00},  # 1.5% 滿倉（核心）
     "S8": {"name": "⑧ 月結算日偏多順勢", "priority": 0.99, "tier": "AA",  "risk_mult": 0.67},  # 1.0% 風險（核心）
-    "S7": {"name": "⑦ 法人賣超正價差空", "priority": 1.31, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉（0.25%高價差優化版）
+    "S7": {"name": "⑦ 法人賣超正價差空", "priority": 1.31, "tier": "AA",  "risk_mult": 0.67},  # 常態1.0%風險（P/C乖離<0）；VIX上升升為1.5%
     "S3": {"name": "③ Wave_Long v3.0",   "priority": 1.28, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
     "S5": {"name": "⑤ 營收前法人潛伏",   "priority": 1.05, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
     "S4": {"name": "④ 除權息土洋雙買",   "priority": 0.98, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
@@ -49,6 +50,27 @@ def get_next_trading_day_approx(dt_obj):
     while nxt.weekday() >= 5:
         nxt += timedelta(days=1)
     return nxt
+
+
+def load_latest_txo_features(txo_cache_path=TXO_CACHE_PATH):
+    """讀取最新一日 TXO 選擇權特徵（P/C 乖離與 VIX 變化）"""
+    if not os.path.exists(txo_cache_path):
+        print(f"⚠️ 找不到 {txo_cache_path}，S7 將無法進行 TXO 濾網確認。")
+        return None
+    try:
+        txo_df = pd.read_parquet(txo_cache_path)
+        if txo_df.empty:
+            return None
+        txo_df = txo_df.sort_values("date")
+        last_row = txo_df.iloc[-1]
+        return {
+            "date": str(last_row["date"]),
+            "txo_pc_bias20": float(last_row["txo_pc_bias20"]) if pd.notna(last_row.get("txo_pc_bias20")) else None,
+            "txo_vix_chg": float(last_row["txo_vix_chg"]) if pd.notna(last_row.get("txo_vix_chg")) else None,
+        }
+    except Exception as e:
+        print(f"⚠️ 讀取 TXO 選擇權特徵失敗：{e}")
+        return None
 
 
 def load_ledger():
@@ -301,7 +323,7 @@ def get_strat_risk_budget(strat_id, regime_score, is_long):
 def run_live_strategies():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     active_count = len(STRATEGY_CONFIG)
-    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳・五關認證定案版）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳・五關認證＋TXO濾網升級版）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
@@ -337,7 +359,6 @@ def run_live_strategies():
 
     for sig in ledger["pending_signals"]:
         if sig.get("strat_id") not in STRATEGY_CONFIG:
-            # 自動略過已除役 / 轉觀察名單之舊訊號（如 S6, S9）
             continue
 
         if sig.get("signal_date") == latest_date:
@@ -633,24 +654,38 @@ def run_live_strategies():
         c_tx = float(tx_today["close"])
         atr3 = float(tx_today["atr_3"])
         nxt_td = get_next_trading_day_approx(dt_latest)
+        txo_latest = load_latest_txo_features()
+        pc_bias20 = txo_latest["txo_pc_bias20"] if txo_latest else None
+        vix_chg = txo_latest["txo_vix_chg"] if txo_latest else None
 
-        # S7: 法人賣超 > 100 億 ＋ 正價差 > 0.25%（高價差優化版，B 級 0.5% 風險）
-        if tx_today["inst_total_yi"] < -100.0 and tx_today["basis_pct"] > 0.25:
+        # S7: 法人賣超 > 100 億 ＋ 正價差 > 0.25% ＋ TXO P/C乖離20日 < 0（TXO VIX上升則升為 AAA 1.5% 滿倉）
+        s7_base_hit = (tx_today["inst_total_yi"] < -100.0) and (tx_today["basis_pct"] > 0.25)
+        s7_pc_ok = (pc_bias20 is not None) and (pc_bias20 < 0.0)
+        if s7_base_hit and s7_pc_ok:
+            is_high_conv = (vix_chg is not None) and (vix_chg > 0.0)
+            s7_risk_pct = BASE_RISK_PCT if is_high_conv else (BASE_RISK_PCT * STRATEGY_CONFIG["S7"]["risk_mult"])
+            bud_s7 = max(3000.0, ACCOUNT_EQUITY * s7_risk_pct)
+            s7_strat_name = "⑦ 法人賣超正價差空 [AAA]" if is_high_conv else "⑦ 法人賣超正價差空 [AA]"
+            s7_tier_tag = (
+                f"🏆 AAA高確信加碼(1.5%風險｜VIX同步上升 {vix_chg:+.2f})"
+                if is_high_conv else
+                f"✅ AA常態進場(1.0%風險｜P/C乖離 {pc_bias20:+.2f})"
+            )
+
             sl_s7 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
             be_s7 = round(atr3 * 0.45, 0)
             tr_t7 = round(atr3 * 0.90, 0)
             tr_b7 = round(atr3 * 0.45, 0)
-            bud_s7 = get_strat_risk_budget("S7", regime_score, is_long=False)
             lots_s7 = max(1, int(bud_s7 // (sl_s7 * TMF_POINT_VALUE)))
             raw_candidates.append({
-                "strat_id": "S7", "strat_name": "⑦ 法人賣超正價差空 [B]",
+                "strat_id": "S7", "strat_name": s7_strat_name,
                 "priority": STRATEGY_CONFIG["S7"]["priority"],
                 "asset": "futures", "code": "TX", "name": "台指期",
                 "direction": "放空", "hold_days": 1, "atr3_ref": atr3,
                 "stop_pts": sl_s7, "be_trig_pts": be_s7, "trail_trig_pts": tr_t7, "trail_back_pts": tr_b7,
                 "tmf_lots": lots_s7,
                 "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"B級0.5%風險建議 {lots_s7}口微台｜高價差(>0.25%)｜15分K收盤停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
+                "note": f"{s7_tier_tag}｜建議 {lots_s7}口微台｜高價差(>0.25%)｜15分K收盤停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
             })
 
         # S8: 月結算日偏多順勢（AA 級 1.0% 風險，鎖定純 15 分 K 收盤停損，不掛盤中災難硬停）
@@ -703,7 +738,7 @@ def run_live_strategies():
     strat_catalog = [
         ("S1", "① 個股隔日打黑K v5.0 [AAA]", "%"),
         ("S8", "⑧ 月結算日偏多順勢 [AA]", "點"),
-        ("S7", "⑦ 法人賣超正價差空 [B]", "點"),
+        ("S7", "⑦ 法人賣超正價差空 [AA/AAA]", "點"),
         ("S3", "③ Wave_Long v3.0 [B]", "%"),
         ("S4", "④ 除權息土洋雙買 [B]", "%"),
         ("S5", "⑤ 營收前法人潛伏 [B]", "%"),
