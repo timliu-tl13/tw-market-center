@@ -1,7 +1,7 @@
 {
-  "updated_at": "2026-12-18 13:22",
-  "signal_date": "2026-12-17",
-  "retrained_today": true,
+  "updated_at": "2026-12-18 23:27",
+  "signal_date": "2026-12-18",
+  "retrained_today": false,
   "model_month": "2026-12",
   "active_factors": [
     "pos_60d_range",
@@ -18,43 +18,47 @@
     {
       "rank": 1,
       "code": "7765",
-      "prob_pct": 64.1,
-      "close": 507.0,
-      "atr10_pct": 11.1,
-      "tag": "首日"
+      "prob_pct": 64.6,
+      "close": 516.0,
+      "atr10_pct": 11.7,
+      "tag": "續留2日"
     },
     {
       "rank": 2,
       "code": "4958",
-      "prob_pct": 63.4,
-      "close": 309.0,
-      "atr10_pct": 8.1,
-      "tag": "首日"
+      "prob_pct": 63.5,
+      "close": 294.0,
+      "atr10_pct": 8.4,
+      "tag": "續留2日"
     },
     {
       "rank": 3,
-      "code": "3324",
-      "prob_pct": 63.0,
-      "close": 863.0,
-      "atr10_pct": 7.4,
-      "tag": "首日"
+      "code": "2368",
+      "prob_pct": 63.4,
+      "close": 680.0,
+      "atr10_pct": 8.4,
+      "tag": "新進"
     },
     {
       "rank": 4,
-      "code": "2408",
-      "prob_pct": 62.8,
-      "close": 317.5,
-      "atr10_pct": 7.6,
-      "tag": "首日"
+      "code": "3037",
+      "prob_pct": 62.0,
+      "close": 633.0,
+      "atr10_pct": 8.0,
+      "tag": "新進"
     },
     {
       "rank": 5,
-      "code": "3665",
-      "prob_pct": 62.8,
-      "close": 1330.0,
-      "atr10_pct": 6.2,
-      "tag": "首日"
+      "code": "6223",
+      "prob_pct": 61.7,
+      "close": 3745.0,
+      "atr10_pct": 7.8,
+      "tag": "新進"
     }
   ],
-  "dropped_from_prev": []
+  "dropped_from_prev": [
+    "2408",
+    "3324",
+    "3665"
+  ]
 }
