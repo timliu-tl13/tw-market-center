@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-19 01:44",
+  "updated_at": "2026-12-19 02:42",
   "experiments": [
     {
       "type": "stock",
@@ -1952,6 +1952,129 @@
       "tier_label": "✅ 建議上架觀察（4/5 達標：勝率≥48%、PF≥1.30、夏普≥0.85、期望值與MDD達標）",
       "lesson": "實測顯示 P/C 比衰退捕捉到造市商賣權支撐抽離的「流動性黑洞」假說，但賺賠比僅 1.42:1，未達 3:1 目標且 MDD 偏大。主因是固定持倉 1 日鈍化了空方特有的恐慌性波動不對稱性。未來應導入動態 ATR 追蹤止盈與負 Gamma 擠壓訊號，在流動性斷崖發生時擴大左尾利潤並嚴控回撤，才能淬煉出真正具保護力的對沖 Alpha。",
       "date": "2026-12-19"
+    },
+    {
+      "type": "stock",
+      "subtype": "個股短線/籌碼",
+      "years": 5,
+      "name": "知情法人吸籌穿透多",
+      "direction": "做多",
+      "hold_days": 5,
+      "cited_theory": "Kyle (1985) 知情交易模型",
+      "hypothesis": "法人低衝擊隱蔽吸籌後以溫和放量突破發動，搭順風車獲取知情訂單之資訊重估溢酬。",
+      "condition_desc": "法人十日平均吸籌、短均向上發散，個股溫和帶量由月線季線上揚突破，隔日平高開進場。",
+      "param_rationale": "10日均買>25張確保機構沉澱佈局；月線乖離0-8%防追高；vr1在1.2-3.5倍保證放量非竭盡；高點距-8%利於波段噴發。",
+      "derived_features": [
+        "inst_net_10 = (trust_lots + foreign_lots).rolling(10).mean()",
+        "trend_spread = bias_ma5 - bias_ma20"
+      ],
+      "robustness": "放寬/縮減20%(0.8x): 289筆/勝率40.5%/均+0.14%；放大20%(1.2x): 308筆/勝率43.8%/均+0.68%",
+      "pandas_expr": "(inst_net_10 > 25) & (trend_spread >= 0.0) & (bias_ma20 >= 0.0) & (bias_ma20 <= 8.0) & (bias_ma60 >= 0.0) & (ret_1d >= 1.5) & (ret_1d <= 6.5) & (vr1 >= 1.2) & (vr1 <= 3.5) & (dist_high20 >= -8.0) & (next_gap_pct >= -1.0) & (next_gap_pct <= 2.5)",
+      "trades": 314,
+      "active_days": 234,
+      "win_rate": 43.3,
+      "payoff_ratio": 1.45,
+      "avg_ret": 0.3,
+      "total_ret": 80.7,
+      "max_dd": 60.9,
+      "worst_trade": -5.0,
+      "profit_factor": 1.2,
+      "sharpe": 0.48,
+      "passed": false,
+      "tier": "rejected",
+      "score": 1,
+      "tier_label": "❌ 淘汰（1/5 達標）",
+      "lesson": "5年實測共 314 筆，勝率 43.3%、PF 1.2、夏普 0.48，僅 1/5 達標未過關，暫不耗費額外算力撰寫深度檢討。",
+      "date": "2026-12-19"
+    },
+    {
+      "type": "futures",
+      "subtype": "台指期波段",
+      "years": 5,
+      "name": "選擇權壓制波段空",
+      "direction": "放空",
+      "hold_days": 3,
+      "hold_label": "日夜盤抱3日",
+      "cited_theory": "Ni等人選擇權結算釘住效應(2005)",
+      "hypothesis": "指數逼近Call莊家防線且PCR走弱，莊家負Gamma避險拋售觸發波段下殺。",
+      "condition_desc": "PCR跌破10日均線且距Call壓力3.5%內，5日線承壓且隔日平穩開盤時進場放空。",
+      "param_rationale": "PCR差值<-1代表多頭支撐消退；距CallOI<3.5%鎖死天花板；MA20>-4%避開超跌追空，開盤±0.7%防極端跳空。",
+      "derived_features": [
+        "pc_ma_spread = txo_pc_ratio - txo_pc_ratio.rolling(10).mean()"
+      ],
+      "robustness": "放寬/縮減20%(0.8x): 119次/勝率40.3%/均+2.6點；放大20%(1.2x): 237次/勝率42.6%/均+24.1點",
+      "pandas_expr": "((pc_ma_spread < -1.0) & (dist_call_oi_pct < 3.5) & (bias_ma5 < 0.6) & (bias_ma20 > -4.0) & (next_gap_pct >= -0.7) & (next_gap_pct <= 0.7))",
+      "trades": 168,
+      "win_rate": 40.5,
+      "payoff_ratio": 1.67,
+      "avg_pts": 15.1,
+      "total_pts": 2543,
+      "max_dd": 3690,
+      "worst_trade": -606,
+      "profit_factor": 1.13,
+      "sharpe": 0.28,
+      "passed": false,
+      "tier": "rejected",
+      "score": 0,
+      "tier_label": "❌ 淘汰（0/5 達標）",
+      "lesson": "5年實測共 168 次，勝率 40.5%、賺賠比 1.67:1、PF 1.13、夏普 0.28，僅 0/5 達標未過關，暫不耗費額外算力撰寫深度檢討。",
+      "date": "2026-12-19"
+    },
+    {
+      "date": "2026-12-19",
+      "type": "stock",
+      "subtype": "個股波段多頭",
+      "version": "v-opt",
+      "family_id": "wave_long_alpha",
+      "name": "波段多頭動能Hasbrouck過濾版v1.1",
+      "direction": "做多",
+      "hold_days": 5,
+      "cited_theory": "Hasbrouck 交易資訊衝擊模型 (1991)",
+      "hypothesis": "過濾爆量留長上影線及外資逢高倒貨的假突破，避免大單衝擊失敗的主力出貨陷阱。",
+      "condition_desc": "基於【波段多頭基礎動能版 (v1.0 雙均線帶量突破)】新增濾網優化",
+      "delta_note": "原版夏普 3.71 ➔ 優化版夏普 3.59｜勝率 44.1% ➔ 45.1%｜賺賠比 2.0:1 ➔ 1.88:1",
+      "derived_features": [
+        "clean_breakout = (upper_shadow_ratio < 0.35) & (foreign_lots > 0)"
+      ],
+      "pandas_expr": "(bias_ma20 > 0) & (bias_ma60 > 0) & (ret_1d > 2.0) & (vr5 >= 1.5) & (clean_breakout)",
+      "trades": 2807,
+      "win_rate": 45.1,
+      "payoff_ratio": 1.88,
+      "avg_ret": 1.29,
+      "avg_pts": null,
+      "max_dd": 62.4,
+      "profit_factor": 2.19,
+      "sharpe": 3.59,
+      "passed": false,
+      "tier": "review",
+      "lesson": "【每日主力屍檢優化】針對「波段多頭基礎動能版 (v1.0 雙均線帶量突破)」套用「Hasbrouck 交易資訊衝擊模型 (1991)」濾網後，夏普值由 3.71 變化為 3.59，賺賠比由 2.0:1 變化為 1.88:1。"
+    },
+    {
+      "date": "2026-12-19",
+      "type": "stock",
+      "subtype": "個股波段多頭",
+      "version": "v-opt",
+      "family_id": "wave_long_alpha",
+      "name": "漲停基因終極版v3.1法人共振",
+      "direction": "做多",
+      "hold_days": 5,
+      "cited_theory": "Hasbrouck 交易資訊衝擊模型 (1991)",
+      "hypothesis": "過濾外資3日倒貨與破線假突破，防範知情交易者利用投信點火出貨所造成的誘多套牢陷阱。",
+      "condition_desc": "基於【波段首選漲停基因終極版 (v3.0 量縮點火+漲停慣性+防追高)】新增濾網優化",
+      "delta_note": "原版夏普 1.23 ➔ 優化版夏普 0.95｜勝率 46.0% ➔ 45.7%｜賺賠比 1.8:1 ➔ 1.83:1",
+      "derived_features": [],
+      "pandas_expr": "(trust_3d_lots > 50) & (foreign_3d_lots >= 0) & (dist_high20 >= -5.0) & (bias_ma20 >= 0) & (bias_ma20 <= 15.0) & (((vol_contraction_3d <= 0.85) & (vr1 >= 1.6) & (ret_1d >= 1.5) & (ret_1d <= 7.5)) | ((prev_limit_up == 1) & (upper_shadow_ratio <= 0.25) & (ret_1d > 0) & (ret_1d <= 6.5)))",
+      "trades": 265,
+      "win_rate": 45.7,
+      "payoff_ratio": 1.83,
+      "avg_ret": 0.46,
+      "avg_pts": null,
+      "max_dd": 50.6,
+      "profit_factor": 1.53,
+      "sharpe": 0.95,
+      "passed": false,
+      "tier": "review",
+      "lesson": "【每日主力屍檢優化】針對「波段首選漲停基因終極版 (v3.0 量縮點火+漲停慣性+防追高)」套用「Hasbrouck 交易資訊衝擊模型 (1991)」濾網後，夏普值由 1.23 變化為 0.95，賺賠比由 1.8:1 變化為 1.83:1。"
     }
   ],
   "literature": [
@@ -2187,6 +2310,24 @@
       "title": "Chordia等人訂單失衡壓力(2002)",
       "core_insight": "大額賣單失衡迫使造市商降低買價以規避存貨風險，買方流動性瞬間蒸發並引發階梯式非對稱滑價。",
       "tw_application": "開盤監控台指期委買賣總筆數與委賣大單差，當失衡度超過閾值且跌破早盤低點即刻市價放空。",
+      "date": "2026-12-19"
+    },
+    {
+      "title": "Campbell-Hentschel波動反饋(1992)",
+      "core_insight": "利空消息引發預期波動急升，要求更高的風險溢酬反向壓低資產價格，形成非對稱下行自我強化效應。",
+      "tw_application": "台指期跌破均線且台指VIX急升時做空，利用波動反饋鎖定單邊崩跌動能，以ATR控制賺賠比。",
+      "date": "2026-12-19"
+    },
+    {
+      "title": "Adrian-Shin順週期槓桿去化(2010)",
+      "core_insight": "機構以VaR控管槓桿，淨值受損迫使機構無差別拋售去槓桿，引發買方流動性真空與連續滑價崩盤。",
+      "tw_application": "散戶融資維持率跌破140%且台指跌破前日低點時順勢追空，捕捉保證金追繳斷頭潮的流動性踩踏。",
+      "date": "2026-12-19"
+    },
+    {
+      "title": "Glosten-Milgrom逆向選擇模型(1985)",
+      "core_insight": "連續知情賣單消耗做市商庫存，做市商為防逆向選擇大幅向下撤單與降價，導致買方委託簿瞬間空洞。",
+      "tw_application": "日內五檔委買量驟減且大單連敲外盤做假失敗轉殺內盤時追空，停損設前一分K高點博取空洞跌幅。",
       "date": "2026-12-19"
     }
   ]
