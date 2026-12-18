@@ -1280,7 +1280,7 @@ def evolve_existing_production_strategy(
                 "max_dd": int(round(mdd)) if is_fut else round(mdd, 1),
                 "profit_factor": pf,
                 "sharpe": sharpe,
-                "passed": sharpe > float(target.get("sharpe", 0)),
+                "passed": bool(sharpe > float(target.get("sharpe", 0))),
                 "tier": "passed" if sharpe > float(target.get("sharpe", 0)) else "review",
                 "lesson": f"【每日主力屍檢優化】針對「{target.get('name')}」套用「{idea.get('opt_theory')}」濾網後，夏普值由 {target.get('sharpe')} 變化為 {sharpe}，賺賠比由 {target.get('payoff_ratio')}:1 變化為 {payoff}:1。"
             }
