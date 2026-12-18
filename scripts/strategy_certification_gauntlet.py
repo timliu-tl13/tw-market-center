@@ -926,6 +926,44 @@ def main():
             f"• <b>S8 [{f_label}]</b>（{len(bf)}筆｜勝率{wr}%）[{ic}] {pc}/5｜MDD <b>-{dt['mc']['p95_mdd']:,}</b>｜劣化PF <b>{dt['degrade']['pf_after_trim']}</b>｜近1年 <b>{dt['recent_12m']['recent_pnl']:+,}</b>"
         )
 
+    # 5. 驗證 S7(0.25%高價差) + P/C乖離20日<0 在 1.0% 風險下是否達 5/5 AAA 級
+    s7_aa_cfg = {
+        "inst_th": -100.0, "basis_th": 0.25, "sl_mult": 0.6, "sl_cap": 500.0,
+        "hold_d": 1, "be_mult": 0.45, "tr_mult": 0.90, "back_mult": 0.45, "cat_sl_pts": None
+    }
+    bf_1pct = extract_futures_trades(
+        tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+        param_mult=1.0, cost_pts=6.0, s7_cfg=s7_aa_cfg, s7_txo_filter="pc_bias_neg"
+    )["S7"]
+    df_1pct = extract_futures_trades(
+        tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+        param_mult=1.0, cost_pts=14.0, s7_cfg=s7_aa_cfg, s7_txo_filter="pc_bias_neg"
+    )["S7"]
+    scale_1pct = 0.010 / RISK_PER_TRADE_PCT
+    bf_scaled = [{**x, "pnl_ntd": x["pnl_ntd"] * scale_1pct} for x in bf_1pct]
+    df_scaled = [x["pnl_ntd"] * scale_1pct for x in df_1pct]
+    nt_scaled = [
+        sum(
+            x["pnl_ntd"] * scale_1pct for x in extract_futures_trades(
+                tx, main_contract_map=main_c_map, bars_15m_map=bars_15m_map,
+                param_mult=m, cost_pts=6.0, s7_cfg=s7_aa_cfg, s7_txo_filter="pc_bias_neg"
+            )["S7"]
+        )
+        for m in neighbor_mults
+    ]
+    pc_1, ic_1, _, _, dt_1 = eval_5gates(bf_scaled, df_scaled, nt_scaled, recent_12m_cutoff)
+    wr_1 = round(sum(1 for x in bf_scaled if x["pts"] > 0) / len(bf_scaled) * 100.0, 1) if bf_scaled else 0.0
+    cert_json["txo_filter_comparison"]["S7"]["0.25%+P/C乖離<0 @1.0%風險"] = {
+        "trades": len(bf_scaled), "wr": wr_1, "pass_count": pc_1, "icons": ic_1,
+        "p95_mdd": dt_1["mc"]["p95_mdd"], "pf_deg": dt_1["degrade"]["pf_after_trim"],
+        "recent_pnl": dt_1["recent_12m"]["recent_pnl"]
+    }
+    report_lines.append(
+        f"• <b>S7 [0.25%+P/C乖離<0 @1.0%風險]</b>（{len(bf_scaled)}筆｜勝率{wr_1}%）[{ic_1}] <b>{pc_1}/5</b>｜"
+        f"MDD <b>-{dt_1['mc']['p95_mdd']:,}</b>｜劣化PF <b>{dt_1['degrade']['pf_after_trim']}</b>｜"
+        f"近1年 <b>{dt_1['recent_12m']['recent_pnl']:+,}</b>"
+    )
+
     os.makedirs(os.path.dirname(CERT_REPORT_PATH), exist_ok=True)
     with open(CERT_REPORT_PATH, "w", encoding="utf-8") as f:
         json.dump(cert_json, f, ensure_ascii=False, indent=2, default=lambda o: o.item() if isinstance(o, np.generic) else str(o))
