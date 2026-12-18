@@ -177,9 +177,25 @@ def diagnose_s1():
             sl_tag = " [停損]" if r["hit_sl"] else ""
             lines.append(f"  {r['next_date']} {r[id_col]}｜跳空{r['gap_pct']:+.1f}%｜ATR10={r['atr10_pct']:.1f}%｜<b>{r['net_ret_pct']:+.2f}%</b>{sl_tag}")
 
+    # 新增：2026-11 全部交易明細
+    nov = trades[trades["month"] == "2026-11"].sort_values("next_date")
+    lines.append("━━━━━━━━━━━━━━━━━━")
+    lines.append(f"<b>🔍 2026-11 全部明細（共 {len(nov)} 筆）：</b>")
+    if not nov.empty:
+        for _, r in nov.iterrows():
+            sl_tag = " [停損]" if r["hit_sl"] else ""
+            lines.append(
+                f"  {r['next_date']} {r[id_col]}｜跳空{r['gap_pct']:+.1f}%｜ATR10={r['atr10_pct']:.1f}%｜量比{r['next_vr1']:.2f}｜<b>{r['net_ret_pct']:+.2f}%</b>{sl_tag}"
+            )
+    else:
+        lines.append("  （無資料）")
+
     msg = "\n".join(lines)
     print(msg)
     send_tg(msg)
+
+    print("\n=== 2026-11 全部明細（表格） ===")
+    print(nov[["next_date", id_col, "gap_pct", "atr10_pct", "next_vr1", "net_ret_pct", "hit_sl"]].to_string(index=False))
     print(f"\n✅ 完整明細已存檔：{OUT_CSV_PATH}")
 
 
