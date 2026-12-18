@@ -775,7 +775,10 @@ def run_live_strategies():
         label_target = "台指期 TX (日夜盤)" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
         next_sig_lines.append(f"• <b>[{s['strat_name']}]</b> {label_target}（{s['direction']}）➔ {s['note']}")
 
-    regime_status_txt = f"<b>{regime_score} / 16 分</b>（{'🟢 多頭滿水位開啟' if not is_bear_regime else '🟡 偏空控倉模式（多頭降為0.5x輕倉・不歸零）'}）"
+    if regime_score is None:
+        regime_status_txt = "<b>讀取失敗</b>（🟡 保守控倉模式・多頭降為0.5x）"
+    else:
+        regime_status_txt = f"<b>{regime_score} / 16 分</b>（{'🟢 多頭滿水位開啟' if not is_bear_regime else '🟡 偏空控倉模式（多頭降為0.5x輕倉・不歸零）'}）"
     atr_txt = f"｜近3日ATR：<b>{tx_today['atr_3']:.0f} 點</b>" if tx_today else ""
 
     report = [
