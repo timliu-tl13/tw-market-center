@@ -1,0 +1,25 @@
+name: Mine Stock Factors (Rank IC)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  mine_factors:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pandas numpy pyarrow scipy requests
+
+      - name: Run Factor Mining & Rank IC Ranking
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python scripts/mine_stock_factors.py
