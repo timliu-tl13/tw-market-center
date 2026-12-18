@@ -1,0 +1,38 @@
+name: TX Short B Daily Post-Market Signal
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "35 8 * * 1-5"  # 週一至週五 16:35 台灣時間 (UTC 08:35)
+
+permissions:
+  contents: write
+
+jobs:
+  tx_short_b:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests pandas numpy urllib3 pyarrow fastparquet cryptography
+
+      - name: Run TX Short B Signal
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: PYTHONPATH=scripts python -u scripts/run_tx_short_b_signal.py
+
+      - name: Commit signal log & latest JSON
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/tx_short_b_signals_log.csv public/tx_short_b_latest.json
+          git diff --staged --quiet || (git commit -m "chore: update TX short B daily signal" && git pull --rebase origin main && git push origin main)
