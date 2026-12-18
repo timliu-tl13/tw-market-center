@@ -13,6 +13,17 @@ FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 OUT_JSON_PATH = "public/market_regime_backtest.json"
 TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 
+DIM_NAMES = {
+    "1_taiex_trend": "加權趨勢",
+    "2_tpex_trend": "櫃買趨勢",
+    "3_us_tech_sox_ixic": "美股科技(SOX/IXIC)",
+    "4_market_breadth": "全市場廣度",
+    "5_volume_price_health": "量價健康度",
+    "6_spot_inst": "現貨三大法人",
+    "7_futures_oi_basis": "期貨未平倉+價差",
+    "8_option_pc_margin": "選擇權P/C+融資"
+}
+
 
 def sfloat(v, default=0.0):
     try:
@@ -78,21 +89,80 @@ def send_tg(msg):
         print(f"⚠️ Telegram 發送異常: {e}")
 
 
-def calc_temperature(score):
-    return int(round(max(0.0, min(16.0, float(score))) / 16.0 * 100.0))
+def spearman_ic(s_feat, s_target):
+    """純 pandas 計算斯皮爾曼等級相關係數（免 scipy 依賴）"""
+    tmp = pd.concat([s_feat, s_target], axis=1).dropna()
+    if len(tmp) < 30 or tmp.iloc[:, 0].nunique() < 2:
+        return 0.0
+    val = tmp.iloc[:, 0].rank().corr(tmp.iloc[:, 1].rank())
+    return 0.0 if pd.isna(val) else float(val)
 
 
-def calc_target_exposure(score):
-    """線性映射 0~16 分 ➔ -100% ~ +200% 總曝險"""
-    return int(round(-100.0 + (max(0.0, min(16.0, float(score))) / 16.0) * 300.0))
+def calc_data_driven_weights(train_df, dim_cols, shrinkage=0.30):
+    """
+    依歷史樣本內（前 70%）的 Rank IC 自動計算 0~100 分權重：
+    - 綜合預測力 = 0.4 * IC(T+5) + 0.6 * IC(T+20)
+    - 正向截斷（負相關維度不給予反向加分）
+    - 與等權重做 30% 平滑縮減（shrinkage），防止過度擬合
+    """
+    n_dims = len(dim_cols)
+    equal_w = 1.0 / n_dims
+    ic_stats = {}
+    raw_scores = {}
+
+    for col in dim_cols:
+        ic5 = spearman_ic(train_df[col], train_df["fwd_5d"])
+        ic20 = spearman_ic(train_df[col], train_df["fwd_20d"])
+        comb_ic = 0.4 * ic5 + 0.6 * ic20
+        hi_ret = train_df.loc[train_df[col] >= 0.99, "fwd_20d"].mean()
+        lo_ret = train_df.loc[train_df[col] <= 0.01, "fwd_20d"].mean()
+        edge20 = (hi_ret - lo_ret) if (pd.notna(hi_ret) and pd.notna(lo_ret)) else 0.0
+
+        ic_stats[col] = {
+            "ic_5d": round(ic5, 4),
+            "ic_20d": round(ic20, 4),
+            "combined_ic": round(comb_ic, 4),
+            "edge_20d_pct": round(float(edge20), 2)
+        }
+        raw_scores[col] = max(0.0, comb_ic)
+
+    tot_pos = sum(raw_scores.values())
+    raw_w = {}
+    for col in dim_cols:
+        ic_w = (raw_scores[col] / tot_pos) if tot_pos > 1e-6 else equal_w
+        raw_w[col] = (1.0 - shrinkage) * ic_w + shrinkage * equal_w
+
+    # 轉成總和剛好 100 的整數權重
+    scaled = {k: v * 100.0 for k, v in raw_w.items()}
+    int_w = {k: int(np.floor(v)) for k, v in scaled.items()}
+    rem = 100 - sum(int_w.values())
+    for k in sorted(scaled.keys(), key=lambda x: scaled[x] - int_w[x], reverse=True)[:rem]:
+        int_w[k] += 1
+
+    return int_w, ic_stats
+
+
+def calc_target_exposure(temp):
+    """純 0~100 溫度線性映射為 -100% ~ +200% 總曝險"""
+    t = max(0.0, min(100.0, float(temp)))
+    return int(round(-100.0 + (t / 100.0) * 300.0))
+
+
+def classify_temp(temp):
+    if temp >= 66:
+        return "66~100分｜🟢偏多主攻盤"
+    elif temp >= 35:
+        return "35~65分｜🟠震盪分歧盤"
+    else:
+        return "0~34分｜🔴偏空警戒盤"
 
 
 def get_action_cmd(temp):
-    if temp < 35:
-        return "🔴 偏空警戒（空單主攻、多單降級；極端超跌注意反彈）"
-    elif temp > 65:
+    if temp >= 66:
         return "🟢 偏多主攻（多單滿水位、空單降級）"
-    return "🟠 震盪分歧（多空雙向、嚴控筆數）"
+    elif temp >= 35:
+        return "🟠 震盪分歧（多空雙向、嚴控筆數）"
+    return "🔴 偏空警戒（空單主攻、多單降級；極端超跌注意反彈）"
 
 
 def run_market_regime_backtest():
@@ -100,7 +170,7 @@ def run_market_regime_backtest():
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=1900)).strftime("%Y-%m-%d")
 
-    print("🚀 啟動【8 大維度・16 分制 / 0-100 溫度計（-100%~+200% 曝險）5 年期量化回測引擎】...")
+    print("🚀 啟動【純 0–100 市場溫度計（回測 IC 自動加權｜-100%~+200% 曝險）5 年量化引擎】...")
 
     # 1. 加權指數 (TAIEX) & 櫃買指數 (TPEx)
     taiex = fetch_fm("TaiwanStockPrice", data_id="TAIEX", start_date=start_str, end_date=end_str)
@@ -124,9 +194,7 @@ def run_market_regime_backtest():
     df["ret_1d"] = df["close"].pct_change(1) * 100
     df["ret_5d"] = df["close"].pct_change(5) * 100
 
-    # 未來報酬率（T+5 / T+10 / T+20）
     df["fwd_5d"] = (df["close"].shift(-5) / df["close"] - 1.0) * 100
-    df["fwd_10d"] = (df["close"].shift(-10) / df["close"] - 1.0) * 100
     df["fwd_20d"] = (df["close"].shift(-20) / df["close"] - 1.0) * 100
 
     # 2. 櫃買指數 (TPEx)
@@ -142,7 +210,7 @@ def run_market_regime_backtest():
         df["tpex_ma20"] = df["ma20"]
         df["tpex_ma60"] = df["ma60"]
 
-    # 3. 美股主流電子股位階（費半 ^SOX + 那指 ^IXIC，對齊前一個美股交易日）
+    # 3. 美股主流電子股位階（費半 ^SOX + 那指 ^IXIC）
     sox_df = fetch_us_index_history("%5ESOX", years=6)
     ixic_df = fetch_us_index_history("%5EIXIC", years=6)
     sox_above_list, ixic_above_list = [], []
@@ -154,7 +222,7 @@ def run_market_regime_backtest():
     df["sox_above_ma20"] = sox_above_list
     df["ixic_above_ma20"] = ixic_above_list
 
-    # 4. 全市場廣度（站上月線比例 ＋ 紅K比例）
+    # 4. 全市場廣度
     cache_path = "data/stock_5y_cache.parquet"
     if os.path.exists(cache_path):
         sdf = pd.read_parquet(cache_path)
@@ -238,7 +306,7 @@ def run_market_regime_backtest():
         df["pc_ratio"] = 100.0
     df["pc_ratio"] = df["pc_ratio"].fillna(100.0)
 
-    # 8. 整合本地 TXO 選擇權特徵（VIX 與 P/C 20日乖離）供最新診斷與情緒補強
+    # 8. 整合本地 TXO 選擇權特徵（VIX 與 P/C 20日乖離）
     if os.path.exists(TXO_CACHE_PATH):
         try:
             txo_df = pd.read_parquet(TXO_CACHE_PATH)
@@ -261,60 +329,75 @@ def run_market_regime_backtest():
     df["m_chg_5d_pct"] = df["m_chg_5d_pct"].fillna(0.0)
 
     # ==========================================================================
-    # 八大維度評分計算（各 0~2 分，總分 0~16 分 ➔ 溫度計 0~100 / 曝險 -100%~+200%）
+    # 八大維度正規化得分（0.0 / 0.5 / 1.0）
     # ==========================================================================
-    s1 = np.where((df["close"] > df["ma20"]) & (df["close"] > df["ma60"]) & (df["ma60_slope"] > 0), 2,
-         np.where((df["close"] > df["ma60"]) | (df["close"] > df["ma20"]), 1, 0))
-    s2 = np.where((df["tpex_close"] > df["tpex_ma20"]) & (df["tpex_close"] > df["tpex_ma60"]), 2,
-         np.where((df["tpex_close"] > df["tpex_ma20"]) | (df["tpex_close"] > df["tpex_ma60"]), 1, 0))
+    df["1_taiex_trend"] = np.where((df["close"] > df["ma20"]) & (df["close"] > df["ma60"]) & (df["ma60_slope"] > 0), 1.0,
+                          np.where((df["close"] > df["ma60"]) | (df["close"] > df["ma20"]), 0.5, 0.0))
+    df["2_tpex_trend"] = np.where((df["tpex_close"] > df["tpex_ma20"]) & (df["tpex_close"] > df["tpex_ma60"]), 1.0,
+                         np.where((df["tpex_close"] > df["tpex_ma20"]) | (df["tpex_close"] > df["tpex_ma60"]), 0.5, 0.0))
     us_sum = df["sox_above_ma20"] + df["ixic_above_ma20"]
-    s3 = np.where(us_sum == 2, 2, np.where(us_sum == 1, 1, 0))
-    s4 = np.where((df["pct_above_ma20"] >= 0.52) & (df["pct_red"] >= 0.50), 2,
-         np.where(df["pct_above_ma20"] >= 0.40, 1, 0))
+    df["3_us_tech_sox_ixic"] = np.where(us_sum == 2, 1.0, np.where(us_sum == 1, 0.5, 0.0))
+    df["4_market_breadth"] = np.where((df["pct_above_ma20"] >= 0.52) & (df["pct_red"] >= 0.50), 1.0,
+                             np.where(df["pct_above_ma20"] >= 0.40, 0.5, 0.0))
     is_hollow_high = (df["close"] >= df["high_20"] * 0.995) & (df["vol_ratio_20"] < 0.85)
     is_heavy_dump = (df["ret_1d"] < -1.2) & (df["vol_ratio_20"] > 1.25)
-    s5 = np.where(is_hollow_high | is_heavy_dump, 0,
-         np.where((df["ret_1d"] > 0) & (df["vol_ratio_20"] >= 0.95), 2, 1))
-    s6 = np.where((df["f_net_5d"] > 150) & (df["t_net_5d"] > 30), 2,
-         np.where((df["f_net_5d"] > 0) | (df["t_net_5d"] > 50), 1, 0))
-    s7 = np.where((df["f_oi_net"] > -25000) & (df["basis_pct"] >= -0.20), 2,
-         np.where(df["f_oi_net"] > -38000, 1, 0))
-    s8 = np.where((df["pc_ratio"] >= 105) & (df["m_chg_5d_pct"] <= 3.5), 2,
-         np.where((df["pc_ratio"] >= 90) & (df["m_chg_5d_pct"] <= 5.0), 1, 0))
+    df["5_volume_price_health"] = np.where(is_hollow_high | is_heavy_dump, 0.0,
+                                  np.where((df["ret_1d"] > 0) & (df["vol_ratio_20"] >= 0.95), 1.0, 0.5))
+    df["6_spot_inst"] = np.where((df["f_net_5d"] > 150) & (df["t_net_5d"] > 30), 1.0,
+                        np.where((df["f_net_5d"] > 0) | (df["t_net_5d"] > 50), 0.5, 0.0))
+    df["7_futures_oi_basis"] = np.where((df["f_oi_net"] > -25000) & (df["basis_pct"] >= -0.20), 1.0,
+                               np.where(df["f_oi_net"] > -38000, 0.5, 0.0))
+    df["8_option_pc_margin"] = np.where((df["pc_ratio"] >= 105) & (df["m_chg_5d_pct"] <= 3.5), 1.0,
+                               np.where((df["pc_ratio"] >= 90) & (df["m_chg_5d_pct"] <= 5.0), 0.5, 0.0))
 
-    df["regime_score"] = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8
-    df["temperature"] = df["regime_score"].apply(calc_temperature)
-    df["target_exposure"] = df["regime_score"].apply(calc_target_exposure)
+    dim_cols = list(DIM_NAMES.keys())
+    valid = df.dropna(subset=["ma60", "fwd_20d"]).copy().reset_index(drop=True)
 
-    def classify_regime_label(sc):
-        if sc >= 13:
-            return "13~16分｜🟢強勢共振主升段"
-        elif sc >= 9:
-            return "9~12分｜🟡健康多頭輪動盤"
-        elif sc >= 5:
-            return "5~8分｜🟠分歧警戒/拉積盤"
-        else:
-            return "0~4分｜🔴系統性空頭防禦期"
+    # 切分樣本內（前 70%）決定權重、樣本外（後 30%）驗證
+    split_idx = int(len(valid) * 0.7)
+    train_df = valid.iloc[:split_idx].copy()
+    test_df = valid.iloc[split_idx:].copy()
 
-    df["regime_label"] = df["regime_score"].apply(classify_regime_label)
+    weights, ic_stats = calc_data_driven_weights(train_df, dim_cols, shrinkage=0.30)
 
-    valid = df.dropna(subset=["ma60", "fwd_20d"]).copy()
+    def apply_temp(sub_df):
+        score = sum(sub_df[col] * weights[col] for col in dim_cols)
+        return np.round(score).astype(int)
+
+    df["temperature"] = apply_temp(df)
+    df["target_exposure"] = df["temperature"].apply(calc_target_exposure)
+    df["regime_label"] = df["temperature"].apply(classify_temp)
+
+    valid["temperature"] = apply_temp(valid)
+    valid["target_exposure"] = valid["temperature"].apply(calc_target_exposure)
+    valid["regime_label"] = valid["temperature"].apply(classify_temp)
+    test_df["temperature"] = apply_temp(test_df)
+    test_df["regime_label"] = test_df["temperature"].apply(classify_temp)
+
+    # 彙整純 0-100 三段區間（全樣本 + 樣本外勝率）
+    bucket_meta = [
+        ("66~100分｜🟢偏多主攻盤", "+98% ~ +200%"),
+        ("35~65分｜🟠震盪分歧盤", "+5% ~ +95%"),
+        ("0~34分｜🔴偏空警戒盤", "-100% ~ +2%"),
+    ]
+
     summary_rows = []
     report_lines = [
-        f"🌡️ <b>【8 大維度・市場溫度計（0-100）5 年量化回測報告】</b>（{end_str}）",
-        f"📊 樣本區間：{valid['date'].iloc[0]} ~ {valid['date'].iloc[-1]}（共 {len(valid)} 交易日）",
-        "━━━━━━━━━━━━━━━━━━"
+        f"🌡️ <b>【純 0–100 市場溫度計（回測 IC 自動權重）5 年報告】</b>（{end_str}）",
+        f"📊 樣本：{valid['date'].iloc[0]} ~ {valid['date'].iloc[-1]}（共 {len(valid)} 日｜前70%定權重・後30%盲測）",
+        "━━━━━━━━━━━━━━━━━━",
+        "<b>⚖️ 各維度回測權重（IC 平滑加權，總和 100 分）</b>"
     ]
+    for col in sorted(dim_cols, key=lambda c: weights[c], reverse=True):
+        st = ic_stats[col]
+        report_lines.append(
+            f"• {DIM_NAMES[col]}：<b>{weights[col]}分</b>（IC20 {st['ic_20d']:+.3f}｜多空差 {st['edge_20d_pct']:+.2f}%）"
+        )
 
-    bucket_meta = [
-        ("13~16分｜🟢強勢共振主升段", "81~100", "+144% ~ +200%"),
-        ("9~12分｜🟡健康多頭輪動盤", "56~75", "+69% ~ +125%"),
-        ("5~8分｜🟠分歧警戒/拉積盤", "31~50", "-6% ~ +50%"),
-        ("0~4分｜🔴系統性空頭防禦期", "0~25", "-100% ~ -25%"),
-    ]
-
-    for lbl, temp_rng, exp_rng in bucket_meta:
+    report_lines.append("━━━━━━━━━━━━━━━━━━")
+    for lbl, exp_rng in bucket_meta:
         sub = valid[valid["regime_label"] == lbl]
+        sub_oos = test_df[test_df["regime_label"] == lbl]
         if sub.empty:
             continue
         cnt = len(sub)
@@ -322,27 +405,31 @@ def run_market_regime_backtest():
         avg5 = round(sub["fwd_5d"].mean(), 2)
         wr20 = round((sub["fwd_20d"] > 0).mean() * 100, 1)
         avg20 = round(sub["fwd_20d"].mean(), 2)
+        oos_wr20 = round((sub_oos["fwd_20d"] > 0).mean() * 100, 1) if not sub_oos.empty else None
+        oos_avg20 = round(sub_oos["fwd_20d"].mean(), 2) if not sub_oos.empty else None
         avg_exp = int(round(sub["target_exposure"].mean()))
 
         summary_rows.append({
             "regime": lbl,
-            "temperature_range": temp_rng,
             "exposure_range": exp_rng,
             "target_exposure_pct": avg_exp,
             "days": cnt,
             "win_rate_5d": wr5,
             "avg_ret_5d": avg5,
             "win_rate_20d": wr20,
-            "avg_ret_20d": avg20
+            "avg_ret_20d": avg20,
+            "oos_days": len(sub_oos),
+            "oos_win_rate_20d": oos_wr20,
+            "oos_avg_ret_20d": oos_avg20
         })
+        oos_txt = f"｜盲測T+20 {oos_wr20}% ({oos_avg20:+.2f}%)" if oos_wr20 is not None else ""
         report_lines.extend([
-            f"<b>{lbl}</b>（溫度 {temp_rng}｜曝險 <b>{exp_rng}</b>）",
-            f"   ├ 出現天數：{cnt} 日｜T+5 勝率 <b>{wr5}%</b>（均報 {avg5:+.2f}%）",
-            f"   └ T+20 勝率 <b>{wr20}%</b>（均報 <b>{avg20:+.2f}%</b>）"
+            f"<b>{lbl}</b>（曝險 <b>{exp_rng}</b>）",
+            f"   ├ {cnt} 日｜T+5 勝率 <b>{wr5}%</b>（{avg5:+.2f}%）",
+            f"   └ T+20 勝率 <b>{wr20}%</b>（<b>{avg20:+.2f}%</b>）{oos_txt}"
         ])
 
     latest_row = df.iloc[-1]
-    latest_score = int(latest_row["regime_score"])
     latest_temp = int(latest_row["temperature"])
     latest_exp = int(latest_row["target_exposure"])
     latest_cmd = get_action_cmd(latest_temp)
@@ -352,30 +439,26 @@ def run_market_regime_backtest():
         if col in df.columns and pd.notna(latest_row.get(col)):
             txo_snapshot[col] = round(float(latest_row[col]), 2)
 
+    breakdown_weighted = {
+        col: round(float(latest_row[col]) * weights[col], 1) for col in dim_cols
+    }
+
     latest_status = {
         "date": str(latest_row["date"]),
-        "score": latest_score,
-        "max_score": 16,
         "temperature": latest_temp,
+        "max_temperature": 100,
         "label": str(latest_row["regime_label"]),
         "target_exposure_pct": latest_exp,
         "action_cmd": latest_cmd,
         "txo": txo_snapshot,
-        "breakdown": {
-            "1_taiex_trend": int(s1[-1]),
-            "2_tpex_trend": int(s2[-1]),
-            "3_us_tech_sox_ixic": int(s3[-1]),
-            "4_market_breadth": int(s4[-1]),
-            "5_volume_price_health": int(s5[-1]),
-            "6_spot_inst": int(s6[-1]),
-            "7_futures_oi_basis": int(s7[-1]),
-            "8_option_pc_margin": int(s8[-1])
-        }
+        "weights": weights,
+        "ic_stats": ic_stats,
+        "breakdown_pts": breakdown_weighted
     }
 
     report_lines.extend([
         "━━━━━━━━━━━━━━━━━━",
-        f"📍 <b>最新交易日（{latest_status['date']}）體制診斷：{latest_score} / 16 分（溫度 {latest_temp} / 100）</b>",
+        f"📍 <b>最新交易日（{latest_status['date']}）市場溫度：{latest_temp} / 100</b>",
         f"🎯 目標總曝險：<b>{latest_exp:+}%</b>｜{latest_cmd}"
     ])
     if txo_snapshot:
@@ -384,13 +467,20 @@ def run_market_regime_backtest():
         txo_line = "｜".join(x for x in [vix_txt, pc_txt] if x)
         if txo_line:
             report_lines.append(f"📈 TXO 情緒輔助：{txo_line}")
-    if latest_score <= 4:
-        report_lines.append("⚠️ <i>註：歷史 0~4 分屬極端恐慌區，T+20 反彈勝率高，淨空單建議搭配 VIX 上升確認，勿盲目追空。</i>")
+    if latest_temp < 35:
+        report_lines.append("⚠️ <i>註：極端低溫常落入超跌反彈區，淨空單建議搭配 VIX 上升確認。</i>")
 
     os.makedirs(os.path.dirname(OUT_JSON_PATH), exist_ok=True)
     with open(OUT_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(
-            {"updated_at": now_tw.strftime("%Y-%m-%d %H:%M"), "latest": latest_status, "backtest_table": summary_rows},
+            {
+                "updated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
+                "scale": "0-100",
+                "weights": weights,
+                "ic_stats": ic_stats,
+                "latest": latest_status,
+                "backtest_table": summary_rows
+            },
             f,
             ensure_ascii=False,
             indent=2
