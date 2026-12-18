@@ -12,7 +12,8 @@ warnings.filterwarnings("ignore")
 
 CACHE_PATH = "data/stock_5y_cache.parquet"
 OUT_JSON_PATH = "public/stock_ml_latest.json"
-OUT_REBAL_CSV = "data/stock_ml_v2_rebal.csv"
+OUT_REBAL_CSV = "data/stock_ml_v3_rebal.csv"
+MODEL_SAVE_PATH = "data/stock_t20_lgb_model.txt"
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
@@ -20,6 +21,7 @@ TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 HORIZON = 20               # T+20 波段（約 1 個月）
 TOP_K = 5                  # 每期持有檔數
 ATR_LIMIT = 6.0            # 風控版波動上限 ATR10 <= 6.0%
+HARD_SL_PCT = -8.0         # 持有期間內硬停損測試 (-8.0%)
 STOCK_COST_LONG = 0.50     # 個股來回交易成本 0.50%（手續費+證交稅）
 RETRAIN_STEP_DAYS = 60     # 每 60 個交易日滾動重訓一次
 
@@ -67,7 +69,6 @@ def load_and_prepare():
         .reset_index(drop=True)
     )
 
-    # 成交量（張）
     if "vol_lots" in df.columns:
         df["vol_lots"] = df["vol_lots"].apply(sfloat)
     elif "Trading_Volume" in df.columns:
@@ -129,6 +130,10 @@ def load_and_prepare():
 
     # 目標變數：未來 20 日報酬 > 當日中位數
     df["fwd_ret_20d"] = (g["close"].shift(-HORIZON) / df["close"] - 1.0) * 100.0
+    # 未來 20 日盤中最低價（用於回測硬停損 -8%）
+    df["fwd_min_20d"] = g["min"].transform(lambda s: s.iloc[::-1].shift(1).rolling(HORIZON, min_periods=1).min().iloc[::-1])
+    df["fwd_min_ret_20d"] = (df["fwd_min_20d"] / df["close"] - 1.0) * 100.0
+
     med = df.groupby("date")["fwd_ret_20d"].transform("median")
     df["target_win_20d"] = (df["fwd_ret_20d"] > med).astype(float)
     df.loc[df["fwd_ret_20d"].isna(), "target_win_20d"] = np.nan
@@ -143,6 +148,17 @@ def load_and_prepare():
     ]
     feature_cols = base_feats + extra_feats
     return df, feature_cols
+
+
+def get_regime_exposure(mkt_above_ma60):
+    """依全市場站上季線比例決定曝險權重"""
+    if pd.isna(mkt_above_ma60):
+        return 0.5
+    if mkt_above_ma60 >= 50.0:
+        return 1.0
+    if mkt_above_ma60 >= 35.0:
+        return 0.5
+    return 0.0
 
 
 def calc_equity_stats(period_rets_pct, horizon_days=20):
@@ -177,9 +193,9 @@ def calc_equity_stats(period_rets_pct, horizon_days=20):
     }
 
 
-def run_stock_ml_v2():
+def run_stock_ml_v3():
     now_tw = datetime.utcnow() + timedelta(hours=8)
-    print(f"🚀 啟動【個股 T+20 LightGBM v2.0・特徵擴充＋月頻無重疊回測】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"🚀 啟動【個股 T+20 LightGBM v3.0・低溫降倉＋停損防線＋模型存檔】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     df, feature_cols = load_and_prepare()
     tgt_col = "target_win_20d"
@@ -227,40 +243,65 @@ def run_stock_ml_v2():
         model = lgb.LGBMClassifier(**lgb_params)
         model.fit(tr[feature_cols], tr[tgt_col].astype(int))
         te["prob"] = model.predict_proba(te[feature_cols])[:, 1]
-        oos_list.append(te[["date", "code", "atr10_pct", ret_col, tgt_col, "prob"]])
+        oos_list.append(
+            te[["date", "code", "atr10_pct", "mkt_pct_above_ma60", ret_col, "fwd_min_ret_20d", tgt_col, "prob"]]
+        )
         fi_accum += model.booster_.feature_importance(importance_type="gain")
         n_folds += 1
 
     oos = pd.concat(oos_list, ignore_index=True)
     auc = float(roc_auc_score(oos[tgt_col].astype(int), oos["prob"]))
 
-    # 1. Q1 ~ Q4 分層檢驗（與 v1.0 對照）
+    # Q1 ~ Q4 分層檢驗
     oos["q"] = oos.groupby("date")["prob"].transform(
         lambda s: pd.qcut(s.rank(method="first"), 4, labels=["Q1", "Q2", "Q3", "Q4"]) if len(s) >= 8 else "Q2"
     )
     q_stats = {q: round(float(oos.loc[oos["q"] == q, ret_col].mean()), 2) for q in ["Q1", "Q2", "Q3", "Q4"]}
     spread = round(q_stats["Q4"] - q_stats["Q1"], 2)
 
-    # 2. 無重疊月頻（每 20 交易日）換股實戰回測
+    # 無重疊月頻（每 20 交易日）換股實戰回測（4 條資金曲線對照）
     oos_dates = sorted(oos["date"].unique())
     rebal_dates = oos_dates[::HORIZON]
 
     rebal_rows = []
+    sl_hits_total = 0
+    sl_trades_total = 0
+    exp_counts = {1.0: 0, 0.5: 0, 0.0: 0}
+
     for d in rebal_dates:
         day_df = oos[oos["date"] == d]
+        mkt_w = float(day_df["mkt_pct_above_ma60"].iloc[0]) if not day_df.empty else 50.0
+        exp_w = get_regime_exposure(mkt_w)
+        exp_counts[exp_w] = exp_counts.get(exp_w, 0) + 1
+
         t_raw = day_df.sort_values("prob", ascending=False).head(TOP_K)
         t_atr = day_df[day_df["atr10_pct"] <= ATR_LIMIT].sort_values("prob", ascending=False).head(TOP_K)
 
         ret_raw_net = float(t_raw[ret_col].mean() - STOCK_COST_LONG) if not t_raw.empty else 0.0
         ret_atr_net = float(t_atr[ret_col].mean() - STOCK_COST_LONG) if not t_atr.empty else 0.0
+        ret_regime_net = ret_atr_net * exp_w
+
+        # 硬停損模擬：若持有期間盤中最低觸及 HARD_SL_PCT，則以停損價出場
+        if not t_atr.empty and exp_w > 0:
+            hit_sl = t_atr["fwd_min_ret_20d"] <= HARD_SL_PCT
+            adj_rets = np.where(hit_sl, HARD_SL_PCT, t_atr[ret_col].values) - STOCK_COST_LONG
+            ret_regime_sl_net = float(adj_rets.mean()) * exp_w
+            sl_hits_total += int(hit_sl.sum())
+            sl_trades_total += int(len(t_atr))
+        else:
+            ret_regime_sl_net = 0.0
+
         ret_bench_gross = float(day_df[ret_col].mean()) if not day_df.empty else 0.0
 
         rebal_rows.append({
             "date": d,
+            "mkt_above_ma60_pct": round(mkt_w, 1),
+            "exposure": exp_w,
             "raw_top5_net_pct": round(ret_raw_net, 2),
             "atr_top5_net_pct": round(ret_atr_net, 2),
+            "regime_top5_net_pct": round(ret_regime_net, 2),
+            "regime_sl_top5_net_pct": round(ret_regime_sl_net, 2),
             "bench_gross_pct": round(ret_bench_gross, 2),
-            "raw_picks": ",".join(t_raw["code"].tolist()),
             "atr_picks": ",".join(t_atr["code"].tolist()),
         })
 
@@ -270,9 +311,11 @@ def run_stock_ml_v2():
 
     stats_raw = calc_equity_stats(rebal_df["raw_top5_net_pct"], HORIZON)
     stats_atr = calc_equity_stats(rebal_df["atr_top5_net_pct"], HORIZON)
+    stats_regime = calc_equity_stats(rebal_df["regime_top5_net_pct"], HORIZON)
+    stats_regime_sl = calc_equity_stats(rebal_df["regime_sl_top5_net_pct"], HORIZON)
     stats_bench = calc_equity_stats(rebal_df["bench_gross_pct"], HORIZON)
 
-    # 3. 特徵重要度 Top 6
+    # 特徵重要度 Top 6
     fi_mean = fi_accum / max(1, n_folds)
     top_feats = (
         pd.DataFrame({"feature": feature_cols, "gain": fi_mean})
@@ -280,61 +323,76 @@ def run_stock_ml_v2():
         .head(6)
     )
 
-    # 4. 最新交易日預測 Top 5（原始 + ATR 風控版）
+    # 訓練最終模型並存檔，產出最新交易日訊號
+    final_model = lgb.LGBMClassifier(**lgb_params)
+    final_model.fit(sub[feature_cols], sub[tgt_col].astype(int))
+    os.makedirs(os.path.dirname(MODEL_SAVE_PATH), exist_ok=True)
+    final_model.booster_.save_model(MODEL_SAVE_PATH)
+
     latest_date = df["date"].max()
     latest_rows = df[df["date"] == latest_date].dropna(subset=feature_cols).copy()
-    latest_raw_top5, latest_atr_top5 = [], []
+    latest_mkt_w = float(latest_rows["mkt_pct_above_ma60"].iloc[0]) if not latest_rows.empty else 50.0
+    latest_exp = get_regime_exposure(latest_mkt_w)
+
+    latest_atr_top5 = []
     if not latest_rows.empty:
-        final_model = lgb.LGBMClassifier(**lgb_params)
-        final_model.fit(sub[feature_cols], sub[tgt_col].astype(int))
         latest_rows["prob"] = final_model.predict_proba(latest_rows[feature_cols])[:, 1]
-        for _, r in latest_rows.sort_values("prob", ascending=False).head(TOP_K).iterrows():
-            latest_raw_top5.append({"code": r["code"], "prob": round(float(r["prob"]), 3), "atr10": round(float(r["atr10_pct"]), 1)})
         for _, r in latest_rows[latest_rows["atr10_pct"] <= ATR_LIMIT].sort_values("prob", ascending=False).head(TOP_K).iterrows():
-            latest_atr_top5.append({"code": r["code"], "prob": round(float(r["prob"]), 3), "atr10": round(float(r["atr10_pct"]), 1)})
+            latest_atr_top5.append({
+                "code": r["code"],
+                "prob": round(float(r["prob"]), 3),
+                "atr10": round(float(r["atr10_pct"]), 1),
+            })
+
+    sl_rate = round(sl_hits_total / sl_trades_total * 100.0, 1) if sl_trades_total > 0 else 0.0
 
     payload = {
         "updated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
-        "model": "Stock_T20_LightGBM_v2.0",
+        "model": "Stock_T20_LightGBM_v3.0",
+        "model_file": MODEL_SAVE_PATH,
         "features": feature_cols,
         "oos_range": f"{oos['date'].min()} ~ {oos['date'].max()}",
         "oos_samples": int(len(oos)),
         "auc": round(auc, 3),
-        "q_avg_ret": q_stats,
         "q4_minus_q1": spread,
+        "exposure_dist": exp_counts,
+        "sl_trigger_rate_pct": sl_rate,
         "rebalance_stats": {
             "raw_top5_net": stats_raw,
             "atr_top5_net": stats_atr,
+            "regime_top5_net": stats_regime,
+            "regime_sl_top5_net": stats_regime_sl,
             "benchmark_gross": stats_bench,
         },
         "top_features": [{"feature": r["feature"], "gain": round(float(r["gain"]), 1)} for _, r in top_feats.iterrows()],
-        "latest_date": latest_date,
-        "latest_raw_top5": latest_raw_top5,
-        "latest_atr_top5": latest_atr_top5,
+        "latest": {
+            "date": latest_date,
+            "mkt_above_ma60_pct": round(latest_mkt_w, 1),
+            "suggested_exposure_pct": int(latest_exp * 100),
+            "atr_top5": latest_atr_top5,
+        },
     }
     os.makedirs(os.path.dirname(OUT_JSON_PATH), exist_ok=True)
     with open(OUT_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    raw_str = ", ".join(f"{x['code']}({x['prob']*100:.0f}%)" for x in latest_raw_top5)
     atr_str = ", ".join(f"{x['code']}({x['prob']*100:.0f}%)" for x in latest_atr_top5)
-
     lines = [
-        f"🧠 <b>【個股 T+20 LightGBM v2.0・月頻無重疊回測】</b>（{now_tw.strftime('%Y-%m-%d')}）",
-        f"📊 盲測區間：{payload['oos_range']}（{len(oos):,} 筆｜{len(feature_cols)} 項特徵）",
-        f"🎯 AUC：<b>{auc:.3f}</b>｜Q4-Q1 差：<b>{spread:+.2f}%</b>（Q1 {q_stats['Q1']:+.2f}% / Q4 {q_stats['Q4']:+.2f}%）",
+        f"🧠 <b>【個股 T+20 LightGBM v3.0・風控完備版】</b>（{now_tw.strftime('%Y-%m-%d')}）",
+        f"📊 盲測區間：{payload['oos_range']}（{len(oos):,} 筆｜AUC {auc:.3f}｜Q4-Q1 {spread:+.2f}%）",
         "━━━━━━━━━━━━━━━━━━",
-        f"<b>📅 每 20 日無重疊換股（共 {stats_raw['periods']} 期｜Top {TOP_K}｜已扣 {STOCK_COST_LONG:.2f}% 成本）：</b>",
-        f"• 原始 Top5：總 <b>{stats_raw['tot_ret_pct']:+.1f}%</b>｜年化 {stats_raw['cagr_pct']:+.1f}%｜MDD <b>{stats_raw['mdd_pct']:.1f}%</b>｜勝率 {stats_raw['wr_pct']}%｜夏普 {stats_raw['sharpe']}",
-        f"• ATR≤{ATR_LIMIT:.0f}% 版：總 <b>{stats_atr['tot_ret_pct']:+.1f}%</b>｜年化 {stats_atr['cagr_pct']:+.1f}%｜MDD <b>{stats_atr['mdd_pct']:.1f}%</b>｜勝率 {stats_atr['wr_pct']}%｜夏普 {stats_atr['sharpe']}",
-        f"• 全市場基準(毛)：總 {stats_bench['tot_ret_pct']:+.1f}%｜年化 {stats_bench['cagr_pct']:+.1f}%｜MDD {stats_bench['mdd_pct']:.1f}%｜勝率 {stats_bench['wr_pct']}%｜夏普 {stats_bench['sharpe']}",
+        f"<b>📅 每 20 日無重疊換股（{stats_raw['periods']} 期｜Top {TOP_K}｜已扣 {STOCK_COST_LONG:.2f}%）：</b>",
+        f"• 原始 Top5：總 {stats_raw['tot_ret_pct']:+.1f}%｜年化 {stats_raw['cagr_pct']:+.1f}%｜MDD <b>{stats_raw['mdd_pct']:.1f}%</b>｜夏普 {stats_raw['sharpe']}",
+        f"• ATR≤6% 版：總 {stats_atr['tot_ret_pct']:+.1f}%｜年化 {stats_atr['cagr_pct']:+.1f}%｜MDD <b>{stats_atr['mdd_pct']:.1f}%</b>｜夏普 {stats_atr['sharpe']}",
+        f"• 低溫降倉版：總 <b>{stats_regime['tot_ret_pct']:+.1f}%</b>｜年化 {stats_regime['cagr_pct']:+.1f}%｜MDD <b>{stats_regime['mdd_pct']:.1f}%</b>｜夏普 <b>{stats_regime['sharpe']}</b>",
+        f"• 降倉+停損(-8%)：總 {stats_regime_sl['tot_ret_pct']:+.1f}%｜年化 {stats_regime_sl['cagr_pct']:+.1f}%｜MDD <b>{stats_regime_sl['mdd_pct']:.1f}%</b>｜夏普 {stats_regime_sl['sharpe']}",
+        f"• 全市場基準(毛)：總 {stats_bench['tot_ret_pct']:+.1f}%｜年化 {stats_bench['cagr_pct']:+.1f}%｜MDD {stats_bench['mdd_pct']:.1f}%｜夏普 {stats_bench['sharpe']}",
+        f"  （曝險分布：滿倉 {exp_counts.get(1.0,0)} 期 / 半倉 {exp_counts.get(0.5,0)} 期 / 空手 {exp_counts.get(0.0,0)} 期｜停損觸發率 {sl_rate}%）",
         "━━━━━━━━━━━━━━━━━━",
-        "<b>🧠 AI 最看重特徵 Top 6：</b>",
-        *[f"  {i+1}. {r['feature']}（{r['gain']:.1f}）" for i, r in enumerate(payload["top_features"])],
-        "━━━━━━━━━━━━━━━━━━",
-        f"📍 <b>最新交易日（{latest_date}）T+20 Top 5：</b>",
-        f"• 原始：{raw_str}",
-        f"• ATR≤{ATR_LIMIT:.0f}%：{atr_str}",
+        f"📍 <b>最新交易日（{latest_date}）：</b>",
+        f"• 市場寬度(站上季線)：<b>{latest_mkt_w:.1f}%</b> ➔ 建議水位 <b>{int(latest_exp*100)}%</b>",
+        f"• ATR≤6% Top5：{atr_str}",
+        f"• 模型已存檔：<code>{MODEL_SAVE_PATH}</code>",
     ]
     msg = "\n".join(lines)
     print(msg)
@@ -342,4 +400,4 @@ def run_stock_ml_v2():
 
 
 if __name__ == "__main__":
-    run_stock_ml_v2()
+    run_stock_ml_v3()
