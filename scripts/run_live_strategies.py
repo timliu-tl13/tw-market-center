@@ -161,11 +161,20 @@ def get_today_regime():
     try:
         with open(REGIME_PATH, "r", encoding="utf-8") as f:
             d = json.load(f)
-        t = d.get("today", {})
+        # 優先讀取 latest（相容舊版 today）
+        t = d.get("latest") or d.get("today") or {}
         if "score" not in t:
-            print(f"⚠️ {REGIME_PATH} 缺少 today.score，實際 keys: {list(t.keys())}")
+            print(f"⚠️ {REGIME_PATH} 缺少 score 欄位，實際 keys: {list(t.keys())}")
             return None, True
-        return int(t["score"]), bool(t.get("tpex_below_ma20", True))
+        score = int(t["score"])
+        bd = t.get("breakdown", {})
+        # 若無 tpex_below_ma20，則改用櫃買趨勢分數判斷（0 分視為跌破）
+        if "tpex_below_ma20" in t:
+            tpex_below = bool(t["tpex_below_ma20"])
+        else:
+            tpex_below = int(bd.get("2_tpex_trend", 1)) == 0
+        print(f"🧭 已載入大盤體制：{score}/16 分（{t.get('date', 'unknown')}｜{t.get('label', '')}）")
+        return score, tpex_below
     except Exception as e:
         print(f"⚠️ 讀取 {REGIME_PATH} 失敗：{e}")
         return None, True
