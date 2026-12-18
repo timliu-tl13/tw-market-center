@@ -633,6 +633,7 @@ def build_futures_dataset(start_date, end_date):
 
 
 def resolve_available_gemini_models():
+    """優先鎖定高性價比且穩定的 Flash 系列，上限 3 個候補避免冗長重試"""
     global _CACHED_MODELS
     if _CACHED_MODELS is not None:
         return _CACHED_MODELS
@@ -661,9 +662,7 @@ def resolve_available_gemini_models():
 
     priority_candidates = [
         "gemini-3.8-flash",
-        "gemini-flash-latest",
-        "gemini-3.8-pro",
-        "gemini-pro-latest"
+        "gemini-flash-latest"
     ]
     ordered = []
     for p in priority_candidates:
@@ -677,9 +676,9 @@ def resolve_available_gemini_models():
             ordered.append(d)
 
     if not ordered:
-        ordered = ["gemini-flash-latest", "gemini-pro-latest"]
+        ordered = ["gemini-flash-latest"]
 
-    _CACHED_MODELS = ordered[:4]
+    _CACHED_MODELS = ordered[:3]
     return _CACHED_MODELS
 
 
@@ -705,7 +704,19 @@ def call_gemini_json(prompt):
                     data = r.json()
                     raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
                     cleaned = re.sub(r"^```json\s*|\s*```$", "", raw_text.strip())
-                    return json.loads(cleaned)
+                    parsed = json.loads(cleaned)
+                    # 防呆：若模型回傳 JSON 陣列，安全解包成字典
+                    if isinstance(parsed, list):
+                        if (
+                            parsed
+                            and isinstance(parsed[0], dict)
+                            and any(k in parsed[0] for k in ("name", "pandas_expr", "opt_name", "deep_lesson"))
+                        ):
+                            return parsed[0]
+                        return {"items": parsed}
+                    if not isinstance(parsed, dict):
+                        raise ValueError(f"預期回傳 JSON 物件，但收到 {type(parsed).__name__}")
+                    return parsed
 
                 err_text = r.text[:250]
                 last_err = f"[{model_name}] HTTP {r.status_code}: {err_text}"
@@ -715,13 +726,13 @@ def call_gemini_json(prompt):
                     print(f"⛔ {model_name} 配額已用完，立刻切換下一個模型...")
                     break
                 if r.status_code in (429, 500, 502, 503, 504):
-                    wait_sec = 5 if attempt == 0 else 15
+                    wait_sec = 4 if attempt == 0 else 10
                     print(f"⚠️ {model_name} 暫時忙碌 ({r.status_code})，等待 {wait_sec} 秒後重試...")
                     time.sleep(wait_sec)
                     continue
             except Exception as e:
                 last_err = f"[{model_name}] {str(e)}"
-            time.sleep(3)
+            time.sleep(2)
     raise RuntimeError(f"Gemini API 呼叫失敗: {last_err}")
 
 
@@ -762,9 +773,11 @@ def study_classic_literature(past_literature, profile_text):
 """
     try:
         res = call_gemini_json(prompt)
-        items = res.get("items", [])
+        items = res.get("items", []) if isinstance(res, dict) else []
         unique_items = []
         for it in items:
+            if not isinstance(it, dict):
+                continue
             t = str(it.get("title", "")).strip()
             if t and t.lower() not in past_set:
                 unique_items.append(it)
@@ -815,7 +828,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
     all_dates = sorted(df["date"].unique().tolist())
 
     feedback_note = ""
-    for attempt in range(4):
+    for attempt in range(2):
         prompt = f"""
 {profile_text}
 
@@ -831,7 +844,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【基礎特徵欄位（T 日收盤資料，隔日 T+1 開盤進場，嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
+【基礎特徵欄位（嚴禁使用未列出的欄位名稱，例如 net_vol_ratio、month；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
 - 價格漲跌：ret_1d, ret_3d, ret_5d, gap_pct, body_pct, range_pct, upper_shadow_pct, lower_shadow_pct
 - 均線乖離：bias_ma5, bias_ma20, bias_ma60
 - 量能倍數：vr1, vr5, vr20
@@ -846,7 +859,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 
 {feedback_note}
 
-請嚴格輸出以下 JSON 格式：
+請嚴格輸出單一 JSON 物件（不要外包陣列）：
 {{
   "name": "簡短吸睛的策略名稱（15字內）",
   "direction": "long 或 short",
@@ -856,10 +869,14 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
   "derived_features": ["新特徵公式字串，若不需要可留空陣列 []"],
-  "pandas_expr": "合法的 Pandas 布林運算式，可使用基礎欄位與你自創的衍生特徵"
+  "pandas_expr": "合法的 Pandas 布林運算式，只能使用基礎欄位與你在 derived_features 定義的新欄位"
 }}
 """
         idea = call_gemini_json(prompt)
+        if not isinstance(idea, dict) or not idea.get("pandas_expr"):
+            feedback_note = "⚠️ 上一次回傳格式不正確，請嚴格回傳包含 pandas_expr 的單一 JSON 物件。"
+            continue
+
         expr = str(idea.get("pandas_expr", "")).strip()
         derived_list = idea.get("derived_features", [])
         direction = str(idea.get("direction", "long")).lower().strip()
@@ -900,15 +917,19 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 total_val=total_ret, max_dd=max_dd_pct
             )
 
-            lesson_prompt = f"""
+            # 節省 API 呼叫：僅對達標或待評估 (score >= 2) 的策略產生 AI 深度心得
+            if score >= 2:
+                lesson_prompt = f"""
 {profile_text}
 策略「{idea['name']}」({idea['hypothesis']})，引用理論：{idea.get('cited_theory', '')}，自創特徵：{applied_feats}
 5年實測結果：共 {trades_cnt} 筆，勝率 {win_rate}%，賺賠比 {payoff_val}:1，單筆均報 {avg_ret:+.2f}%，PF {pf_val}，夏普 {sharpe_val}，MDD -{max_dd_pct:.1f}%。
 請寫出一段「深度量化學習心得」（130～180字繁體中文）。
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
 """
-            lesson_res = call_gemini_json(lesson_prompt)
-            deep_lesson = str(lesson_res.get("deep_lesson", "5年高頻樣本驗證完畢，持續觀察因子穩健度。")).strip()
+                lesson_res = call_gemini_json(lesson_prompt)
+                deep_lesson = str(lesson_res.get("deep_lesson", "5年高頻樣本驗證完畢，持續觀察因子穩健度。")).strip()
+            else:
+                deep_lesson = f"5年實測共 {trades_cnt} 筆，勝率 {win_rate}%、PF {pf_val}、夏普 {sharpe_val}，僅 {score}/5 達標未過關，暫不耗費額外算力撰寫深度檢討。"
 
             return {
                 "type": "stock",
@@ -979,7 +1000,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     extra_1m_fields = "\n- 早盤1分K微結構：orb30_pts, orb30_ret_pct" if use_intraday_1m else ""
 
     feedback_note = ""
-    for attempt in range(4):
+    for attempt in range(2):
         prompt = f"""
 {profile_text}
 {dir_override}
@@ -994,7 +1015,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【基礎特徵欄位（已整合夜盤＋日盤全天候行情；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
+【基礎特徵欄位（嚴禁使用未列出的欄位名稱，例如 net_vol_ratio、month；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
 - 期貨價格動能：ret_1d, ret_3d, gap_pct, night_ret_pct, body_pts, body_pct, range_pts, range_pct, upper_shadow_pts, lower_shadow_pts, atr3_pts, atr20_pts, atr3_over_atr20, atr5_pct
 - 均線乖離與基差：bias_ma5, bias_ma20, basis_pct
 - 量能倍數：vr1, vr5
@@ -1009,7 +1030,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 
 {feedback_note}
 
-請嚴格輸出以下 JSON 格式：
+請嚴格輸出單一 JSON 物件（不要外包陣列）：
 {{
   "name": "簡短吸睛的台指期{dir_zh}策略名稱（15字內）",
   "direction": "{dir_code}",
@@ -1019,10 +1040,14 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
   "derived_features": ["新特徵公式字串，若不需要可留空陣列 []"],
-  "pandas_expr": "合法的 Pandas 布林運算式，可使用基礎欄位與你自創的衍生特徵"
+  "pandas_expr": "合法的 Pandas 布林運算式，只能使用基礎欄位與你在 derived_features 定義的新欄位"
 }}
 """
         idea = call_gemini_json(prompt)
+        if not isinstance(idea, dict) or not idea.get("pandas_expr"):
+            feedback_note = "⚠️ 上一次回傳格式不正確，請嚴格回傳包含 pandas_expr 的單一 JSON 物件。"
+            continue
+
         expr = str(idea.get("pandas_expr", "")).strip()
         derived_list = idea.get("derived_features", [])
         hold_days = int(idea.get("hold_days", 3 if is_swing else 1))
@@ -1071,15 +1096,19 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             )
 
             hold_label = "日內09:15-13:30" if use_intraday_1m else f"日夜盤抱{hold_days}日"
-            lesson_prompt = f"""
+            # 節省 API 呼叫：僅對達標或待評估 (score >= 2) 的策略產生 AI 深度心得
+            if score >= 2:
+                lesson_prompt = f"""
 {profile_text}
 台指期{dir_zh}策略「{idea['name']}」({idea['hypothesis']})，週期：{hold_label}，自創特徵：{applied_feats}。
 5年實測結果：共 {trades_cnt} 次，勝率 {win_rate}%，賺賠比 {payoff_val}:1，均賺 {avg_pts:+.1f} 點，PF {pf_val}，夏普 {sharpe_val}，MDD -{max_dd_pts} 點。
 請寫出一段「深度量化學習心得」（130～180字繁體中文）。
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
 """
-            lesson_res = call_gemini_json(lesson_prompt)
-            deep_lesson = str(lesson_res.get("deep_lesson", f"台指期日夜盤全天候{dir_zh}樣本驗證完畢，持續觀察動態ATR風控與賺賠比。")).strip()
+                lesson_res = call_gemini_json(lesson_prompt)
+                deep_lesson = str(lesson_res.get("deep_lesson", f"台指期日夜盤全天候{dir_zh}樣本驗證完畢，持續觀察動態ATR風控與賺賠比。")).strip()
+            else:
+                deep_lesson = f"5年實測共 {trades_cnt} 次，勝率 {win_rate}%、賺賠比 {payoff_val}:1、PF {pf_val}、夏普 {sharpe_val}，僅 {score}/5 達標未過關，暫不耗費額外算力撰寫深度檢討。"
 
             return {
                 "type": "futures",
@@ -1156,8 +1185,9 @@ def evolve_existing_production_strategy(
 
 請結合上述經典金融理論，提出 **1 個具體的濾網優化或出場改進條件**（可視需要於 `derived_features` 自創 1～2 個新特徵公式，並於 `pandas_expr` 中使用）。
 可用基礎欄位：{avail_fields}
+【重要限制】：只能使用上方明確列出的欄位名稱（或你在 derived_features 內自行定義的新名稱），嚴禁使用未定義欄位（如 net_vol_ratio、month 等）。
 
-請嚴格輸出 JSON：
+請嚴格輸出單一 JSON 物件：
 {{
   "opt_name": "優化版策略名稱（含原策略名與版本號，20字內）",
   "opt_theory": "引用的金融理論依據",
@@ -1168,6 +1198,8 @@ def evolve_existing_production_strategy(
 """
     try:
         idea = call_gemini_json(prompt)
+        if not isinstance(idea, dict) or not idea.get("pandas_expr"):
+            return None
         new_expr = str(idea.get("pandas_expr", "")).strip()
         derived_list = idea.get("derived_features", [])
         work_df, applied_feats = apply_derived_features(df, derived_list, group_col=(None if is_fut else "code"))
@@ -1382,6 +1414,7 @@ def run_daily():
     history["literature"] = past_literature
     save_history(history)
     print(f"📖 [1/4 經典文獻] 完成研讀 {len(new_lit)} 則新經典量化文獻（累計 {len(past_literature)} 篇）")
+    time.sleep(3)
 
     # 步驟 2：個股新假說實驗並立即斷點存檔
     universe = get_stock_universe()
@@ -1400,6 +1433,7 @@ def run_daily():
                 print(f"📈 [2/4 個股新實驗] {stock_res['name']} | {stock_res['tier_label']}")
         except Exception as e:
             print(f"⚠️ 個股實驗暫時跳過（API 忙碌或異常）：{e}")
+    time.sleep(3)
 
     # 步驟 3：台指期（1 波段放空 ＋ 1 短線做多 ＋ 1 短線放空）
     futures_df, has_1m = build_futures_dataset(start_5y, today_str)
@@ -1433,6 +1467,7 @@ def run_daily():
                         fut_short_short_res = res
             except Exception as e:
                 print(f"⚠️ {label}實驗暫時跳過（API 忙碌或異常）：{e}")
+            time.sleep(3)
 
     # 步驟 4：每日輪流挑選 2 個不重複的現有主力策略進行屍檢優化
     prod_count = len([x for x in past_experiments if x.get("tier") == "production" and x.get("pandas_expr")])
@@ -1459,7 +1494,7 @@ def run_daily():
                 f"🔍 新條件式：<code>{opt_res['pandas_expr']}</code>",
                 label=f"每日主力優化報告({k+1}/{opt_targets})"
             )
-            time.sleep(1)
+            time.sleep(3)
 
     if new_lit or stock_res or fut_swing_res or fut_short_long_res or fut_short_short_res:
         send_daily_report(
