@@ -11,16 +11,17 @@ warnings.filterwarnings("ignore")
 
 CACHE_PATH = "data/stock_5y_cache.parquet"
 MODEL_SAVE_PATH = "data/stock_t20_lgb_model.txt"
-LOG_CSV_PATH = "data/t20_forward_picks_log.csv"
+META_SAVE_PATH = "data/stock_t20_lgb_meta.json"
+DAILY_LOG_PATH = "data/t20_daily_top5_log.csv"
 OUT_JSON_PATH = "public/t20_forward_latest.json"
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+FORCE_RETRAIN = os.environ.get("FORCE_RETRAIN", "0").strip() == "1"
 
 HORIZON = 20               # T+20 波段（約 1 個月）
 TOP_N_FACTORS = 9          # 自動挑選 |ICIR| 前 9 名因子
-TOP_K = 5                  # 每期追蹤 Top 5 檔
-STOCK_COST_LONG = 0.50     # 個股來回交易成本 0.50%（手續費+證交稅）
+TOP_K = 5                  # 每日推薦 Top 5 檔
 
 LGB_PARAMS = {
     "objective": "binary",
@@ -79,7 +80,6 @@ def build_candidate_factors(df):
 
     factors = []
 
-    # 1. 多週期動能與加速度
     for w in (5, 10, 20, 60):
         name = f"mom_{w}d"
         df[name] = g["close"].transform(lambda s, win=w: s / s.shift(win) - 1.0)
@@ -88,14 +88,12 @@ def build_candidate_factors(df):
     df["mom_accel_10_60"] = df["mom_10d"] - (df["mom_60d"] / 6.0)
     factors.extend(["mom_accel_5_20", "mom_accel_10_60"])
 
-    # 2. 隔夜 vs 日內累積報酬
     for w in (10, 20):
         df[f"overnight_sum_{w}d"] = g["overnight_ret"].transform(lambda s, win=w: s.rolling(win).sum())
         df[f"intraday_sum_{w}d"] = g["intraday_ret"].transform(lambda s, win=w: s.rolling(win).sum())
         df[f"intraday_minus_on_{w}d"] = df[f"intraday_sum_{w}d"] - df[f"overnight_sum_{w}d"]
         factors.extend([f"overnight_sum_{w}d", f"intraday_sum_{w}d", f"intraday_minus_on_{w}d"])
 
-    # 3. 報酬偏態與波動率
     for w in (20, 40):
         df[f"ret_skew_{w}d"] = g["ret_1d"].transform(lambda s, win=w: s.rolling(win).skew())
         df[f"ret_std_{w}d"] = g["ret_1d"].transform(lambda s, win=w: s.rolling(win).std())
@@ -110,20 +108,17 @@ def build_candidate_factors(df):
     )
     factors.extend(["vol_compress_5_20", "vol_compress_10_60"])
 
-    # 4. 價量相關性
     for w in (10, 20):
         df[f"pv_corr_{w}d"] = g.apply(lambda x: x["close"].rolling(w).corr(x["vol_lots"])).reset_index(level=0, drop=True)
         df[f"rv_corr_{w}d"] = g.apply(lambda x: x["ret_1d"].rolling(w).corr(x["vol_lots"])).reset_index(level=0, drop=True)
         factors.extend([f"pv_corr_{w}d", f"rv_corr_{w}d"])
 
-    # 5. 上漲量 vs 下跌量比值
     for w in (10, 20):
         u_sum = g["up_vol"].transform(lambda s, win=w: s.rolling(win).sum())
         d_sum = g["dn_vol"].transform(lambda s, win=w: s.rolling(win).sum()).replace(0, np.nan)
         df[f"up_dn_vol_ratio_{w}d"] = u_sum / d_sum
         factors.append(f"up_dn_vol_ratio_{w}d")
 
-    # 6. Amihud 與成交量穩定度
     df["amihud_20d"] = g.apply(
         lambda x: (x["ret_1d"].abs() / x["dollar_vol"].replace(0, np.nan)).rolling(20).mean()
     ).reset_index(level=0, drop=True)
@@ -132,12 +127,10 @@ def build_candidate_factors(df):
     df["vol_cv_20d"] = vol_std20 / vol_mean20
     factors.extend(["amihud_20d", "vol_cv_20d"])
 
-    # 7. K棒結構
     df["sh_asym_10d"] = g["sh_asym"].transform(lambda s: s.rolling(10).mean())
     df["body_ratio_10d"] = g["body_ratio"].transform(lambda s: s.rolling(10).mean())
     factors.extend(["sh_asym_10d", "body_ratio_10d"])
 
-    # 8. 均線乖離與區間位置
     ma20 = g["close"].transform(lambda s: s.rolling(20).mean()).replace(0, np.nan)
     ma60 = g["close"].transform(lambda s: s.rolling(60).mean()).replace(0, np.nan)
     df["bias_ma20"] = (df["close"] - ma20) / ma20
@@ -147,7 +140,6 @@ def build_candidate_factors(df):
     df["pos_60d_range"] = (df["close"] - ll60) / (hh60 - ll60).replace(0, np.nan)
     factors.extend(["bias_ma20", "bias_ma60", "pos_60d_range"])
 
-    # 9. 法人籌碼
     has_f = "foreign_lots" in df.columns
     has_t = "trust_lots" in df.columns
     if has_f:
@@ -167,7 +159,6 @@ def build_candidate_factors(df):
         df["both_inst_20d"] = df["t_20d_ratio"] + df["f_20d_ratio"]
         factors.extend(["trust_minus_foreign_20d", "both_inst_20d"])
 
-    # 未來 20 日報酬與目標（只供已知結果的訓練資料使用）
     df["fwd_ret_20d"] = (g["close"].shift(-HORIZON) / df["close"] - 1.0) * 100.0
     med = df.groupby("date")["fwd_ret_20d"].transform("median")
     df["target_win_20d"] = (df["fwd_ret_20d"] > med).astype(float)
@@ -177,7 +168,6 @@ def build_candidate_factors(df):
 
 
 def select_top_factors(train_df, factors):
-    """用過去已結算資料計算 Spearman Rank IC，自動挑出 |ICIR| 前 N 名"""
     rows = []
     for f in factors:
         tmp = train_df[["date", f, "fwd_ret_20d"]].dropna()
@@ -201,65 +191,41 @@ def select_top_factors(train_df, factors):
             "icir": round(icir, 3),
             "abs_icir": round(abs(icir), 3),
         })
-
-    ic_df = pd.DataFrame(rows).sort_values("abs_icir", ascending=False).reset_index(drop=True)
-    return ic_df.head(TOP_N_FACTORS).copy()
+    return pd.DataFrame(rows).sort_values("abs_icir", ascending=False).head(TOP_N_FACTORS).reset_index(drop=True)
 
 
-def update_and_eval_forward_log(df, signal_date, top5_df, active_factors):
-    """寫入當期 Top 5 並自動結算已滿 20 交易日的歷史名單"""
-    os.makedirs(os.path.dirname(LOG_CSV_PATH), exist_ok=True)
-    if os.path.exists(LOG_CSV_PATH):
-        log_df = pd.read_csv(LOG_CSV_PATH, dtype={"code": str})
-    else:
-        log_df = pd.DataFrame(columns=[
-            "signal_date", "rank", "code", "prob_pct", "entry_close",
-            "atr10_pct", "factors_used", "status", "realized_net_pct"
-        ])
+def should_retrain(latest_date):
+    if FORCE_RETRAIN:
+        return True
+    if not (os.path.exists(MODEL_SAVE_PATH) and os.path.exists(META_SAVE_PATH)):
+        return True
+    try:
+        with open(META_SAVE_PATH, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        last_train_ym = str(meta.get("retrain_month", ""))
+        cur_ym = latest_date[:7]
+        # 進入新月份時自動重訓一次
+        return cur_ym > last_train_ym
+    except Exception:
+        return True
 
-    # 避免同一天重複寫入
-    if signal_date not in set(log_df["signal_date"].astype(str)):
-        new_rows = []
-        for idx, (_, r) in enumerate(top5_df.iterrows(), start=1):
-            new_rows.append({
-                "signal_date": signal_date,
-                "rank": idx,
-                "code": str(r["code"]),
-                "prob_pct": round(float(r["prob_lgb"] * 100.0), 1),
-                "entry_close": round(float(r["close"]), 2),
-                "atr10_pct": round(float(r["atr10_pct"]), 1),
-                "factors_used": "|".join(active_factors),
-                "status": "OPEN",
-                "realized_net_pct": np.nan,
-            })
-        log_df = pd.concat([log_df, pd.DataFrame(new_rows)], ignore_index=True)
 
-    # 自動結算已經過滿 HORIZON 交易日的紀錄
-    price_lookup = df.set_index(["date", "code"])["fwd_ret_20d"]
-    for i, r in log_df.iterrows():
-        if str(r["status"]) == "OPEN":
-            key = (str(r["signal_date"]), str(r["code"]))
-            if key in price_lookup.index:
-                fwd = price_lookup.loc[key]
-                if pd.notna(fwd):
-                    log_df.at[i, "realized_net_pct"] = round(float(fwd) - STOCK_COST_LONG, 2)
-                    log_df.at[i, "status"] = "CLOSED"
-
-    log_df.to_csv(LOG_CSV_PATH, index=False, encoding="utf-8-sig")
-
-    closed = log_df[log_df["status"] == "CLOSED"]
-    summary = {
-        "total_batches": int(log_df["signal_date"].nunique()),
-        "closed_trades": int(len(closed)),
-        "avg_net_pct": round(float(closed["realized_net_pct"].mean()), 2) if not closed.empty else None,
-        "wr_pct": round(float((closed["realized_net_pct"] > 0).mean() * 100.0), 1) if not closed.empty else None,
-    }
-    return summary
+def count_streak(log_df, code, cur_date):
+    """計算某檔股票連續入選 Top 5 的交易日數（含今天）"""
+    past_dates = sorted(d for d in log_df["signal_date"].astype(str).unique() if d < cur_date)
+    streak = 1
+    for d in reversed(past_dates):
+        codes_on_d = set(log_df[log_df["signal_date"].astype(str) == d]["code"].astype(str))
+        if code in codes_on_d:
+            streak += 1
+        else:
+            break
+    return streak
 
 
 def main():
     now_tw = datetime.utcnow() + timedelta(hours=8)
-    print(f"🚀 啟動【T+20 自動因子挖掘 ＋ 滾動 LightGBM 前向追蹤】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"🚀 啟動【T+20 LightGBM 每日 Top 5 推薦】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     if not os.path.exists(CACHE_PATH):
         raise FileNotFoundError(f"找不到 {CACHE_PATH}")
@@ -277,7 +243,6 @@ def main():
         .drop_duplicates(["code", "date"], keep="last")
         .reset_index(drop=True)
     )
-
     if "vol_lots" in df.columns:
         df["vol_lots"] = df["vol_lots"].apply(sfloat)
     elif "Trading_Volume" in df.columns:
@@ -286,82 +251,126 @@ def main():
         df["vol_lots"] = 0.0
 
     df, all_factors = build_candidate_factors(df)
-    latest_date = df["date"].max()
+    latest_date = str(df["date"].max())
 
-    # 嚴格只用「已結算完畢」的歷史資料（天然保有 20 交易日 embargo）
-    train_pool = df[df["fwd_ret_20d"].notna()].copy()
-    picked_df = select_top_factors(train_pool, all_factors)
-    active_factors = picked_df["factor"].tolist()
-    print(f"🧬 本期自動選出 Top {len(active_factors)} 因子：{active_factors}")
+    retrained = should_retrain(latest_date)
+    if retrained:
+        print(f"🔄 觸發月頻重訓（最新資料日 {latest_date}）...")
+        train_pool = df[df["fwd_ret_20d"].notna()].copy()
+        picked_df = select_top_factors(train_pool, all_factors)
+        active_factors = picked_df["factor"].tolist()
 
-    # 訓練當期 LightGBM 並存檔
-    tr = train_pool.dropna(subset=active_factors + ["target_win_20d"]).copy()
-    model = lgb.LGBMClassifier(**LGB_PARAMS)
-    model.fit(tr[active_factors], tr["target_win_20d"].astype(int))
-    os.makedirs(os.path.dirname(MODEL_SAVE_PATH), exist_ok=True)
-    model.booster_.save_model(MODEL_SAVE_PATH)
+        tr = train_pool.dropna(subset=active_factors + ["target_win_20d"]).copy()
+        model = lgb.LGBMClassifier(**LGB_PARAMS)
+        model.fit(tr[active_factors], tr["target_win_20d"].astype(int))
 
-    # 推論最新交易日
+        os.makedirs(os.path.dirname(MODEL_SAVE_PATH), exist_ok=True)
+        model.booster_.save_model(MODEL_SAVE_PATH)
+
+        meta = {
+            "retrain_date": latest_date,
+            "retrain_month": latest_date[:7],
+            "train_end_date": str(tr["date"].max()),
+            "train_samples": int(len(tr)),
+            "active_factors": active_factors,
+            "selected_factors": picked_df.to_dict("records"),
+        }
+        with open(META_SAVE_PATH, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+        booster = model.booster_
+    else:
+        print(f"⚡ 讀取現有模型快速推論（最新資料日 {latest_date}）...")
+        with open(META_SAVE_PATH, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        active_factors = meta["active_factors"]
+        booster = lgb.Booster(model_file=MODEL_SAVE_PATH)
+
     latest_df = df[df["date"] == latest_date].dropna(subset=active_factors).copy()
     if latest_df.empty:
         raise ValueError(f"{latest_date} 無足夠完整特徵可推論")
 
-    latest_df["prob_lgb"] = model.predict_proba(latest_df[active_factors])[:, 1]
+    latest_df["prob_lgb"] = booster.predict(latest_df[active_factors])
     top5_df = latest_df.sort_values("prob_lgb", ascending=False).head(TOP_K).copy()
 
-    # 更新前向追蹤紀錄並結算前期名單
-    fwd_summary = update_and_eval_forward_log(df, latest_date, top5_df, active_factors)
+    # 讀取歷史每日 Top 5 紀錄並標記新進 / 續留
+    os.makedirs(os.path.dirname(DAILY_LOG_PATH), exist_ok=True)
+    if os.path.exists(DAILY_LOG_PATH):
+        log_df = pd.read_csv(DAILY_LOG_PATH, dtype={"code": str})
+    else:
+        log_df = pd.DataFrame(columns=["signal_date", "rank", "code", "prob_pct", "close", "atr10_pct", "status_tag"])
 
-    # 輸出 JSON 供前端或後續串接
-    top5_list = [
-        {
-            "rank": i + 1,
-            "code": str(r["code"]),
+    prev_dates = sorted(d for d in log_df["signal_date"].astype(str).unique() if d < latest_date)
+    prev_codes = set(log_df[log_df["signal_date"].astype(str) == prev_dates[-1]]["code"].astype(str)) if prev_dates else set()
+
+    top5_list = []
+    new_rows = []
+    for idx, (_, r) in enumerate(top5_df.iterrows(), start=1):
+        code = str(r["code"])
+        streak = count_streak(log_df, code, latest_date)
+        if not prev_codes:
+            tag = "首日"
+        elif code in prev_codes:
+            tag = f"續留{streak}日"
+        else:
+            tag = "新進"
+
+        item = {
+            "rank": idx,
+            "code": code,
             "prob_pct": round(float(r["prob_lgb"] * 100.0), 1),
             "close": round(float(r["close"]), 2),
             "atr10_pct": round(float(r["atr10_pct"]), 1),
+            "tag": tag,
         }
-        for i, (_, r) in enumerate(top5_df.iterrows())
-    ]
+        top5_list.append(item)
+        new_rows.append({
+            "signal_date": latest_date,
+            "rank": idx,
+            "code": code,
+            "prob_pct": item["prob_pct"],
+            "close": item["close"],
+            "atr10_pct": item["atr10_pct"],
+            "status_tag": tag,
+        })
+
+    # 若今日尚未寫入則新增紀錄
+    if latest_date not in set(log_df["signal_date"].astype(str)):
+        log_df = pd.concat([log_df, pd.DataFrame(new_rows)], ignore_index=True)
+        log_df.to_csv(DAILY_LOG_PATH, index=False, encoding="utf-8-sig")
+
+    dropped_codes = sorted(prev_codes - {x["code"] for x in top5_list}) if prev_codes else []
+
     payload = {
         "updated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
         "signal_date": latest_date,
-        "train_end_date": str(tr["date"].max()),
-        "train_samples": int(len(tr)),
-        "selected_factors": picked_df.to_dict("records"),
+        "retrained_today": retrained,
+        "model_month": meta.get("retrain_month"),
+        "active_factors": active_factors,
         "top5": top5_list,
-        "forward_summary": fwd_summary,
+        "dropped_from_prev": dropped_codes,
     }
     os.makedirs(os.path.dirname(OUT_JSON_PATH), exist_ok=True)
     with open(OUT_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    # 組裝 Telegram 戰報
-    if fwd_summary["closed_trades"] > 0:
-        fwd_line = (
-            f"已結算 <b>{fwd_summary['closed_trades']}</b> 筆｜勝率 <b>{fwd_summary['wr_pct']}%</b>｜"
-            f"扣成本均報酬 <b>{fwd_summary['avg_net_pct']:+.2f}%</b>"
-        )
-    else:
-        fwd_line = f"已啟動前向追蹤（累計 {fwd_summary['total_batches']} 期，待滿 20 交易日自動結算）"
-
+    mode_str = "🔄 本月已重訓" if retrained else f"⚡ 沿用 {meta.get('retrain_month')} 模型"
     lines = [
-        f"📡 <b>【T+20 自動挖掘 LightGBM・月頻前向觀察】</b>（{latest_date}）",
-        f"🔧 訓練截止：{payload['train_end_date']}（{len(tr):,} 筆｜自動保留 20 日隔離期）",
+        f"📡 <b>【T+20 AI 每日 Top 5 參考名單】</b>（{latest_date}）",
+        f"⚙️ {mode_str}｜訓練截止 {meta.get('train_end_date')}",
         "━━━━━━━━━━━━━━━━━━",
-        f"<b>🏆 本期 AI Top {TOP_K} 觀察名單：</b>",
-        *[
-            f"{x['rank']}. <code>{x['code']}</code>｜勝率 <b>{x['prob_pct']}%</b>｜收盤 {x['close']}｜ATR10 {x['atr10_pct']}%"
-            for x in top5_list
-        ],
-        "━━━━━━━━━━━━━━━━━━",
-        f"<b>🧬 本期自動選出 Top {TOP_N_FACTORS} 因子：</b>",
-        ", ".join(f"<code>{f}</code>" for f in active_factors),
-        "━━━━━━━━━━━━━━━━━━",
-        f"📈 <b>實盤前向紀錄：</b>{fwd_line}",
-        f"📁 紀錄檔：<code>{LOG_CSV_PATH}</code>",
-        "⚠️ <i>註：高波動選股特性，回測 MDD 約 -40%，實盤請嚴控單期部位比例。</i>",
     ]
+    for x in top5_list:
+        icon = "🆕" if x["tag"] == "新進" else ("🔁" if "續留" in x["tag"] else "📍")
+        lines.append(
+            f"{x['rank']}. <code>{x['code']}</code> {icon} {x['tag']}｜勝率 <b>{x['prob_pct']}%</b>｜收 {x['close']}｜ATR {x['atr10_pct']}%"
+        )
+    if dropped_codes:
+        lines.append(f"▫️ 跌出前五：{', '.join(dropped_codes)}")
+
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        f"🧬 當期 9 因子：{', '.join(f'<code>{f}</code>' for f in active_factors)}",
+    ])
     msg = "\n".join(lines)
     print(msg)
     send_tg(msg)
