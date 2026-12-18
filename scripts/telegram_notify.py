@@ -153,7 +153,6 @@ def run_intraday_black_k_alert():
 
     quotes_map = data.get("all_quotes", {})
 
-    # 取出前一日打黑K首選前 25 檔（強制排除資料不全及漲停/利多防雷股）
     candidates = []
     for s in v7:
         if is_excluded(s.get("c", "")):
@@ -317,11 +316,10 @@ def run_night_picks():
     v7 = data.get("v7_stocks", [])
     sniper_list = [x for x in data.get("event_sniper_picks", []) if not is_excluded(x.get("c", ""))]
 
-    # 資料完整度防呆閘門：分點數據有效覆蓋率低於 50% 時直接拒絕產出半成品名單
     is_complete, comp_ratio = check_chip_data_completeness(v7)
     if not is_complete:
         warn_lines = [
-            "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
+            "🌙 <b>【晚間選股總表｜明日打黑K首選】</b>",
             f"📅 籌碼基準日：<code>{chip_date}</code>\n",
             f"⚠️ <b>資料尚未更新完全（分點有效覆蓋率僅 {comp_ratio}%）</b>",
             "🛡️ 為確保實盤勝率，系統已自動暫停產出打黑K名單，請待資料補齊後再行評估，切勿使用殘缺數據進場。",
@@ -334,10 +332,8 @@ def run_night_picks():
     for s in v7:
         if is_excluded(s.get("c", "")):
             continue
-        # 強制排除突發利多/漲停防雷股
         if s.get("news_risk"):
             continue
-        # 強制要求單檔個股具備完整分點/主力數據
         if not has_single_stock_chip_data(s):
             continue
 
@@ -367,6 +363,7 @@ def run_night_picks():
             s_copy["_vol_ratio"] = vol_ratio
             candidates.append(s_copy)
 
+    # 完整名單（最多 30 檔）一律寫入 history，供隔日 16:15 驗收「全部推薦黑K」的真實勝率
     prime_list = sorted(
         candidates,
         key=lambda x: (-x.get("_priority", 0), x.get("sc", 0))
@@ -402,7 +399,7 @@ def run_night_picks():
 
     if not prime_list:
         msg_lines = [
-            "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
+            "🌙 <b>【晚間選股總表｜明日打黑K首選】</b>",
             f"📅 籌碼基準日：<code>{chip_date}</code>（分點覆蓋率 {comp_ratio}%）\n",
             "🟢 今日全市場籌碼面正面（已排除漲停防雷標的），無符合高檔惡化打黑K條件之標的。",
             *sniper_lines
@@ -413,15 +410,26 @@ def run_night_picks():
             save_notify_state(state)
         return
 
-    cnt_surge = sum(1 for s in prime_list if s.get("_is_surge_weak"))
+    # TG 推播規則：列出全部 🔥 爆量標的；若 🔥 不足 10 檔，則補齊到至少 10 檔（不超過總候選數）
+    surge_items = [s for s in prime_list if s.get("_is_surge_weak")]
+    non_surge_items = [s for s in prime_list if not s.get("_is_surge_weak")]
+    if len(surge_items) >= 10:
+        display_list = surge_items
+    else:
+        need = 10 - len(surge_items)
+        display_list = surge_items + non_surge_items[:need]
+
+    hidden_cnt = len(prime_list) - len(display_list)
+    hidden_note = f"｜另有 {hidden_cnt} 檔已收錄驗收" if hidden_cnt > 0 else ""
+
     lines = [
-        "🌙 <b>【台股戰情室｜明日打黑K首選】</b>",
-        f"📅 籌碼基準日：<code>{chip_date}</code>（共 {len(prime_list)} 檔｜爆量首選：{cnt_surge} 檔）",
-        f"✅ 分點資料完整度：{comp_ratio}%（已自動排除漲停/利多防雷股）",
-        "⏳ 隔日 09:15 預估量 ≤ 0.75x 才空",
+        "🌙 <b>【晚間選股總表｜明日打黑K首選】</b>",
+        f"📅 籌碼基準日：<code>{chip_date}</code>（總候選 {len(prime_list)} 檔｜🔥爆量 {len(surge_items)} 檔）",
+        f"📋 精選顯示：<b>{len(display_list)}</b> 檔{hidden_note}",
+        f"✅ 分點覆蓋率：{comp_ratio}%｜明早 09:15 預估量 ≤ 0.75x 才空",
         "──────────────────"
     ]
-    for idx, s in enumerate(prime_list, 1):
+    for idx, s in enumerate(display_list, 1):
         tags = []
         if s.get("_is_surge_weak"):
             tags.append(f"爆量{s['_vol_ratio']:.2f}x")
@@ -444,7 +452,7 @@ def run_night_picks():
 
     lines.extend(sniper_lines)
     lines.append("──────────────────")
-    lines.append("💡 明日盤後將自動統計本批標的收黑K成功率")
+    lines.append(f"💡 明日盤後將以「全部 {len(prime_list)} 檔」推薦名單計算真實黑K勝率")
     if send_telegram("\n".join(lines)):
         state["last_night_chip_date"] = chip_date
         state["last_night_signature"] = curr_sig
@@ -490,15 +498,13 @@ def run_afternoon_verify():
             continue
         total_cnt += 1
         op, cp, chg_pct = p_info["o"], p_info["c"], p_info["chg"]
-        is_black_k = cp < op
-        if is_black_k:
+        if cp < op:
             black_k_cnt += 1
-            icon = "🖤 黑K"
+            icon = "🖤"
         else:
-            icon = "❤️ 紅/平"
+            icon = "❤️"
         detail_lines.append(
-            f"{icon} <b>{c} {n}</b> ({bs}分)\n"
-            f"   └ 收盤 <b>{cp:.2f}</b>｜漲跌幅 <b>{chg_pct:+.2f}%</b>（開 {op:.2f}）"
+            f"{icon} <b>{c} {n}</b>({bs}分) 收{cp:.2f} ({chg_pct:+.2f}%)"
         )
 
     if total_cnt == 0:
@@ -529,15 +535,15 @@ def run_afternoon_verify():
         verdict = f"⚠️ 未達標（{regime}門檻 {target_bar:.0f}%）｜超額勝率 <b>{alpha:+.1f}%</b>，可觀察參數是否微調！"
 
     msg = "\n".join([
-        "📊 <b>【盤後驗收｜打黑K首選成功率統計】</b>",
-        f"📅 驗證交易日：<code>{latest_date}</code>（名單基準：{target_pick_date}）",
-        f"📈 大盤表現：加權 <b>{taiex_chg:+.2f}%</b> ｜ 櫃買 <b>{tpex_chg:+.2f}%</b>",
+        "📊 <b>【盤後驗收｜全部推薦打黑K勝率】</b>",
+        f"📅 驗證日：<code>{latest_date}</code>（基準：{target_pick_date}｜全體 {total_cnt} 檔）",
+        f"📈 大盤：加權 <b>{taiex_chg:+.2f}%</b> ｜ 櫃買 <b>{tpex_chg:+.2f}%</b>",
         "──────────────────",
-        *detail_lines,
+        f"🎯 <b>黑K數 / 總數 ＝ {black_k_cnt} / {total_cnt} 檔</b>",
+        f"🏆 <b>當日黑K勝率：{win_rate}%</b>（全市場基準 {mkt_bk_rate}%）",
+        verdict,
         "──────────────────",
-        f"🎯 <b>總結：黑K數 / 標的數 ＝ {black_k_cnt} / {total_cnt} 檔</b>",
-        f"🏆 <b>當日黑K成功率：{win_rate}%</b>（全市場黑K基準 {mkt_bk_rate}%）",
-        verdict
+        *detail_lines
     ])
     if send_telegram(msg):
         state["last_verify_date"] = latest_date
