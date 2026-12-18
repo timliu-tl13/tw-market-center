@@ -29,6 +29,7 @@ ACCOUNT_EQUITY = 1_000_000   # 淨值 100 萬台幣
 BASE_RISK_PCT = 0.015        # 基準單筆風險 1.5% = 15,000 元
 TMF_POINT_VALUE = 10         # 微台指每點 10 元
 MAX_CONCURRENT_STOCKS = 3    # 全帳戶同時最多持有 3 檔個股
+MAX_DAILY_SHORTS = 2         # 單日 S1 放空訊號上限 2 檔，避免系統性軋空日集中踩雷
 
 # 正式上線 6 大精銳策略庫（S1 依最新五關認證降級為 B 級輕倉；S7 已升級 TXO 濾網為 AA/AAA）
 STRATEGY_CONFIG = {
@@ -439,7 +440,7 @@ def run_live_strategies():
             gap_pct = (open_p - prev_c) / prev_c * 100.0
 
             if sig["strat_id"] == "S1":
-                if not (0.5 <= gap_pct <= 5.5 and q["vr1"] <= 0.85):
+                if not (0.5 <= gap_pct <= 3.0 and q["vr1"] <= 0.85 and q["atr10_pct"] <= 6.0):
                     continue
 
             active_stock_codes.add(code)
@@ -619,7 +620,7 @@ def run_live_strategies():
     day_num = dt_latest.day
     is_bear_regime = (market_temp is None) or (market_temp <= 45)
 
-    # 3A. ① 打黑K v5.0（已依五關認證降級為 B 級輕倉 0.5% / 觀察）
+    # 3A. ① 打黑K v5.0（已依五關認證降級為 B 級輕倉 0.5% / 觀察；並加上 ATR10 <= 6.0% 波動過濾）
     if os.path.exists(DASHBOARD_DATA_PATH):
         try:
             with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
@@ -629,6 +630,8 @@ def run_live_strategies():
                     if s.get("isBlackKPrime") and not s.get("news_risk"):
                         base_s1_alloc = 100_000
                         r_row = stock_today.get(c, {})
+                        if r_row and float(r_row.get("atr10_pct", 0.0) or 0.0) > 6.0:
+                            continue
                         eff_s1_alloc, risk_tags = evaluate_stock_risk_tags(r_row, base_s1_alloc)
                         raw_candidates.append({
                             "strat_id": "S1", "strat_name": "① 隔日打黑K v5.0 [B降級]",
@@ -637,7 +640,7 @@ def run_live_strategies():
                             "direction": "放空", "hold_days": 1, "stop_pct": -4.0,
                             "alloc_ntd": eff_s1_alloc,
                             "signal_date": latest_date, "signal_close": float(s.get("p", 0)),
-                            "note": f"B級降倉({eff_s1_alloc/10000:.1f}萬｜近1年轉負觀察)｜明早09:15量縮≤0.85x且開高才空｜{risk_tags}"
+                            "note": f"B級降倉({eff_s1_alloc/10000:.1f}萬｜近1年轉負觀察)｜明早跳空0.5~3.0%、ATR10≤6.0%且量縮≤0.85x才空｜{risk_tags}"
                         })
         except Exception:
             pass
@@ -745,12 +748,13 @@ def run_live_strategies():
                 "note": f"AA級1.0%風險建議 {lots_s8}口微台｜純15分K收盤停損 {sl_s8:.0f}點(不掛盤中災難硬停)｜賺{tr_t8:.0f}回吐{tr_b8:.0f}停利"
             })
 
-    # 依夏普值優先權排序並去重
+    # 依夏普值優先權排序並去重（多頭受 MAX_CONCURRENT_STOCKS 限制；S1 放空受 MAX_DAILY_SHORTS 限制）
     raw_candidates.sort(key=lambda x: x["priority"], reverse=True)
     avail_slots = max(0, MAX_CONCURRENT_STOCKS - len(still_open))
     seen_codes = {p["code"] for p in still_open}
     selected_signals = []
     stock_added = 0
+    short_added = 0
 
     for cand in raw_candidates:
         if cand["asset"] == "futures":
@@ -760,6 +764,10 @@ def run_live_strategies():
                 continue
             if cand["direction"] == "做多" and stock_added >= avail_slots:
                 continue
+            if cand["direction"] == "放空":
+                if short_added >= MAX_DAILY_SHORTS:
+                    continue
+                short_added += 1
             seen_codes.add(cand["code"])
             if cand["direction"] == "做多":
                 stock_added += 1
