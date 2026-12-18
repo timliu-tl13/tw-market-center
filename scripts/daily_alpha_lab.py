@@ -828,7 +828,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
     all_dates = sorted(df["date"].unique().tolist())
 
     feedback_note = ""
-    for attempt in range(2):
+    for attempt in range(3):
         prompt = f"""
 {profile_text}
 
@@ -844,7 +844,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【基礎特徵欄位（嚴禁使用未列出的欄位名稱，例如 net_vol_ratio、month；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
+【基礎特徵欄位（嚴禁使用未列出的欄位名稱，如 net_vol_ratio、day、month、weekday；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
 - 價格漲跌：ret_1d, ret_3d, ret_5d, gap_pct, body_pct, range_pct, upper_shadow_pct, lower_shadow_pct
 - 均線乖離：bias_ma5, bias_ma20, bias_ma60
 - 量能倍數：vr1, vr5, vr20
@@ -874,6 +874,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 """
         idea = call_gemini_json(prompt)
         if not isinstance(idea, dict) or not idea.get("pandas_expr"):
+            print(f"  ↳ [個股實驗] 第 {attempt+1} 次回傳格式不正確")
             feedback_note = "⚠️ 上一次回傳格式不正確，請嚴格回傳包含 pandas_expr 的單一 JSON 物件。"
             continue
 
@@ -889,12 +890,14 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
             mask = safe_eval_condition(work_df, expr)
             trades = work_df[mask].copy()
             if len(trades) < 250:
+                print(f"  ↳ [個股實驗] 第 {attempt+1} 次樣本不足（{len(trades)} 筆 < 250）：{expr}")
                 feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 筆，未達至少 250 筆標準！請放寬門檻數值。"
                 continue
 
             ret_col = f"fwd_{hold_days}d_oc"
             trades = trades.dropna(subset=[ret_col]).sort_values(["date", "code"]).copy()
             if len(trades) < 250:
+                print(f"  ↳ [個股實驗] 第 {attempt+1} 次有效出場樣本不足（{len(trades)} 筆）")
                 feedback_note = "⚠️ 有效出場樣本不足 250 筆，請放寬條件。"
                 continue
 
@@ -962,8 +965,10 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 "lesson": deep_lesson
             }
         except Exception as e:
-            feedback_note = f"⚠️ 上一次特徵或條件執行錯誤（{e}），請確保 derived_features 語法正確且只引用基礎欄位。"
+            print(f"  ↳ [個股實驗] 第 {attempt+1} 次執行錯誤：{e}｜公式：{expr}")
+            feedback_note = f"⚠️ 上一次特徵或條件執行錯誤（{e}），請確保 derived_features 語法正確且只引用基礎欄位，嚴禁使用 day、month、weekday 等未定義欄位。"
 
+    print("⚠️ [個股實驗] 連續 3 次未產出有效策略，本日跳過。")
     return None
 
 
@@ -1000,7 +1005,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     extra_1m_fields = "\n- 早盤1分K微結構：orb30_pts, orb30_ret_pct" if use_intraday_1m else ""
 
     feedback_note = ""
-    for attempt in range(2):
+    for attempt in range(3):
         prompt = f"""
 {profile_text}
 {dir_override}
@@ -1015,7 +1020,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【基礎特徵欄位（嚴禁使用未列出的欄位名稱，例如 net_vol_ratio、month；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
+【基礎特徵欄位（嚴禁使用未列出的欄位名稱，如 net_vol_ratio、day、month、weekday；嚴禁在 derived_features 引用 next_open/next_close/fwd_）】：
 - 期貨價格動能：ret_1d, ret_3d, gap_pct, night_ret_pct, body_pts, body_pct, range_pts, range_pct, upper_shadow_pts, lower_shadow_pts, atr3_pts, atr20_pts, atr3_over_atr20, atr5_pct
 - 均線乖離與基差：bias_ma5, bias_ma20, basis_pct
 - 量能倍數：vr1, vr5
@@ -1045,6 +1050,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 """
         idea = call_gemini_json(prompt)
         if not isinstance(idea, dict) or not idea.get("pandas_expr"):
+            print(f"  ↳ [{role_desc}] 第 {attempt+1} 次回傳格式不正確")
             feedback_note = "⚠️ 上一次回傳格式不正確，請嚴格回傳包含 pandas_expr 的單一 JSON 物件。"
             continue
 
@@ -1061,12 +1067,14 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             mask = safe_eval_condition(work_df, expr)
             trades = work_df[mask].copy()
             if len(trades) < 120:
+                print(f"  ↳ [{role_desc}] 第 {attempt+1} 次樣本不足（{len(trades)} 次 < 120）：{expr}")
                 feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次，未達至少 120 次標準！請放寬門檻數值。"
                 continue
 
             pts_col = "intraday_0915_1330_pts" if use_intraday_1m else f"fwd_{hold_days}d_pts"
             trades = trades.dropna(subset=[pts_col]).sort_values("date").copy()
             if len(trades) < 120:
+                print(f"  ↳ [{role_desc}] 第 {attempt+1} 次有效出場樣本不足（{len(trades)} 次）")
                 feedback_note = "⚠️ 有效出場樣本不足 120 次，請放寬條件。"
                 continue
 
@@ -1141,8 +1149,10 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 "lesson": deep_lesson
             }
         except Exception as e:
-            feedback_note = f"⚠️ 上一次特徵或條件執行錯誤（{e}），請確保 derived_features 語法正確且只引用基礎欄位。"
+            print(f"  ↳ [{role_desc}] 第 {attempt+1} 次執行錯誤：{e}｜公式：{expr}")
+            feedback_note = f"⚠️ 上一次特徵或條件執行錯誤（{e}），請確保 derived_features 語法正確且只引用基礎欄位，嚴禁使用 day、month、weekday 等未定義欄位。"
 
+    print(f"⚠️ [{role_desc}] 連續 3 次未產出有效策略，本日跳過。")
     return None
 
 
@@ -1185,7 +1195,7 @@ def evolve_existing_production_strategy(
 
 請結合上述經典金融理論，提出 **1 個具體的濾網優化或出場改進條件**（可視需要於 `derived_features` 自創 1～2 個新特徵公式，並於 `pandas_expr` 中使用）。
 可用基礎欄位：{avail_fields}
-【重要限制】：只能使用上方明確列出的欄位名稱（或你在 derived_features 內自行定義的新名稱），嚴禁使用未定義欄位（如 net_vol_ratio、month 等）。
+【重要限制】：只能使用上方明確列出的欄位名稱（或你在 derived_features 內自行定義的新名稱），嚴禁使用未定義欄位（如 net_vol_ratio、day、month、weekday 等）。
 
 請嚴格輸出單一 JSON 物件：
 {{
@@ -1196,69 +1206,77 @@ def evolve_existing_production_strategy(
   "pandas_expr": "優化後的完整 Pandas 布林運算式"
 }}
 """
-    try:
-        idea = call_gemini_json(prompt)
-        if not isinstance(idea, dict) or not idea.get("pandas_expr"):
-            return None
-        new_expr = str(idea.get("pandas_expr", "")).strip()
-        derived_list = idea.get("derived_features", [])
-        work_df, applied_feats = apply_derived_features(df, derived_list, group_col=(None if is_fut else "code"))
-        mask = safe_eval_condition(work_df, new_expr)
-        hold_days = int(target.get("hold_days", 3 if is_fut else 5))
-        if hold_days not in (1, 3, 5):
-            hold_days = 3 if is_fut else 5
-        ret_col = f"fwd_{hold_days}d_pts" if is_fut else f"fwd_{hold_days}d_oc"
-        sub = work_df[mask].dropna(subset=[ret_col]).copy()
-        if len(sub) < 40:
-            return None
+    feedback_note = ""
+    for attempt in range(2):
+        try:
+            idea = call_gemini_json(prompt + (f"\n\n{feedback_note}" if feedback_note else ""))
+            if not isinstance(idea, dict) or not idea.get("pandas_expr"):
+                print(f"  ↳ [主力優化] 第 {attempt+1} 次回傳格式不正確")
+                feedback_note = "⚠️ 回傳格式不正確，請嚴格輸出單一 JSON 物件。"
+                continue
+            new_expr = str(idea.get("pandas_expr", "")).strip()
+            derived_list = idea.get("derived_features", [])
+            work_df, applied_feats = apply_derived_features(df, derived_list, group_col=(None if is_fut else "code"))
+            mask = safe_eval_condition(work_df, new_expr)
+            hold_days = int(target.get("hold_days", 3 if is_fut else 5))
+            if hold_days not in (1, 3, 5):
+                hold_days = 3 if is_fut else 5
+            ret_col = f"fwd_{hold_days}d_pts" if is_fut else f"fwd_{hold_days}d_oc"
+            sub = work_df[mask].dropna(subset=[ret_col]).copy()
+            if len(sub) < 40:
+                print(f"  ↳ [主力優化] 第 {attempt+1} 次樣本不足（{len(sub)} 筆 < 40）：{new_expr}")
+                feedback_note = f"⚠️ 上一次條件 `{new_expr}` 僅觸發 {len(sub)} 筆（至少需 40 筆），請適度放寬門檻。"
+                continue
 
-        is_short = target.get("direction") == "放空"
-        all_dates = sorted(df["date"].unique().tolist())
-        if is_fut:
-            dyn_sl = (sub["atr3_pts"] * 0.7).clip(lower=80.0, upper=600.0)
-            raw_pts = (-sub[ret_col] if is_short else sub[ret_col]) - 6.0
-            sub["net"] = np.maximum(raw_pts, -dyn_sl - 6.0)
-            s_series = sub.set_index("date")["net"]
-            mdd, worst, pf, sharpe, payoff = calc_risk_metrics(s_series, all_dates)
-            wr = round(float((sub["net"] > 0).mean() * 100), 1)
-            avg_v = round(float(sub["net"].mean()), 1)
-        else:
-            sub["net"] = ((-sub[ret_col] if is_short else sub[ret_col]) - 0.25).clip(lower=-4.5)
-            daily_s = sub.groupby("date")["net"].mean().sort_index()
-            mdd, worst, pf, sharpe, payoff = calc_risk_metrics(daily_s, all_dates)
-            wr = round(float((sub["net"] > 0).mean() * 100), 1)
-            avg_v = round(float(sub["net"].mean()), 2)
+            is_short = target.get("direction") == "放空"
+            all_dates = sorted(df["date"].unique().tolist())
+            if is_fut:
+                dyn_sl = (sub["atr3_pts"] * 0.7).clip(lower=80.0, upper=600.0)
+                raw_pts = (-sub[ret_col] if is_short else sub[ret_col]) - 6.0
+                sub["net"] = np.maximum(raw_pts, -dyn_sl - 6.0)
+                s_series = sub.set_index("date")["net"]
+                mdd, worst, pf, sharpe, payoff = calc_risk_metrics(s_series, all_dates)
+                wr = round(float((sub["net"] > 0).mean() * 100), 1)
+                avg_v = round(float(sub["net"].mean()), 1)
+            else:
+                sub["net"] = ((-sub[ret_col] if is_short else sub[ret_col]) - 0.25).clip(lower=-4.5)
+                daily_s = sub.groupby("date")["net"].mean().sort_index()
+                mdd, worst, pf, sharpe, payoff = calc_risk_metrics(daily_s, all_dates)
+                wr = round(float((sub["net"] > 0).mean() * 100), 1)
+                avg_v = round(float(sub["net"].mean()), 2)
 
-        return {
-            "date": today_str,
-            "type": target.get("type"),
-            "subtype": target.get("subtype", "主力進化優化"),
-            "version": "v-opt",
-            "family_id": target.get("family_id", target.get("name")),
-            "name": idea["opt_name"],
-            "direction": target.get("direction"),
-            "hold_days": hold_days,
-            "cited_theory": idea.get("opt_theory", ""),
-            "hypothesis": idea.get("opt_rationale", ""),
-            "condition_desc": f"基於【{target.get('name')}】新增濾網優化",
-            "delta_note": f"原版夏普 {target.get('sharpe')} ➔ 優化版夏普 {sharpe}｜勝率 {target.get('win_rate')}% ➔ {wr}%｜賺賠比 {target.get('payoff_ratio')}:1 ➔ {payoff}:1",
-            "derived_features": applied_feats,
-            "pandas_expr": new_expr,
-            "trades": int(len(sub)),
-            "win_rate": wr,
-            "payoff_ratio": payoff,
-            "avg_ret": avg_v,
-            "avg_pts": avg_v if is_fut else None,
-            "max_dd": int(round(mdd)) if is_fut else round(mdd, 1),
-            "profit_factor": pf,
-            "sharpe": sharpe,
-            "passed": sharpe > float(target.get("sharpe", 0)),
-            "tier": "passed" if sharpe > float(target.get("sharpe", 0)) else "review",
-            "lesson": f"【每日主力屍檢優化】針對「{target.get('name')}」套用「{idea.get('opt_theory')}」濾網後，夏普值由 {target.get('sharpe')} 變化為 {sharpe}，賺賠比由 {target.get('payoff_ratio')}:1 變化為 {payoff}:1。"
-        }
-    except Exception as e:
-        print(f"⚠️ 主力策略優化實驗跳過: {e}")
-        return None
+            return {
+                "date": today_str,
+                "type": target.get("type"),
+                "subtype": target.get("subtype", "主力進化優化"),
+                "version": "v-opt",
+                "family_id": target.get("family_id", target.get("name")),
+                "name": idea["opt_name"],
+                "direction": target.get("direction"),
+                "hold_days": hold_days,
+                "cited_theory": idea.get("opt_theory", ""),
+                "hypothesis": idea.get("opt_rationale", ""),
+                "condition_desc": f"基於【{target.get('name')}】新增濾網優化",
+                "delta_note": f"原版夏普 {target.get('sharpe')} ➔ 優化版夏普 {sharpe}｜勝率 {target.get('win_rate')}% ➔ {wr}%｜賺賠比 {target.get('payoff_ratio')}:1 ➔ {payoff}:1",
+                "derived_features": applied_feats,
+                "pandas_expr": new_expr,
+                "trades": int(len(sub)),
+                "win_rate": wr,
+                "payoff_ratio": payoff,
+                "avg_ret": avg_v,
+                "avg_pts": avg_v if is_fut else None,
+                "max_dd": int(round(mdd)) if is_fut else round(mdd, 1),
+                "profit_factor": pf,
+                "sharpe": sharpe,
+                "passed": sharpe > float(target.get("sharpe", 0)),
+                "tier": "passed" if sharpe > float(target.get("sharpe", 0)) else "review",
+                "lesson": f"【每日主力屍檢優化】針對「{target.get('name')}」套用「{idea.get('opt_theory')}」濾網後，夏普值由 {target.get('sharpe')} 變化為 {sharpe}，賺賠比由 {target.get('payoff_ratio')}:1 變化為 {payoff}:1。"
+            }
+        except Exception as e:
+            print(f"  ↳ [主力優化] 第 {attempt+1} 次失敗：{e}")
+            feedback_note = f"⚠️ 上一次公式執行錯誤（{e}）。嚴禁使用 day、month、weekday 等未定義欄位，只能使用上方列出的欄位名稱！"
+    print(f"⚠️ 主力策略優化實驗跳過（{target.get('name')} 連續 2 次失敗）")
+    return None
 
 
 def send_telegram_text(msg_text, label="日報"):
