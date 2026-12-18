@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-18 08:44",
+  "updated_at": "2026-12-18 22:15",
   "experiments": [
     {
       "type": "stock",
@@ -1851,6 +1851,41 @@
       "tier_label": "❌ 淘汰（1/5 達標）",
       "lesson": "實測慢速資本多頭策略，5年夏普僅0.52且MDD高達-50%，印證Duffie理論中資本流動具時滯性，在流動性踩踏時難以及時抽離。現貨多頭極易在此類系統性回撤受創，凸顯台指期不能依賴低賺賠比的多頭慣性。未來避險必須轉向空方不對稱微結構——捕捉外資誘多倒貨與多殺多停損潮，以動態ATR嚴控風險並拉開賺賠比至3:1，方能建構具防禦力的對沖Alpha。",
       "date": "2026-12-18"
+    },
+    {
+      "type": "stock",
+      "subtype": "個股短線/籌碼",
+      "years": 5,
+      "name": "高位脆弱性：資產拋售螺旋空",
+      "direction": "放空",
+      "hold_days": 3,
+      "cited_theory": "Shleifer & Vishny (1997) 套利限制與資產拋售螺旋",
+      "hypothesis": "偵測高檔區法人異常撤離與波動率加速的共振，利用機構清算引發的流動性負向螺旋捕捉急跌。",
+      "condition_desc": "股價接近近期高點但法人籌碼爆量流出，且波動顯著放大，利用隔日開盤誘多區間進場。",
+      "param_rationale": "dist_high20>-8鎖定高位脆弱區；inst_z20<-0.8確認法人異常拋售；vol_accel>1.1捕捉崩跌前夕的波動加速。",
+      "derived_features": [
+        "vol_accel_5d = range_pct.rolling(5).mean() / range_pct.rolling(20).mean().replace(0, np.nan)",
+        "inst_sum = foreign_lots + trust_lots",
+        "inst_z20 = (inst_sum - inst_sum.rolling(20).mean()) / inst_sum.rolling(20).std().replace(0, np.nan)"
+      ],
+      "robustness": "放寬/縮減20%(0.8x): 3770筆/勝率48.9%/均+0.14%；放大20%(1.2x): 777筆/勝率54.6%/均+0.50%",
+      "pandas_expr": "(dist_high20 >= -8.0) & (inst_z20 < -0.8) & (vol_accel_5d > 1.1) & (bias_ma20 > 0) & (next_gap_pct >= -1.0) & (next_gap_pct <= 1.5)",
+      "trades": 1984,
+      "active_days": 805,
+      "win_rate": 51.4,
+      "payoff_ratio": 1.23,
+      "avg_ret": 0.32,
+      "total_ret": 277.8,
+      "max_dd": 49.5,
+      "worst_trade": -5.0,
+      "profit_factor": 1.34,
+      "sharpe": 1.4,
+      "passed": false,
+      "tier": "review",
+      "score": 3,
+      "tier_label": "🔍 待評估／可深入（3/5 達標：PF≥1.30、夏普≥0.90、期望值與MDD達標）",
+      "lesson": "本策略驗證了 Shleifer & Vishny 的資產拋售螺旋理論，核心在於捕捉法人在高位撤離引發的流動性枯竭。實測發現，空方策略絕非多頭訊號的簡單反轉，高達 49.5% 的 MDD 揭示了套利限制下的市場摩擦。我們必須針對空頭特有的不對稱微結構，如 Gamma 效應與流動性斷層進行深化建模。唯有透過動態 ATR 鎖定波動率加速特徵，才能在急跌的非線性走勢中，真正實現高勝率與高賺賠比的對沖目標。",
+      "date": "2026-12-18"
     }
   ],
   "literature": [
@@ -2050,6 +2085,24 @@
       "title": "Vayanos & Woolley (2013) 基於流量的共動性",
       "core_insight": "機構因贖回壓力進行再平衡，導致資產價格偏離基本面，引發負向回饋與自我實現的流動性瀑布。",
       "tw_application": "偵測 ETF 權重調整與機構清算訊號，當多頭觸發技術性止損閾值時，台指期進場捕獲負向慣性。",
+      "date": "2026-12-18"
+    },
+    {
+      "title": "掠奪性交易理論 (Brunnermeier/Pedersen, 2005)",
+      "core_insight": "當已知大型交易者面臨融資追繳或強迫平倉時，參與者會先一步賣出以觸發連鎖停損，導致價格超跌與流動性崩潰。",
+      "tw_application": "監控台指期大台口數與散戶多單成本區，於關鍵支撐位破位時順勢加碼放空，捕捉「多殺多」崩跌段。",
+      "date": "2026-12-18"
+    },
+    {
+      "title": "Hasbrouck 交易資訊衝擊模型 (1991)",
+      "core_insight": "利用向量自我回歸區分永久與暫時性價格衝擊；當買方大額交易僅產生暫時性衝擊，暗示資訊不對稱下的買盤衰竭。",
+      "tw_application": "日盤高點出現大額買單但價格未能站穩（假突破），結合夜盤量價背離，建立高賺賠比的空方對沖部位。",
+      "date": "2026-12-18"
+    },
+    {
+      "title": "Nagel 流動性供給風險 (2012)",
+      "core_insight": "市場波動劇烈時，造市者因風險承受降低而撤出供給，導致流動性溢價飆升，資產價格易出現不對稱性的斷崖式下殺。",
+      "tw_application": "監控台指期買賣價差與五檔深度，在波動率跳升且深度萎縮時，利用「流動性空洞」進行右側順勢放空。",
       "date": "2026-12-18"
     }
   ]
