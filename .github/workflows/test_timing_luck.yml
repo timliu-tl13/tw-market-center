@@ -1,0 +1,25 @@
+name: Test Timing Luck (20 Offsets)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  timing_luck:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pandas numpy pyarrow scipy requests lightgbm scikit-learn
+
+      - name: Run 20-offset Timing Luck stress test
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python scripts/test_timing_luck_20offsets.py
