@@ -1,0 +1,73 @@
+{
+  "retrain_date": "2026-12-17",
+  "retrain_month": "2026-12",
+  "train_end_date": "2026-11-19",
+  "train_samples": 106191,
+  "active_factors": [
+    "pos_60d_range",
+    "ret_std_40d",
+    "up_dn_vol_ratio_20d",
+    "ret_std_20d",
+    "bias_ma60",
+    "mom_60d",
+    "f_5d_ratio",
+    "vol_compress_10_60",
+    "f_20d_ratio"
+  ],
+  "selected_factors": [
+    {
+      "factor": "pos_60d_range",
+      "ic": 0.0454,
+      "icir": 0.256,
+      "abs_icir": 0.256
+    },
+    {
+      "factor": "ret_std_40d",
+      "ic": 0.0635,
+      "icir": 0.253,
+      "abs_icir": 0.253
+    },
+    {
+      "factor": "up_dn_vol_ratio_20d",
+      "ic": 0.0376,
+      "icir": 0.24,
+      "abs_icir": 0.24
+    },
+    {
+      "factor": "ret_std_20d",
+      "ic": 0.0548,
+      "icir": 0.225,
+      "abs_icir": 0.225
+    },
+    {
+      "factor": "bias_ma60",
+      "ic": 0.0434,
+      "icir": 0.22,
+      "abs_icir": 0.22
+    },
+    {
+      "factor": "mom_60d",
+      "ic": 0.0418,
+      "icir": 0.214,
+      "abs_icir": 0.214
+    },
+    {
+      "factor": "f_5d_ratio",
+      "ic": 0.0291,
+      "icir": 0.212,
+      "abs_icir": 0.212
+    },
+    {
+      "factor": "vol_compress_10_60",
+      "ic": 0.0297,
+      "icir": 0.212,
+      "abs_icir": 0.212
+    },
+    {
+      "factor": "f_20d_ratio",
+      "ic": 0.0249,
+      "icir": 0.203,
+      "abs_icir": 0.203
+    }
+  ]
+}
