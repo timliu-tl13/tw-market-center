@@ -101,12 +101,24 @@ def load_history():
     return {"updated_at": "", "experiments": [], "literature": []}
 
 
+def _json_default(obj):
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
 def save_encrypted_vault(history_data):
     if not ALPHA_LAB_PASSWORD:
         print("⚠️ 未設定 ALPHA_LAB_PASSWORD，跳過加密金庫輸出。")
         return
 
-    raw_bytes = json.dumps(history_data, ensure_ascii=False).encode("utf-8")
+    raw_bytes = json.dumps(history_data, ensure_ascii=False, default=_json_default).encode("utf-8")
     salt = os.urandom(16)
     iv = os.urandom(12)
     iterations = 150000
@@ -141,7 +153,7 @@ def save_encrypted_vault(history_data):
 def save_history(history_data):
     os.makedirs(os.path.dirname(INTERNAL_HISTORY_PATH), exist_ok=True)
     with open(INTERNAL_HISTORY_PATH, "w", encoding="utf-8") as f:
-        json.dump(history_data, f, ensure_ascii=False, indent=2)
+        json.dump(history_data, f, ensure_ascii=False, indent=2, default=_json_default)
     save_encrypted_vault(history_data)
 
 
