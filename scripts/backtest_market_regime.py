@@ -24,6 +24,15 @@ DIM_NAMES = {
     "8_option_pc_margin": "選擇權P/C+融資"
 }
 
+REGIME_TIERS = [
+    (81, 100, "81~100分｜🟢強力做多",        180, "🟢 強力做多（多單滿水位、禁止逆勢放空）"),
+    (66,  80, "66~80分｜🟡偏多輪動",         120, "🟡 偏多輪動（順勢偏多、逢回布局）"),
+    (46,  65, "46~65分｜⚪中性震盪",          50, "⚪ 中性震盪（多空雙向、嚴控筆數）"),
+    (31,  45, "31~45分｜🟠偏弱警戒",           0, "🟠 偏弱警戒（降倉觀望、輕倉短空）"),
+    (11,  30, "11~30分｜🔴悲觀偏空",         -80, "🔴 悲觀偏空（空單主攻、多單退場）"),
+    ( 0,  10, "0~10分｜🟣過度悲觀(醞釀反彈)",  20, "🟣 過度悲觀（停止追空、留意右側止跌反彈）"),
+]
+
 
 def sfloat(v, default=0.0):
     try:
@@ -142,27 +151,24 @@ def calc_data_driven_weights(train_df, dim_cols, shrinkage=0.30):
     return int_w, ic_stats
 
 
+def _match_tier(temp):
+    t = max(0, min(100, int(round(float(temp)))))
+    for lo, hi, lbl, exp_pct, cmd in REGIME_TIERS:
+        if lo <= t <= hi:
+            return lbl, exp_pct, cmd
+    return REGIME_TIERS[2][2], REGIME_TIERS[2][3], REGIME_TIERS[2][4]
+
+
 def calc_target_exposure(temp):
-    """純 0~100 溫度線性映射為 -100% ~ +200% 總曝險"""
-    t = max(0.0, min(100.0, float(temp)))
-    return int(round(-100.0 + (t / 100.0) * 300.0))
+    return _match_tier(temp)[1]
 
 
 def classify_temp(temp):
-    if temp >= 66:
-        return "66~100分｜🟢偏多主攻盤"
-    elif temp >= 35:
-        return "35~65分｜🟠震盪分歧盤"
-    else:
-        return "0~34分｜🔴偏空警戒盤"
+    return _match_tier(temp)[0]
 
 
 def get_action_cmd(temp):
-    if temp >= 66:
-        return "🟢 偏多主攻（多單滿水位、空單降級）"
-    elif temp >= 35:
-        return "🟠 震盪分歧（多空雙向、嚴控筆數）"
-    return "🔴 偏空警戒（空單主攻、多單降級；極端超跌注意反彈）"
+    return _match_tier(temp)[2]
 
 
 def run_market_regime_backtest():
@@ -170,7 +176,7 @@ def run_market_regime_backtest():
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=1900)).strftime("%Y-%m-%d")
 
-    print("🚀 啟動【純 0–100 市場溫度計（回測 IC 自動加權｜-100%~+200% 曝險）5 年量化引擎】...")
+    print("🚀 啟動【純 0–100 市場溫度計（回測 IC 自動權重｜6 段非線性曝險）5 年量化引擎】...")
 
     # 1. 加權指數 (TAIEX) & 櫃買指數 (TPEx)
     taiex = fetch_fm("TaiwanStockPrice", data_id="TAIEX", start_date=start_str, end_date=end_str)
@@ -374,16 +380,12 @@ def run_market_regime_backtest():
     test_df["temperature"] = apply_temp(test_df)
     test_df["regime_label"] = test_df["temperature"].apply(classify_temp)
 
-    # 彙整純 0-100 三段區間（全樣本 + 樣本外勝率）
-    bucket_meta = [
-        ("66~100分｜🟢偏多主攻盤", "+98% ~ +200%"),
-        ("35~65分｜🟠震盪分歧盤", "+5% ~ +95%"),
-        ("0~34分｜🔴偏空警戒盤", "-100% ~ +2%"),
-    ]
+    # 彙整純 0-100 六段非線性區間（全樣本 + 樣本外勝率）
+    bucket_meta = [(lbl, f"{exp_pct:+}%") for _, _, lbl, exp_pct, _ in REGIME_TIERS]
 
     summary_rows = []
     report_lines = [
-        f"🌡️ <b>【純 0–100 市場溫度計（回測 IC 自動權重）5 年報告】</b>（{end_str}）",
+        f"🌡️ <b>【純 0–100 市場溫度計（IC 自動權重｜6 段非線性曝險）】</b>（{end_str}）",
         f"📊 樣本：{valid['date'].iloc[0]} ~ {valid['date'].iloc[-1]}（共 {len(valid)} 日｜前70%定權重・後30%盲測）",
         "━━━━━━━━━━━━━━━━━━",
         "<b>⚖️ 各維度回測權重（IC 平滑加權，總和 100 分）</b>"
@@ -399,6 +401,7 @@ def run_market_regime_backtest():
         sub = valid[valid["regime_label"] == lbl]
         sub_oos = test_df[test_df["regime_label"] == lbl]
         if sub.empty:
+            report_lines.append(f"<b>{lbl}</b>（目標曝險 <b>{exp_rng}</b>）：樣本 0 日")
             continue
         cnt = len(sub)
         wr5 = round((sub["fwd_5d"] > 0).mean() * 100, 1)
@@ -424,7 +427,7 @@ def run_market_regime_backtest():
         })
         oos_txt = f"｜盲測T+20 {oos_wr20}% ({oos_avg20:+.2f}%)" if oos_wr20 is not None else ""
         report_lines.extend([
-            f"<b>{lbl}</b>（曝險 <b>{exp_rng}</b>）",
+            f"<b>{lbl}</b>（目標曝險 <b>{exp_rng}</b>）",
             f"   ├ {cnt} 日｜T+5 勝率 <b>{wr5}%</b>（{avg5:+.2f}%）",
             f"   └ T+20 勝率 <b>{wr20}%</b>（<b>{avg20:+.2f}%</b>）{oos_txt}"
         ])
@@ -467,8 +470,8 @@ def run_market_regime_backtest():
         txo_line = "｜".join(x for x in [vix_txt, pc_txt] if x)
         if txo_line:
             report_lines.append(f"📈 TXO 情緒輔助：{txo_line}")
-    if latest_temp < 35:
-        report_lines.append("⚠️ <i>註：極端低溫常落入超跌反彈區，淨空單建議搭配 VIX 上升確認。</i>")
+    if latest_temp <= 10:
+        report_lines.append("⚠️ <i>註：過度悲觀區（0~10分）常落入超跌反彈區，已自動切換為停止追空、留意右側止跌。</i>")
 
     os.makedirs(os.path.dirname(OUT_JSON_PATH), exist_ok=True)
     with open(OUT_JSON_PATH, "w", encoding="utf-8") as f:
