@@ -1,11 +1,18 @@
 {
-  "updated_at": "2026-12-17 23:18",
+  "updated_at": "2026-12-18 10:36",
   "latest": {
     "date": "2026-12-17",
     "score": 9,
     "max_score": 16,
+    "temperature": 56,
     "label": "9~12分｜🟡健康多頭輪動盤",
-    "target_exposure_pct": 110,
+    "target_exposure_pct": 69,
+    "action_cmd": "🟠 震盪分歧（多空雙向、嚴控筆數）",
+    "txo": {
+      "txo_vix": 37.58,
+      "txo_vix_chg": -4.81,
+      "txo_pc_bias20": 0.77
+    },
     "breakdown": {
       "1_taiex_trend": 0,
       "2_tpex_trend": 1,
@@ -20,39 +27,47 @@
   "backtest_table": [
     {
       "regime": "13~16分｜🟢強勢共振主升段",
-      "days": 240,
-      "target_exposure_pct": 160,
-      "win_rate_5d": 61.7,
-      "avg_ret_5d": 0.65,
+      "temperature_range": "81~100",
+      "exposure_range": "+144% ~ +200%",
+      "target_exposure_pct": 152,
+      "days": 237,
+      "win_rate_5d": 62.0,
+      "avg_ret_5d": 0.66,
       "win_rate_20d": 69.6,
       "avg_ret_20d": 2.35
     },
     {
       "regime": "9~12分｜🟡健康多頭輪動盤",
-      "days": 518,
-      "target_exposure_pct": 110,
-      "win_rate_5d": 59.7,
+      "temperature_range": "56~75",
+      "exposure_range": "+69% ~ +125%",
+      "target_exposure_pct": 103,
+      "days": 521,
+      "win_rate_5d": 59.5,
       "avg_ret_5d": 0.57,
-      "win_rate_20d": 62.2,
-      "avg_ret_20d": 1.72
+      "win_rate_20d": 62.4,
+      "avg_ret_20d": 1.74
     },
     {
       "regime": "5~8分｜🟠分歧警戒/拉積盤",
+      "temperature_range": "31~50",
+      "exposure_range": "-6% ~ +50%",
+      "target_exposure_pct": 17,
       "days": 350,
-      "target_exposure_pct": 75,
-      "win_rate_5d": 51.4,
-      "avg_ret_5d": -0.13,
+      "win_rate_5d": 51.1,
+      "avg_ret_5d": -0.15,
       "win_rate_20d": 55.1,
-      "avg_ret_20d": 0.42
+      "avg_ret_20d": 0.41
     },
     {
       "regime": "0~4分｜🔴系統性空頭防禦期",
-      "days": 78,
-      "target_exposure_pct": 45,
-      "win_rate_5d": 57.7,
-      "avg_ret_5d": 0.29,
-      "win_rate_20d": 62.8,
-      "avg_ret_20d": 2.04
+      "temperature_range": "0~25",
+      "exposure_range": "-100% ~ -25%",
+      "target_exposure_pct": -30,
+      "days": 77,
+      "win_rate_5d": 58.4,
+      "avg_ret_5d": 0.32,
+      "win_rate_20d": 62.3,
+      "avg_ret_20d": 2.03
     }
   ]
 }
