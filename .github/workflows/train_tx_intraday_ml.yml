@@ -1,0 +1,25 @@
+name: Train TX Intraday 30m ML
+
+on:
+  workflow_dispatch:
+
+jobs:
+  train_tx_intraday:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pandas numpy pyarrow requests lightgbm scikit-learn
+
+      - name: Run TX 1m -> 30m intraday ML walk-forward
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python scripts/train_tx_intraday_ml.py
