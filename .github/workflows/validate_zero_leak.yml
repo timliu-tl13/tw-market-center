@@ -1,0 +1,25 @@
+name: Validate Zero-Leak Factors (IS -> OOS)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  validate_zero_leak:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install pandas numpy pyarrow scipy requests lightgbm scikit-learn
+
+      - name: Run Zero-Lookahead Factor Selection & Blind Test
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python scripts/validate_zero_leak_factors.py
