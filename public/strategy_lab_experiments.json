@@ -1,0 +1,128 @@
+{
+  "updated_at": "2026-12-18",
+  "title": "量化策略實驗室（ML 驗證總覽）",
+  "experiments": [
+    {
+      "id": "tx_swing_daily",
+      "name": "台指期日線波段",
+      "category": "期貨",
+      "status": "archived",
+      "verdict": "無穩定優勢",
+      "summary": "單一標的樣本少、雜訊高，價量與趨勢訊號缺乏足夠穩定的預測力。"
+    },
+    {
+      "id": "tx_intraday_1m",
+      "name": "台指期 1 分 K 日內當沖",
+      "category": "期貨",
+      "status": "archived",
+      "verdict": "扣成本後無 Alpha",
+      "summary": "短線微結構雜訊遠大於訊號，扣除手續費與滑價後不具備穩定正期望值。"
+    },
+    {
+      "id": "black_k_ml_filter",
+      "name": "黑 K 型態 ML 過濾",
+      "category": "型態",
+      "status": "removed",
+      "verdict": "失效已移除",
+      "summary": "單純 K 棒型態與上下影線不對稱在統計上幾乎無預測力，已自正式腳本移除。"
+    },
+    {
+      "id": "stock_t20_lgb_v2",
+      "name": "個股 T+20 LightGBM v2.0（27 特徵）",
+      "category": "個股波段",
+      "status": "completed",
+      "oos_range": "2024-07-01 ~ 2026-11-19",
+      "samples": 53828,
+      "cost_pct": 0.5,
+      "metrics": {
+        "auc": 0.537,
+        "q4_minus_q1_pct": 3.53,
+        "raw_top5": { "tot_ret_pct": 207.7, "cagr_pct": 62.9, "mdd_pct": -45.3, "wr_pct": 65.5, "sharpe": 1.15 },
+        "atr_le_6": { "tot_ret_pct": 166.3, "cagr_pct": 53.0, "mdd_pct": -33.2, "wr_pct": 58.6, "sharpe": 1.20 },
+        "benchmark_gross": { "tot_ret_pct": 121.8, "cagr_pct": 41.4, "mdd_pct": -26.0, "wr_pct": 62.1, "sharpe": 1.21 }
+      },
+      "verdict": "高波動具超額報酬，ATR≤6% 可收斂回撤"
+    },
+    {
+      "id": "stock_t20_lgb_v3_risk",
+      "name": "個股 T+20 v3.0 風控規則壓力測試",
+      "category": "風控驗證",
+      "status": "completed",
+      "metrics": {
+        "regime_scaling_ma60": { "tot_ret_pct": 116.5, "cagr_pct": 39.9, "mdd_pct": -35.6, "sharpe": 0.99 },
+        "regime_plus_hard_sl_8": { "tot_ret_pct": 64.9, "cagr_pct": 24.3, "mdd_pct": -23.6, "sharpe": 0.79, "sl_trigger_rate_pct": 51.7 }
+      },
+      "verdict": "低溫空手錯過反彈，-8% 停損太緊洗出場（皆不採用）"
+    },
+    {
+      "id": "factor_mining_39",
+      "name": "39 個候選因子 Rank IC 挖掘（5 年）",
+      "category": "因子研究",
+      "status": "completed",
+      "range": "2021-11-11 ~ 2026-11-19",
+      "top_consistent_factors": [
+        { "factor": "pos_60d_range", "ic": 0.045, "icir": 0.26 },
+        { "factor": "ret_std_40d", "ic": 0.064, "icir": 0.25 },
+        { "factor": "ret_std_20d", "ic": 0.055, "icir": 0.23 },
+        { "factor": "bias_ma60", "ic": 0.043, "icir": 0.22 },
+        { "factor": "mom_60d", "ic": 0.042, "icir": 0.21 },
+        { "factor": "f_5d_ratio", "ic": 0.029, "icir": 0.21 },
+        { "factor": "vol_compress_10_60", "ic": 0.030, "icir": 0.21 },
+        { "factor": "f_20d_ratio", "ic": 0.025, "icir": 0.20 },
+        { "factor": "trust_minus_foreign_20d", "ic": -0.023, "icir": -0.20 }
+      ],
+      "myths_eliminated": ["sh_asym_10d", "mom_accel_5_20", "amihud_20d", "ret_skew_20d", "ret_skew_40d"]
+    },
+    {
+      "id": "showdown_with_bias",
+      "name": "對決（含全樣本挑因子偏誤）",
+      "category": "對照組",
+      "status": "completed",
+      "metrics": {
+        "linear_raw": { "auc": 0.552, "q4_minus_q1_pct": 5.39, "tot_ret_pct": 329.4, "cagr_pct": 88.4, "mdd_pct": -35.1, "sharpe": 1.31 },
+        "lgb_raw": { "auc": 0.532, "q4_minus_q1_pct": 4.09, "tot_ret_pct": 98.5, "cagr_pct": 34.7, "mdd_pct": -33.1, "sharpe": 0.78 }
+      },
+      "verdict": "僅作偏誤警示，不作為最終依據"
+    },
+    {
+      "id": "zero_leak_validation",
+      "name": "零偷看嚴格盲測（IS→OOS）",
+      "category": "嚴格驗證",
+      "status": "completed",
+      "is_range": "2021-11-11 ~ 2024-05-20",
+      "embargo": "2024-05-20 ~ 2024-07-01",
+      "oos_range": "2024-07-01 ~ 2026-11-19",
+      "metrics": {
+        "linear_raw": { "auc": 0.522, "q4_minus_q1_pct": 3.23, "tot_ret_pct": 205.0, "cagr_pct": 62.3, "mdd_pct": -49.5, "sharpe": 1.09 },
+        "linear_atr_le_6": { "tot_ret_pct": 98.2, "cagr_pct": 34.6, "mdd_pct": -36.9, "sharpe": 0.85 },
+        "lgb_raw": { "auc": 0.537, "q4_minus_q1_pct": 4.45, "tot_ret_pct": 306.9, "cagr_pct": 84.0, "mdd_pct": -40.4, "sharpe": 1.33 },
+        "benchmark_gross": { "tot_ret_pct": 121.9, "cagr_pct": 41.4, "mdd_pct": -26.0, "sharpe": 1.21 }
+      },
+      "verdict": "滾動重訓 LightGBM 勝過固定權重線性打分"
+    },
+    {
+      "id": "timing_luck_20offsets",
+      "name": "20 種換股起點 Timing Luck 壓力測試",
+      "category": "嚴格驗證",
+      "status": "live",
+      "oos_range": "2024-07-01 ~ 2026-11-19",
+      "metrics": {
+        "beat_benchmark_cagr": "18/20",
+        "beat_benchmark_sharpe": "10/20",
+        "lgb_cagr_median_pct": 80.3,
+        "lgb_cagr_mean_pct": 81.8,
+        "lgb_cagr_min_pct": 37.5,
+        "lgb_cagr_max_pct": 143.6,
+        "lgb_mdd_median_pct": -38.0,
+        "lgb_mdd_worst_pct": -45.6,
+        "lgb_sharpe_median": 1.38,
+        "lgb_sharpe_min": 0.84,
+        "lgb_sharpe_max": 1.94,
+        "benchmark_gross_cagr_median_pct": 49.2,
+        "benchmark_gross_mdd_median_pct": -21.2,
+        "benchmark_gross_sharpe_median": 1.51
+      },
+      "verdict": "排除起點運氣，確認為高報酬/高回撤攻擊型雷達（已上線）"
+    }
+  ]
+}
