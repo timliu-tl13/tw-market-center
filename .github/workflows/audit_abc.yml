@@ -1,0 +1,26 @@
+name: Audit ABC Strategies (4-Gate Stress Test)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  audit_abc:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests pandas numpy urllib3 pyarrow fastparquet cryptography
+
+      - name: Run 4-Gate Audit on A, B, C
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: PYTHONPATH=scripts python -u scripts/audit_abc_strategies.py
