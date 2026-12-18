@@ -1503,9 +1503,81 @@ def run_daily():
         )
 
 
+def run_weekly():
+    """每週六 09:00 彙整過去 7 天的策略研發實驗與主力優化結果，發送 1 則精選週報"""
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    cutoff_str = (now_tw - timedelta(days=7)).strftime("%Y-%m-%d")
+
+    history = load_history()
+    exps = history.get("experiments", [])
+    lits = history.get("literature", [])
+
+    week_exps = [x for x in exps if str(x.get("date", "")) >= cutoff_str]
+    week_lits = [x for x in lits if str(x.get("date", "")) >= cutoff_str]
+
+    new_exps = [x for x in week_exps if x.get("version") != "v-opt"]
+    opt_exps = [x for x in week_exps if x.get("version") == "v-opt"]
+
+    passed_list = [x for x in new_exps if x.get("tier") == "passed"]
+    review_list = [x for x in new_exps if x.get("tier") == "review"]
+    rejected_cnt = sum(1 for x in new_exps if x.get("tier") == "rejected")
+    opt_improved = [x for x in opt_exps if x.get("passed")]
+
+    def _sort_key(x):
+        return (int(x.get("score", 0)), float(x.get("sharpe", 0) or 0))
+
+    top_picks = sorted(passed_list + review_list, key=_sort_key, reverse=True)[:8]
+
+    lines = [
+        f"🏆 <b>【AI 策略研發實驗室・每週精選週報】</b>",
+        f"📅 統計區間：<code>{cutoff_str}</code> ～ <code>{today_str}</code>",
+        "━━━━━━━━━━━━━━━━━━",
+        f"📊 <b>本週研發總覽</b>",
+        f"• 新測試策略：<b>{len(new_exps)}</b> 組（✅ 達標 <b>{len(passed_list)}</b>｜🔍 待評估 <b>{len(review_list)}</b>｜❌ 淘汰 {rejected_cnt}）",
+        f"• 主力屍檢優化：<b>{len(opt_exps)}</b> 組（夏普勝過原版：<b>{len(opt_improved)}</b> 組）",
+        f"• 新研讀經典理論：<b>{len(week_lits)}</b> 篇",
+    ]
+
+    if top_picks:
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        lines.append("<b>🌟 本週精選潛力策略（Top 依達標數／夏普排序）</b>")
+        for idx, s in enumerate(top_picks, 1):
+            is_fut = s.get("type") == "futures"
+            avg_txt = f"均 {s.get('avg_pts', 0):+.1f} 點" if is_fut else f"均 {s.get('avg_ret', 0):+.2f}%"
+            icon = "✅" if s.get("tier") == "passed" else "🔍"
+            lines.append(
+                f"{idx}. {icon} <b>{s.get('name', '')}</b>（{s.get('subtype', '')}・{s.get('direction', '')}）\n"
+                f"   └ {s.get('trades', 0)}筆｜勝率 <b>{s.get('win_rate', 0)}%</b>｜賺賠比 <b>{s.get('payoff_ratio', '-')}:1</b>｜夏普 <b>{s.get('sharpe', 0)}</b>｜{avg_txt}"
+            )
+    else:
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        lines.append("ℹ️ 本週暫無達標或待評估的新策略，已全數紀錄供後續因子避雷。")
+
+    if opt_improved:
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        lines.append("<b>🧬 本週主力策略成功進化（夏普提升）</b>")
+        for idx, o in enumerate(opt_improved, 1):
+            lines.append(
+                f"{idx}. <b>{o.get('name', '')}</b>\n"
+                f"   └ {o.get('delta_note', '')}"
+            )
+
+    if week_lits:
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        lines.append("<b>📖 本週新增經典理論清單</b>")
+        for item in week_lits[-10:]:
+            lines.append(f"• {item.get('title', '')}")
+
+    send_telegram_text("\n".join(lines), label="每週精選週報")
+    print(f"📊 週報統計完成（{cutoff_str} ~ {today_str}）：新策略 {len(new_exps)}、優化 {len(opt_exps)}、文獻 {len(week_lits)}")
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "daily"
     if mode == "encrypt_only":
         save_history(load_history())
+    elif mode == "weekly":
+        run_weekly()
     else:
         run_daily()
