@@ -9,18 +9,30 @@ from daily_alpha_lab import sfloat, fetch_finmind
 
 TXO_RAW_CACHE_PATH = "data/txo_daily_raw_5y.parquet"
 TXO_CACHE_PATH = "data/txo_features_5y.parquet"
+FINMIND_VIX_START_DATE = "2026-03-01"
 
 
-def fetch_txo_vix(start_date, end_date):
-    """抓取臺指選擇權波動率指數（TaiwanOptionVix，僅限 backer/sponsor 會員）"""
-    df = fetch_finmind("TaiwanOptionVix", start_date=start_date, end_date=end_date)
+def _extract_daily_vix_from_chunk(df):
+    """從 TaiwanOptionVix 單批資料（可能為分鐘級）提取每日日盤 13:45 收盤 VIX"""
     if df.empty or "date" not in df.columns:
-        print("⚠️ 未取得 TaiwanOptionVix 資料（可能是權限不足或區間無資料），將跳過 VIX 欄位。")
         return pd.DataFrame(columns=["date", "txo_vix"])
 
-    candidate_cols = [c for c in df.columns if c != "date"]
+    work = df.copy()
+    work["date"] = work["date"].astype(str).str.slice(0, 10)
+
+    if "time" in work.columns:
+        work["t_str"] = work["time"].astype(str).str.strip().str.slice(0, 8)
+        day_only = work[(work["t_str"] >= "08:45") & (work["t_str"] <= "13:45:59")].copy()
+        if not day_only.empty:
+            work = day_only
+        work = work.sort_values(["date", "t_str"])
+    else:
+        work = work.sort_values("date")
+
+    ignore_cols = {"date", "time", "t_str", "data_id", "option_id", "trading_session"}
+    candidate_cols = [c for c in work.columns if c not in ignore_cols]
     val_col = None
-    for preferred in ["close", "vix", "value", "price", "index"]:
+    for preferred in ["close", "vix", "tail", "value", "price", "index"]:
         if preferred in candidate_cols:
             val_col = preferred
             break
@@ -30,15 +42,42 @@ def fetch_txo_vix(start_date, end_date):
     if val_col is None:
         return pd.DataFrame(columns=["date", "txo_vix"])
 
-    out = df[["date", val_col]].copy()
-    out["date"] = out["date"].astype(str).str.slice(0, 10)
-    out["txo_vix"] = out[val_col].apply(sfloat)
-    out = out[out["txo_vix"] > 0].drop_duplicates("date", keep="last").sort_values("date")
-    return out[["date", "txo_vix"]].reset_index(drop=True)
+    work["txo_vix"] = work[val_col].apply(sfloat)
+    work = work[work["txo_vix"] > 0].drop_duplicates("date", keep="last").sort_values("date")
+    return work[["date", "txo_vix"]].reset_index(drop=True)
+
+
+def fetch_txo_vix(start_date, end_date, chunk_days=30):
+    """分批抓取臺指選擇權波動率指數（FinMind TaiwanOptionVix 資料起點為 2026-03-01）"""
+    eff_start = max(str(start_date), FINMIND_VIX_START_DATE)
+    if eff_start > str(end_date):
+        return pd.DataFrame(columns=["date", "txo_vix"])
+
+    dt_cur = datetime.strptime(eff_start, "%Y-%m-%d")
+    dt_end = datetime.strptime(str(end_date), "%Y-%m-%d")
+    chunks = []
+
+    while dt_cur <= dt_end:
+        dt_next = min(dt_cur + timedelta(days=chunk_days - 1), dt_end)
+        s_i = dt_cur.strftime("%Y-%m-%d")
+        e_i = dt_next.strftime("%Y-%m-%d")
+        raw_vix = fetch_finmind("TaiwanOptionVix", start_date=s_i, end_date=e_i)
+        if not raw_vix.empty:
+            parsed = _extract_daily_vix_from_chunk(raw_vix)
+            if not parsed.empty:
+                chunks.append(parsed)
+        dt_cur = dt_next + timedelta(days=1)
+
+    if not chunks:
+        print(f"⚠️ 未取得 {eff_start} ~ {end_date} 之 TaiwanOptionVix 資料（權限或區間無資料）。")
+        return pd.DataFrame(columns=["date", "txo_vix"])
+
+    out = pd.concat(chunks, ignore_index=True).drop_duplicates("date", keep="last").sort_values("date")
+    return out.reset_index(drop=True)
 
 
 def clean_txo_daily_raw(raw_df):
-    """清理並精簡 TaiwanOptionDaily 原始履約價明細（保留日盤有效合約，供未來離線算 Greeks/GEX）"""
+    """清理並精簡 TaiwanOptionDaily 原始履約價明細（保留日盤有效合約，供離線算 Greeks/GEX）"""
     if raw_df.empty:
         return pd.DataFrame()
 
@@ -168,39 +207,50 @@ def build_txo_features_cache(start_date=None, end_date=None, chunk_days=60):
         merged_raw.to_parquet(TXO_RAW_CACHE_PATH, index=False, compression="snappy")
         print(f"✅ TXO 原始明細快取已更新：{TXO_RAW_CACHE_PATH}（共 {len(merged_raw):,} 筆，區間 {merged_raw['date'].min()} ~ {merged_raw['date'].max()}）")
 
-    # 2. 增量合併並儲存每日彙總特徵表
+    # 2. 增量合併每日 OI 特徵表
     new_oi = pd.concat(oi_chunks, ignore_index=True) if oi_chunks else pd.DataFrame()
-    vix_df = fetch_txo_vix(fetch_start, end_str)
-
-    if not new_oi.empty and not vix_df.empty:
-        new_merged = new_oi.merge(vix_df, on="date", how="left")
-    elif not new_oi.empty:
-        new_merged = new_oi.copy()
-        new_merged["txo_vix"] = np.nan
-    elif not vix_df.empty:
-        new_merged = vix_df.copy()
-    else:
-        new_merged = pd.DataFrame()
-
-    if not cached_feat.empty and not new_merged.empty:
-        merged = pd.concat([cached_feat, new_merged], ignore_index=True)
+    if not cached_feat.empty and not new_oi.empty:
+        # 保留舊快取既有的 txo_vix 欄位以便後續增量更新
+        old_vix_map = (
+            cached_feat.dropna(subset=["txo_vix"]).set_index("date")["txo_vix"].to_dict()
+            if "txo_vix" in cached_feat.columns else {}
+        )
+        base_cols = ["date", "txo_call_oi", "txo_put_oi", "txo_pc_ratio", "txo_max_call_oi_strike", "txo_max_put_oi_strike"]
+        old_base = cached_feat[[c for c in base_cols if c in cached_feat.columns]].copy()
+        merged = pd.concat([old_base, new_oi], ignore_index=True)
         merged = merged.drop_duplicates("date", keep="last").sort_values("date").reset_index(drop=True)
-    elif not new_merged.empty:
-        merged = new_merged.drop_duplicates("date", keep="last").sort_values("date").reset_index(drop=True)
+        merged["txo_vix"] = merged["date"].map(old_vix_map)
+    elif not new_oi.empty:
+        merged = new_oi.drop_duplicates("date", keep="last").sort_values("date").reset_index(drop=True)
+        merged["txo_vix"] = np.nan
     else:
         merged = cached_feat.copy()
+        if "txo_vix" not in merged.columns:
+            merged["txo_vix"] = np.nan
 
     if merged.empty:
         print("⚠️ 無任何 TXO 特徵資料可儲存。")
         return merged
 
+    # 3. 檢查 2026-03-01 後是否有缺漏的 txo_vix，若有缺漏則從 2026-03-01 自動分批回補
+    post_vix_mask = merged["date"] >= FINMIND_VIX_START_DATE
+    missing_vix_cnt = int(merged.loc[post_vix_mask, "txo_vix"].isna().sum())
+    vix_query_start = FINMIND_VIX_START_DATE if missing_vix_cnt > 5 else max(fetch_start, FINMIND_VIX_START_DATE)
+    vix_df = fetch_txo_vix(vix_query_start, end_str, chunk_days=30)
+    if not vix_df.empty:
+        new_vix_map = vix_df.set_index("date")["txo_vix"].to_dict()
+        merged["txo_vix"] = merged["date"].map(new_vix_map).combine_first(merged["txo_vix"])
+
     merged["txo_pc_ma20"] = merged["txo_pc_ratio"].rolling(20, min_periods=5).mean()
     merged["txo_pc_bias20"] = (merged["txo_pc_ratio"] - merged["txo_pc_ma20"]).round(2)
-    if "txo_vix" in merged.columns:
-        merged["txo_vix_chg"] = merged["txo_vix"].diff().round(2)
+    merged["txo_vix_chg"] = merged["txo_vix"].diff().round(2)
 
     merged.to_parquet(TXO_CACHE_PATH, index=False, compression="snappy")
-    print(f"✅ TXO 特徵快取已更新：{TXO_CACHE_PATH}（共 {len(merged)} 個交易日，區間 {merged['date'].min()} ~ {merged['date'].max()}）")
+    vix_valid_cnt = int(merged["txo_vix"].notna().sum())
+    print(
+        f"✅ TXO 特徵快取已更新：{TXO_CACHE_PATH}"
+        f"（共 {len(merged)} 個交易日｜VIX有效日數 {vix_valid_cnt} 日｜區間 {merged['date'].min()} ~ {merged['date'].max()}）"
+    )
     return merged
 
 
