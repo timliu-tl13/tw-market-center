@@ -34,9 +34,26 @@ REGIME_TIERS = [
 ]
 
 
+def _json_default(obj):
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
 def sfloat(v, default=0.0):
+    if v is None:
+        return default
+    s = str(v).replace(",", "").replace("+", "").replace("%", "").strip()
+    if s in ["", "-", "--", "---", "N/A", "nan", "None", "X"]:
+        return default
     try:
-        val = float(v)
+        val = float(s)
         return default if np.isnan(val) else val
     except Exception:
         return default
@@ -56,6 +73,8 @@ def fetch_fm(dataset, data_id="", start_date="", end_date=""):
             js = r.json()
             if js.get("msg") == "success":
                 return pd.DataFrame(js.get("data", []))
+            if "limit" in str(js.get("msg", "")).lower():
+                time.sleep(15)
         except Exception:
             time.sleep(2)
     return pd.DataFrame()
@@ -92,8 +111,23 @@ def send_tg(msg):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         return
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+    safe_html = (
+        msg.replace("<b>", "__B_O__").replace("</b>", "__B_C__")
+        .replace("<i>", "__I_O__").replace("</i>", "__I_C__")
+        .replace("<code>", "__C_O__").replace("</code>", "__C_C__")
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("__B_O__", "<b>").replace("__B_C__", "</b>")
+        .replace("__I_O__", "<i>").replace("__I_C__", "</i>")
+        .replace("__C_O__", "<code>").replace("__C_C__", "</code>")
+    )
     try:
-        requests.post(url, json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML"}, timeout=20)
+        r = requests.post(
+            url,
+            json={"chat_id": TG_CHAT_ID, "text": safe_html, "parse_mode": "HTML", "disable_web_page_preview": True},
+            timeout=20
+        )
+        if r.status_code != 200:
+            print(f"⚠️ Telegram 發送失敗: {r.status_code} {r.text[:140]}")
     except Exception as e:
         print(f"⚠️ Telegram 發送異常: {e}")
 
@@ -141,7 +175,6 @@ def calc_data_driven_weights(train_df, dim_cols, shrinkage=0.30):
         ic_w = (raw_scores[col] / tot_pos) if tot_pos > 1e-6 else equal_w
         raw_w[col] = (1.0 - shrinkage) * ic_w + shrinkage * equal_w
 
-    # 轉成總和剛好 100 的整數權重
     scaled = {k: v * 100.0 for k, v in raw_w.items()}
     int_w = {k: int(np.floor(v)) for k, v in scaled.items()}
     rem = 100 - sum(int_w.values())
@@ -189,7 +222,7 @@ def run_market_regime_backtest():
     df["open"] = df["open"].apply(sfloat)
     df["close"] = df["close"].apply(sfloat)
     df["amt_yi"] = df["Trading_money"].apply(sfloat) / 1e8
-    df = df.sort_values("date").drop_duplicates("date").reset_index(drop=True)
+    df = df[df["close"] > 0].sort_values("date").drop_duplicates("date").reset_index(drop=True)
 
     df["ma20"] = df["close"].rolling(20).mean()
     df["ma60"] = df["close"].rolling(60).mean()
@@ -203,20 +236,22 @@ def run_market_regime_backtest():
     df["fwd_5d"] = (df["close"].shift(-5) / df["close"] - 1.0) * 100
     df["fwd_20d"] = (df["close"].shift(-20) / df["close"] - 1.0) * 100
 
-    # 2. 櫃買指數 (TPEx)
+    # 2. 櫃買指數 (TPEx) — 若當日盤後尚未同步，因果向前遞補最多 2 日避免假性 0 分
     if not tpex.empty:
         t2 = tpex[["date", "close"]].copy()
         t2["tpex_close"] = t2["close"].apply(sfloat)
-        t2 = t2.sort_values("date").drop_duplicates("date")
+        t2 = t2[t2["tpex_close"] > 0].sort_values("date").drop_duplicates("date")
         t2["tpex_ma20"] = t2["tpex_close"].rolling(20).mean()
         t2["tpex_ma60"] = t2["tpex_close"].rolling(60).mean()
         df = df.merge(t2[["date", "tpex_close", "tpex_ma20", "tpex_ma60"]], on="date", how="left")
+        for c_tp in ["tpex_close", "tpex_ma20", "tpex_ma60"]:
+            df[c_tp] = df[c_tp].ffill(limit=2)
     else:
         df["tpex_close"] = df["close"]
         df["tpex_ma20"] = df["ma20"]
         df["tpex_ma60"] = df["ma60"]
 
-    # 3. 美股主流電子股位階（費半 ^SOX + 那指 ^IXIC）
+    # 3. 美股主流電子股位階（費半 ^SOX + 那指 ^IXIC，嚴格取 us_date < 台股日期 d，無未來函數）
     sox_df = fetch_us_index_history("%5ESOX", years=6)
     ixic_df = fetch_us_index_history("%5EIXIC", years=6)
     sox_above_list, ixic_above_list = [], []
@@ -228,24 +263,27 @@ def run_market_regime_backtest():
     df["sox_above_ma20"] = sox_above_list
     df["ixic_above_ma20"] = ixic_above_list
 
-    # 4. 全市場廣度
+    # 4. 全市場廣度（排除每檔前 19 日均線暖機期 NaN，避免壓低初期廣度）
     cache_path = "data/stock_5y_cache.parquet"
     if os.path.exists(cache_path):
         sdf = pd.read_parquet(cache_path)
         id_col = "code" if "code" in sdf.columns else ("stock_id" if "stock_id" in sdf.columns else None)
         if id_col and "date" in sdf.columns and "close" in sdf.columns:
             sdf["close"] = sdf["close"].apply(sfloat)
-            sdf = sdf.sort_values([id_col, "date"])
+            sdf = sdf[sdf["close"] > 0].sort_values([id_col, "date"]).copy()
             if "bias_ma20" in sdf.columns:
-                sdf["above_ma20"] = (sdf["bias_ma20"].apply(sfloat) > 0).astype(int)
+                b20 = pd.to_numeric(sdf["bias_ma20"], errors="coerce")
+                sdf["above_ma20"] = np.where(b20.notna(), (b20 > 0).astype(float), np.nan)
             else:
                 sdf["s_ma20"] = sdf.groupby(id_col)["close"].transform(lambda s: s.rolling(20).mean())
-                sdf["above_ma20"] = (sdf["close"] > sdf["s_ma20"]).astype(int)
+                sdf["above_ma20"] = np.where(sdf["s_ma20"].notna(), (sdf["close"] > sdf["s_ma20"]).astype(float), np.nan)
 
             if "open" in sdf.columns:
-                sdf["is_red"] = (sdf["close"] > sdf["open"].apply(sfloat)).astype(int)
+                op_s = sdf["open"].apply(sfloat)
+                sdf["is_red"] = np.where(op_s > 0, (sdf["close"] > op_s).astype(float), np.nan)
             elif "ret_1d" in sdf.columns:
-                sdf["is_red"] = (sdf["ret_1d"].apply(sfloat) > 0).astype(int)
+                r1_s = pd.to_numeric(sdf["ret_1d"], errors="coerce")
+                sdf["is_red"] = np.where(r1_s.notna(), (r1_s > 0).astype(float), np.nan)
             else:
                 sdf["is_red"] = sdf["above_ma20"]
 
@@ -257,82 +295,126 @@ def run_market_regime_backtest():
     else:
         df["pct_above_ma20"] = np.where(df["close"] > df["ma20"], 0.58, 0.35)
         df["pct_red"] = np.where(df["ret_1d"] > 0, 0.55, 0.40)
-    df["pct_above_ma20"] = df["pct_above_ma20"].fillna(0.5)
-    df["pct_red"] = df["pct_red"].fillna(0.5)
 
-    # 5. 三大法人現貨買賣超
+    df["pct_above_ma20"] = df["pct_above_ma20"].ffill(limit=2).fillna(0.5)
+    df["pct_red"] = df["pct_red"].ffill(limit=2).fillna(0.5)
+
+    # 5. 三大法人現貨買賣超（先在已公布交易日上算近5日和，再合併遞補，避免16:15未結算時誤把T-5踢出視窗）
     inst_df = fetch_fm("TaiwanStockTotalInstitutionalInvestors", start_date=start_str, end_date=end_str)
     if not inst_df.empty:
         inst_df["diff_yi"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1e8
-        f_df = inst_df[inst_df["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum().rename("f_net")
-        t_df = inst_df[inst_df["name"] == "Investment_Trust"].groupby("date")["diff_yi"].sum().rename("t_net")
-        df = df.merge(f_df, on="date", how="left").merge(t_df, on="date", how="left")
+        inst_dates = sorted(inst_df["date"].unique().tolist())
+        inst_daily = pd.DataFrame({"date": inst_dates})
+        f_map = inst_df[inst_df["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum()
+        t_map = inst_df[inst_df["name"] == "Investment_Trust"].groupby("date")["diff_yi"].sum()
+        inst_daily["f_net"] = inst_daily["date"].map(f_map).fillna(0.0)
+        inst_daily["t_net"] = inst_daily["date"].map(t_map).fillna(0.0)
+        inst_daily["f_net_5d"] = inst_daily["f_net"].rolling(5, min_periods=1).sum()
+        inst_daily["t_net_5d"] = inst_daily["t_net"].rolling(5, min_periods=1).sum()
+        df = df.merge(inst_daily[["date", "f_net", "t_net", "f_net_5d", "t_net_5d"]], on="date", how="left")
     else:
-        df["f_net"] = 0.0
-        df["t_net"] = 0.0
-    df["f_net_5d"] = df["f_net"].fillna(0).rolling(5).sum()
-    df["t_net_5d"] = df["t_net"].fillna(0).rolling(5).sum()
+        df["f_net_5d"] = 0.0
+        df["t_net_5d"] = 0.0
 
-    # 6. 台指期價差 + 外資台指期未平倉淨口數
+    df["f_net_5d"] = df["f_net_5d"].ffill(limit=2).fillna(0.0)
+    df["t_net_5d"] = df["t_net_5d"].ffill(limit=2).fillna(0.0)
+
+    # 6. 台指期價差 + 外資台指期未平倉淨口數（修正 FinMind 實際多空未平倉欄位）
     tx_df = fetch_fm("TaiwanFuturesDaily", data_id="TX", start_date=start_str, end_date=end_str)
     if not tx_df.empty:
         if "trading_session" in tx_df.columns:
-            tx_df = tx_df[tx_df["trading_session"] == "position"]
+            tx_df = tx_df[tx_df["trading_session"] == "position"].copy()
         tx_df["vol_n"] = tx_df["volume"].apply(sfloat)
-        tx_df = tx_df.sort_values("vol_n", ascending=False).drop_duplicates("date")
         tx_df["tx_close"] = tx_df["close"].apply(sfloat)
+        tx_df = tx_df[tx_df["tx_close"] > 0].sort_values(["date", "vol_n"], ascending=[True, False]).drop_duplicates("date")
         df = df.merge(tx_df[["date", "tx_close"]], on="date", how="left")
-        df["basis_pct"] = (df["tx_close"] - df["close"]) / df["close"] * 100
+        df["basis_pct"] = np.where(df["tx_close"].notna(), (df["tx_close"] - df["close"]) / df["close"] * 100.0, np.nan)
     else:
         df["basis_pct"] = 0.0
-    df["basis_pct"] = df["basis_pct"].fillna(0.0)
+    df["basis_pct"] = df["basis_pct"].ffill(limit=2).fillna(0.0)
 
     fut_inst = fetch_fm("TaiwanFuturesInstitutionalInvestors", data_id="TX", start_date=start_str, end_date=end_str)
-    if not fut_inst.empty and "open_interest_balance" in fut_inst.columns:
-        f_oi = fut_inst[fut_inst["institutional_investors"].astype(str).str.contains("外資")].copy()
-        if not f_oi.empty:
-            f_oi["f_oi_net"] = f_oi["open_interest_balance"].apply(sfloat)
-            f_oi = f_oi.groupby("date")["f_oi_net"].sum().reset_index()
-            df = df.merge(f_oi, on="date", how="left")
+    if not fut_inst.empty:
+        inv_col = (
+            "institutional_investors" if "institutional_investors" in fut_inst.columns
+            else ("name" if "name" in fut_inst.columns else None)
+        )
+        if inv_col:
+            inv_str = fut_inst[inv_col].astype(str)
+            f_oi = fut_inst[inv_str.str.contains("外資|Foreign", case=False, na=False)].copy()
+            if not f_oi.empty:
+                if (
+                    "long_open_interest_balance_volume" in f_oi.columns
+                    and "short_open_interest_balance_volume" in f_oi.columns
+                ):
+                    f_oi["f_oi_net"] = (
+                        f_oi["long_open_interest_balance_volume"].apply(sfloat)
+                        - f_oi["short_open_interest_balance_volume"].apply(sfloat)
+                    )
+                elif "open_interest_balance" in f_oi.columns:
+                    f_oi["f_oi_net"] = f_oi["open_interest_balance"].apply(sfloat)
+
+                if "f_oi_net" in f_oi.columns:
+                    f_oi_daily = f_oi.groupby("date")["f_oi_net"].sum().reset_index().sort_values("date")
+                    df = df.merge(f_oi_daily, on="date", how="left")
+                    print(f"✅ 外資台指期未平倉載入成功：{len(f_oi_daily)} 日（最新：{f_oi_daily.iloc[-1]['f_oi_net']:+,.0f} 口）")
+
     if "f_oi_net" not in df.columns:
+        print("⚠️ 未取得外資台指期未平倉資料，退回中性預設值 -15000 口。")
         df["f_oi_net"] = -15000.0
-    df["f_oi_net"] = df["f_oi_net"].fillna(-15000.0)
+    df["f_oi_net"] = df["f_oi_net"].ffill(limit=2).fillna(-15000.0)
 
-    # 7. 選擇權 Put/Call Ratio + 大盤融資變化
-    opt_df = fetch_fm("TaiwanOptionDaily", data_id="TXO", start_date=start_str, end_date=end_str)
-    if not opt_df.empty and "call_put" in opt_df.columns and "open_interest" in opt_df.columns:
-        if "trading_session" in opt_df.columns:
-            opt_df = opt_df[opt_df["trading_session"] == "position"]
-        opt_df["oi_num"] = opt_df["open_interest"].apply(sfloat)
-        put_oi = opt_df[opt_df["call_put"] == "put"].groupby("date")["oi_num"].sum()
-        call_oi = opt_df[opt_df["call_put"] == "call"].groupby("date")["oi_num"].sum()
-        pc_df = (put_oi / call_oi.replace(0, np.nan) * 100).rename("pc_ratio").reset_index()
-        df = df.merge(pc_df, on="date", how="left")
-    if "pc_ratio" not in df.columns:
-        df["pc_ratio"] = 100.0
-    df["pc_ratio"] = df["pc_ratio"].fillna(100.0)
-
-    # 8. 整合本地 TXO 選擇權特徵（VIX 與 P/C 20日乖離）
+    # 7. 優先整合本地 TXO 選擇權特徵快取（避免單次拉取 5 年 250 萬筆 TaiwanOptionDaily 逾時）
+    max_txo_cached_date = ""
     if os.path.exists(TXO_CACHE_PATH):
         try:
             txo_df = pd.read_parquet(TXO_CACHE_PATH)
-            txo_cols = [c for c in ["date", "txo_vix", "txo_vix_chg", "txo_pc_bias20"] if c in txo_df.columns]
+            txo_cols = [c for c in ["date", "txo_pc_ratio", "txo_vix", "txo_vix_chg", "txo_pc_bias20"] if c in txo_df.columns]
             if "date" in txo_cols and len(txo_cols) > 1:
-                df = df.merge(txo_df[txo_cols].drop_duplicates("date"), on="date", how="left")
-                print(f"🎯 已載入 TXO 選擇權特徵：{len(txo_df)} 筆")
+                txo_clean = txo_df[txo_cols].drop_duplicates("date").sort_values("date")
+                df = df.merge(txo_clean, on="date", how="left")
+                if "txo_pc_ratio" in df.columns:
+                    df["pc_ratio"] = df["txo_pc_ratio"]
+                    valid_pc_dates = txo_clean.dropna(subset=["txo_pc_ratio"])["date"]
+                    if not valid_pc_dates.empty:
+                        max_txo_cached_date = str(valid_pc_dates.max())
+                print(f"🎯 已載入本地 TXO 選擇權特徵快取：{len(txo_clean)} 日（最新：{max_txo_cached_date}）")
         except Exception as e:
             print(f"⚠️ 讀取 {TXO_CACHE_PATH} 失敗：{e}")
 
+    # 若快取缺少最近幾日，僅補抓最近 10 天差額
+    latest_taiex_date = str(df["date"].max())
+    if (not max_txo_cached_date) or (max_txo_cached_date < latest_taiex_date):
+        gap_start = max_txo_cached_date if max_txo_cached_date else (now_tw - timedelta(days=15)).strftime("%Y-%m-%d")
+        opt_df = fetch_fm("TaiwanOptionDaily", data_id="TXO", start_date=gap_start, end_date=end_str)
+        if not opt_df.empty and "call_put" in opt_df.columns and "open_interest" in opt_df.columns:
+            if "trading_session" in opt_df.columns:
+                opt_df = opt_df[opt_df["trading_session"].astype(str).str.lower() == "position"].copy()
+            opt_df["cp_low"] = opt_df["call_put"].astype(str).str.lower().str.strip()
+            opt_df["oi_num"] = opt_df["open_interest"].apply(sfloat)
+            put_oi = opt_df[opt_df["cp_low"] == "put"].groupby("date")["oi_num"].sum()
+            call_oi = opt_df[opt_df["cp_low"] == "call"].groupby("date")["oi_num"].sum()
+            pc_recent = (put_oi / call_oi.replace(0, np.nan) * 100.0).to_dict()
+            if "pc_ratio" not in df.columns:
+                df["pc_ratio"] = df["date"].map(pc_recent)
+            else:
+                df["pc_ratio"] = df["date"].map(pc_recent).combine_first(df["pc_ratio"])
+
+    if "pc_ratio" not in df.columns:
+        df["pc_ratio"] = 100.0
+    df["pc_ratio"] = df["pc_ratio"].ffill(limit=2).fillna(100.0)
+
+    # 8. 大盤融資變化（晚間 21:00 前當日未結算時，因果沿用前一交易日近 5 日變化率）
     mg_df = fetch_fm("TaiwanStockTotalMarginPurchaseShortSale", start_date=start_str, end_date=end_str)
     if not mg_df.empty:
         m_only = mg_df[mg_df["name"] == "MarginPurchaseMoney"].copy()
         m_only["m_bal"] = m_only["TodayBalance"].apply(sfloat) / 1e8
-        m_only = m_only.sort_values("date").drop_duplicates("date")
-        m_only["m_chg_5d_pct"] = m_only["m_bal"].pct_change(5) * 100
+        m_only = m_only[m_only["m_bal"] > 0].sort_values("date").drop_duplicates("date")
+        m_only["m_chg_5d_pct"] = m_only["m_bal"].pct_change(5) * 100.0
         df = df.merge(m_only[["date", "m_bal", "m_chg_5d_pct"]], on="date", how="left")
     if "m_chg_5d_pct" not in df.columns:
         df["m_chg_5d_pct"] = 0.0
-    df["m_chg_5d_pct"] = df["m_chg_5d_pct"].fillna(0.0)
+    df["m_chg_5d_pct"] = df["m_chg_5d_pct"].ffill(limit=2).fillna(0.0)
 
     # ==========================================================================
     # 八大維度正規化得分（0.0 / 0.5 / 1.0）
@@ -380,7 +462,6 @@ def run_market_regime_backtest():
     test_df["temperature"] = apply_temp(test_df)
     test_df["regime_label"] = test_df["temperature"].apply(classify_temp)
 
-    # 彙整純 0-100 六段非線性區間（全樣本 + 樣本外勝率）
     bucket_meta = [(lbl, f"{exp_pct:+}%") for _, _, lbl, exp_pct, _ in REGIME_TIERS]
 
     summary_rows = []
@@ -403,14 +484,14 @@ def run_market_regime_backtest():
         if sub.empty:
             report_lines.append(f"<b>{lbl}</b>（目標曝險 <b>{exp_rng}</b>）：樣本 0 日")
             continue
-        cnt = len(sub)
-        wr5 = round((sub["fwd_5d"] > 0).mean() * 100, 1)
-        avg5 = round(sub["fwd_5d"].mean(), 2)
-        wr20 = round((sub["fwd_20d"] > 0).mean() * 100, 1)
-        avg20 = round(sub["fwd_20d"].mean(), 2)
-        oos_wr20 = round((sub_oos["fwd_20d"] > 0).mean() * 100, 1) if not sub_oos.empty else None
-        oos_avg20 = round(sub_oos["fwd_20d"].mean(), 2) if not sub_oos.empty else None
-        avg_exp = int(round(sub["target_exposure"].mean()))
+        cnt = int(len(sub))
+        wr5 = round(float((sub["fwd_5d"] > 0).mean() * 100), 1)
+        avg5 = round(float(sub["fwd_5d"].mean()), 2)
+        wr20 = round(float((sub["fwd_20d"] > 0).mean() * 100), 1)
+        avg20 = round(float(sub["fwd_20d"].mean()), 2)
+        oos_wr20 = round(float((sub_oos["fwd_20d"] > 0).mean() * 100), 1) if not sub_oos.empty else None
+        oos_avg20 = round(float(sub_oos["fwd_20d"].mean()), 2) if not sub_oos.empty else None
+        avg_exp = int(round(float(sub["target_exposure"].mean())))
 
         summary_rows.append({
             "regime": lbl,
@@ -421,7 +502,7 @@ def run_market_regime_backtest():
             "avg_ret_5d": avg5,
             "win_rate_20d": wr20,
             "avg_ret_20d": avg20,
-            "oos_days": len(sub_oos),
+            "oos_days": int(len(sub_oos)),
             "oos_win_rate_20d": oos_wr20,
             "oos_avg_ret_20d": oos_avg20
         })
@@ -453,6 +534,8 @@ def run_market_regime_backtest():
         "label": str(latest_row["regime_label"]),
         "target_exposure_pct": latest_exp,
         "action_cmd": latest_cmd,
+        "f_oi_net": int(round(float(latest_row["f_oi_net"]))),
+        "pc_ratio": round(float(latest_row["pc_ratio"]), 2),
         "txo": txo_snapshot,
         "weights": weights,
         "ic_stats": ic_stats,
@@ -462,7 +545,8 @@ def run_market_regime_backtest():
     report_lines.extend([
         "━━━━━━━━━━━━━━━━━━",
         f"📍 <b>最新交易日（{latest_status['date']}）市場溫度：{latest_temp} / 100</b>",
-        f"🎯 目標總曝險：<b>{latest_exp:+}%</b>｜{latest_cmd}"
+        f"🎯 目標總曝險：<b>{latest_exp:+}%</b>｜{latest_cmd}",
+        f"📊 外資期貨淨OI：<b>{latest_status['f_oi_net']:+,} 口</b>｜選擇權 P/C：<b>{latest_status['pc_ratio']:.1f}%</b>"
     ])
     if txo_snapshot:
         vix_txt = f"VIX {txo_snapshot.get('txo_vix', 'n/a')} ({txo_snapshot.get('txo_vix_chg', 0):+.2f})" if "txo_vix" in txo_snapshot else ""
@@ -486,7 +570,8 @@ def run_market_regime_backtest():
             },
             f,
             ensure_ascii=False,
-            indent=2
+            indent=2,
+            default=_json_default
         )
 
     send_tg("\n".join(report_lines))
