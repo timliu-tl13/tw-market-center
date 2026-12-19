@@ -21,6 +21,7 @@ on:
           - retest
           - weekly
           - wave_long
+          - breadth
       audit_keyword:
         description: '當選擇 audit 模式時，輸入要抽查的策略名稱關鍵字'
         required: false
@@ -70,6 +71,8 @@ jobs:
             python scripts/daily_alpha_lab.py weekly
           elif [ "${{ github.event.inputs.task_mode }}" = "wave_long" ]; then
             python scripts/backtest_wave_long.py
+          elif [ "${{ github.event.inputs.task_mode }}" = "breadth" ]; then
+            python scripts/backtest_weight_breadth.py
           else
             python scripts/daily_alpha_lab.py daily
           fi
@@ -86,4 +89,6 @@ jobs:
           git add -f data/audit_trade_log.csv 2>/dev/null || true
           git add -f data/stock_5y_cache.parquet 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
+          git add -f data/weight_breadth_raw_5y.parquet 2>/dev/null || true
+          git add -f data/weight_breadth_5y.parquet 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & audit log" && git pull --rebase origin main && git push origin main)
