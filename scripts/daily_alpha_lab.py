@@ -41,9 +41,10 @@ DEFAULT_STOCK_UNIVERSE = [
 
 PROTECTED_COLS = {
     "date", "code", "open", "max", "min", "close", "volume",
-    "next_open", "next_close", "next_gap_pct",
+    "next_open", "next_day_open", "next_close", "next_gap_pct",
     "fwd_1d_oc", "fwd_3d_oc", "fwd_5d_oc",
     "fwd_1d_pts", "fwd_3d_pts", "fwd_5d_pts",
+    "fwd_1d_dayopen_pts", "fwd_3d_dayopen_pts",
     "intraday_0915_1330_pts"
 }
 
@@ -497,11 +498,10 @@ def build_futures_dataset(start_date, end_date):
     night_map = night_df.set_index("date")[["open", "max", "min", "close"]].to_dict("index") if not night_df.empty else {}
 
     full_rows = []
-    dates_list = day_df["date"].tolist()
     for idx, row in day_df.iterrows():
         d_str = str(row["date"])
-        prev_d_str = str(dates_list[idx - 1]) if idx > 0 else ""
-        n_bar = night_map.get(prev_d_str)
+        # 修正：期交所夜盤 (前一日15:00~當日05:00) 在 FinMind 的 date 已標記為 d_str
+        n_bar = night_map.get(d_str)
 
         sess_open = n_bar["open"] if n_bar and n_bar["open"] > 0 else row["open"]
         sess_high = max(row["max"], n_bar["max"]) if n_bar and n_bar["max"] > 0 else row["max"]
@@ -574,13 +574,16 @@ def build_futures_dataset(start_date, end_date):
     df["atr5_pct"] = df["range_pct"].rolling(5).mean()
     df["foreign_3d_yi"] = df["foreign_yi"].rolling(3).sum()
 
-    # T+1 全天候交易日（自前一日15:00夜盤開盤進場至到期日日盤收盤）
+    # T+1 全天候交易日（15:00夜盤開盤進場）與 T+1 日盤開盤進場（隔日08:45進場，完全避開盤後籌碼公布時間差）
     df["next_open"] = df["open"].shift(-1)
+    df["next_day_open"] = df["day_open"].shift(-1)
     df["next_close"] = df["close"].shift(-1)
     df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
     df["fwd_1d_pts"] = df["next_close"] - df["next_open"]
     df["fwd_3d_pts"] = df["close"].shift(-3) - df["next_open"]
     df["fwd_5d_pts"] = df["close"].shift(-5) - df["next_open"]
+    df["fwd_1d_dayopen_pts"] = df["next_close"] - df["next_day_open"]
+    df["fwd_3d_dayopen_pts"] = df["close"].shift(-3) - df["next_day_open"]
 
     has_1m = False
     if os.path.exists(TX_1M_CACHE_PATH):
