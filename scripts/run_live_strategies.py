@@ -31,15 +31,101 @@ TMF_POINT_VALUE = 10         # 微台指每點 10 元
 MAX_CONCURRENT_STOCKS = 3    # 全帳戶同時最多持有 3 檔個股
 MAX_DAILY_SHORTS = 2         # 單日 S1 放空訊號上限 2 檔，避免系統性軋空日集中踩雷
 
+HEAVY_EXCLUDE = {
+    "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
+    "6505", "1301", "1303", "2002", "1216", "2633", "2912", "9904"
+}
+
 # 正式上線 6 大精銳策略庫（S1 依最新五關認證降級為 B 級輕倉；S7 已升級 TXO 濾網為 AA/AAA）
 STRATEGY_CONFIG = {
-    "S1": {"name": "① 隔日打黑K v5.0",   "priority": 0.95, "tier": "B",   "risk_mult": 0.35},  # 降級0.5%輕倉（近1年轉負/PF 1.09）
-    "S8": {"name": "⑧ 月結算日偏多順勢", "priority": 0.99, "tier": "AA",  "risk_mult": 0.67},  # 1.0% 風險（核心）
-    "S7": {"name": "⑦ 法人賣超正價差空", "priority": 1.31, "tier": "AA",  "risk_mult": 0.67},  # 常態1.0%風險（P/C乖離<0）；VIX上升升為1.5%
-    "S3": {"name": "③ Wave_Long v3.0",   "priority": 1.28, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
-    "S5": {"name": "⑤ 營收前法人潛伏",   "priority": 1.05, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
-    "S4": {"name": "④ 除權息土洋雙買",   "priority": 0.98, "tier": "B",   "risk_mult": 0.35},  # 0.5% 輕倉
+    "S1": {"name": "① 隔日打黑K v5.0",   "priority": 0.95, "tier": "B",   "risk_mult": 0.35},
+    "S8": {"name": "⑧ 月結算日偏多順勢", "priority": 0.99, "tier": "AA",  "risk_mult": 0.67},
+    "S7": {"name": "⑦ 法人賣超正價差空", "priority": 1.31, "tier": "AA",  "risk_mult": 0.67},
+    "S3": {"name": "③ Wave_Long v3.0",   "priority": 1.28, "tier": "B",   "risk_mult": 0.35},
+    "S5": {"name": "⑤ 營收前法人潛伏",   "priority": 1.05, "tier": "B",   "risk_mult": 0.35},
+    "S4": {"name": "④ 除權息土洋雙買",   "priority": 0.98, "tier": "B",   "risk_mult": 0.35},
 }
+
+
+def _json_default(obj):
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def is_excluded_black_k(code):
+    c = str(code).strip()
+    return (
+        len(c) != 4
+        or c.startswith(("28", "58", "60", "00"))
+        or (c in HEAVY_EXCLUDE)
+    )
+
+
+def has_single_stock_chip_data(s):
+    return (
+        abs(float(s.get("d1", 0) or 0)) > 0.001
+        or abs(float(s.get("mf1", 0) or 0)) > 0.001
+        or abs(float(s.get("mf5", 0) or 0)) > 0.001
+    )
+
+
+def extract_s1_candidates_from_dashboard():
+    """與 telegram_notify.py 完全同步的打黑K首選篩選與優先權排序邏輯"""
+    if not os.path.exists(DASHBOARD_DATA_PATH):
+        return "", []
+    try:
+        with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
+            dash = json.load(f)
+    except Exception as e:
+        print(f"⚠️ 讀取 {DASHBOARD_DATA_PATH} 失敗：{e}")
+        return "", []
+
+    chip_date = str(dash.get("v7_trade_date") or dash.get("trade_date") or "").strip()
+    v7 = dash.get("v7_stocks", [])
+    candidates = []
+
+    for s in v7:
+        c = str(s.get("c", "")).strip()
+        if is_excluded_black_k(c) or s.get("news_risk"):
+            continue
+        if not has_single_stock_chip_data(s):
+            continue
+
+        bs = int(s.get("bs", 0) or 0)
+        chg = float(s.get("chg", 0) or 0)
+        dt1 = float(s.get("dt1", 0) or 0)
+        d1 = float(s.get("d1", 0) or 0)
+        vol_ratio = float(s.get("vr1") if s.get("vr1") is not None else (s.get("vr5", 1.0) or 1.0))
+
+        is_concentrated = d1 <= -15.0
+        is_surge_weak = (not is_concentrated) and chg >= -2.0 and bs in (1, 2) and vol_ratio >= 1.5
+        is_early_crack = (not is_concentrated) and chg >= -2.0 and bs == 1 and (chg >= 1.0 or dt1 >= 18.0)
+        is_prime = bool(s.get("isBlackKPrime")) or (
+            (not is_concentrated) and chg >= -2.0 and (1 <= bs <= 4) and (
+                is_surge_weak or bs in (2, 3) or is_early_crack
+            )
+        )
+
+        if is_prime:
+            if is_surge_weak:
+                priority = 100.0 + vol_ratio * 10.0
+            elif bs in (2, 3):
+                priority = 60.0 + (4 - bs) * 5.0 + (10.0 if chg >= 1.0 else 0.0)
+            else:
+                priority = 40.0 + chg
+            s_copy = dict(s)
+            s_copy["_s1_priority"] = priority
+            candidates.append(s_copy)
+
+    candidates.sort(key=lambda x: (-x.get("_s1_priority", 0), float(x.get("sc", 0) or 0)))
+    return chip_date, candidates[:30]
 
 
 def is_third_wednesday(dt_obj):
@@ -121,6 +207,44 @@ def load_latest_txo_features(txo_cache_path=TXO_CACHE_PATH):
         return None
 
 
+def decrypt_ledger_vault():
+    """當雲端執行環境無明文帳本時，自動從 AES-256-GCM 加密金庫還原帳本狀態"""
+    if not os.path.exists(ENCRYPTED_LEDGER_VAULT_PATH) or not ALPHA_LAB_PASSWORD:
+        return None
+    try:
+        with open(ENCRYPTED_LEDGER_VAULT_PATH, "r", encoding="utf-8") as f:
+            v = json.load(f)
+        salt = base64.b64decode(v["salt"])
+        iv = base64.b64decode(v["iv"])
+        ct = base64.b64decode(v["ct"])
+        iterations = int(v.get("iter", 150000))
+
+        kdf = PBKDF2HMAC(
+            algorithm=hashes.SHA256(),
+            length=32,
+            salt=salt,
+            iterations=iterations,
+        )
+        key = kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))
+        aesgcm = AESGCM(key)
+        raw_bytes = aesgcm.decrypt(iv, ct, None)
+        data = json.loads(raw_bytes.decode("utf-8"))
+        if isinstance(data, dict):
+            data.setdefault("open_positions", [])
+            data.setdefault("closed_trades", [])
+            data.setdefault("pending_signals", [])
+            print(
+                f"🔓 已從加密金庫還原正式策略帳本："
+                f"待進場 {len(data['pending_signals'])} 筆｜"
+                f"持有中 {len(data['open_positions'])} 筆｜"
+                f"已平倉 {len(data['closed_trades'])} 筆"
+            )
+            return data
+    except Exception as e:
+        print(f"⚠️ 解密 {ENCRYPTED_LEDGER_VAULT_PATH} 失敗：{e}")
+    return None
+
+
 def load_ledger():
     for path in [LEDGER_PATH, LEGACY_LEDGER_PATH]:
         if os.path.exists(path):
@@ -134,6 +258,11 @@ def load_ledger():
                         return data
             except Exception:
                 pass
+
+    vault_data = decrypt_ledger_vault()
+    if vault_data is not None:
+        return vault_data
+
     return {
         "updated_at": "",
         "pending_signals": [],
@@ -148,7 +277,7 @@ def save_encrypted_ledger_vault(ledger_data):
         print("⚠️ 未設定 ALPHA_LAB_PASSWORD，跳過加密策略金庫輸出。")
         return
 
-    raw_bytes = json.dumps(ledger_data, ensure_ascii=False).encode("utf-8")
+    raw_bytes = json.dumps(ledger_data, ensure_ascii=False, default=_json_default).encode("utf-8")
     salt = os.urandom(16)
     iv = os.urandom(12)
     iterations = 150000
@@ -183,7 +312,7 @@ def save_encrypted_ledger_vault(ledger_data):
 def save_ledger(ledger):
     os.makedirs(os.path.dirname(LEDGER_PATH), exist_ok=True)
     with open(LEDGER_PATH, "w", encoding="utf-8") as f:
-        json.dump(ledger, f, ensure_ascii=False, indent=2)
+        json.dump(ledger, f, ensure_ascii=False, indent=2, default=_json_default)
     save_encrypted_ledger_vault(ledger)
 
 
@@ -365,8 +494,23 @@ def run_live_strategies():
     name_map = get_stock_name_map()
     market_temp, target_exp_pct, temp_cmd_txt = get_today_temperature()
 
-    universe = get_stock_universe()
-    sdf = fetch_recent_stock_df(universe, days=120)
+    # 預先提取打黑K候選股，並與帳本既有標的、預設股票池聯集，避免第 51 檔之後的個股漏抓報價
+    dash_chip_date, s1_dash_candidates = extract_s1_candidates_from_dashboard()
+    base_universe = get_stock_universe()
+    extra_codes = []
+    for p in ledger["open_positions"]:
+        if p.get("asset") == "stock" and p.get("code"):
+            extra_codes.append(str(p["code"]).strip())
+    for s in ledger["pending_signals"]:
+        if s.get("asset") == "stock" and s.get("code"):
+            extra_codes.append(str(s["code"]).strip())
+    for s in s1_dash_candidates[:15]:
+        c_str = str(s.get("c", "")).strip()
+        if len(c_str) == 4:
+            extra_codes.append(c_str)
+
+    full_universe = list(dict.fromkeys(list(base_universe) + extra_codes))
+    sdf = fetch_recent_stock_df(full_universe, days=120)
     tx = fetch_recent_full_session_tx(days=120)
 
     if sdf.empty and tx.empty:
@@ -388,26 +532,33 @@ def run_live_strategies():
     entered_today_msgs = []
     exited_today_msgs = []
     holding_msgs = []
+    skipped_s1_msgs = []
 
-    # 步驟 1：處理昨日盤後產生的 pending_signals -> 確認今日(T+1)全天候開盤進場
+    # 步驟 1：處理前一交易日盤後產生的 pending_signals -> 確認今日(T+1)全天候開盤進場
     remaining_pending = []
     active_stock_codes = {p["code"] for p in ledger["open_positions"] if p["asset"] == "stock"}
+    already_entered_ids = {p["id"] for p in ledger["open_positions"]} | {t["id"] for t in ledger["closed_trades"] if "id" in t}
 
     for sig in ledger["pending_signals"]:
         if sig.get("strat_id") not in STRATEGY_CONFIG:
             continue
 
-        if sig.get("signal_date") == latest_date:
+        # 若訊號日期 >= 目前最新日K日期，代表隔日日K尚未收盤產出，繼續保留排隊
+        if str(sig.get("signal_date", "")) >= latest_date:
             remaining_pending.append(sig)
             continue
 
         code = sig["code"]
+        pos_id = f"{sig['strat_id']}_{latest_date}_{code}"
+        if pos_id in already_entered_ids:
+            continue
+
         is_fut = sig["asset"] == "futures"
         if is_fut and tx_today:
             open_p = float(tx_today["open"])
             tmf_lots = int(sig.get("tmf_lots", 1))
             pos = {
-                "id": f"{sig['strat_id']}_{latest_date}_{code}",
+                "id": pos_id,
                 "strat_id": sig["strat_id"],
                 "strat_name": sig["strat_name"],
                 "asset": "futures",
@@ -436,16 +587,23 @@ def run_live_strategies():
 
             q = stock_today[code]
             open_p = float(q["open"])
-            prev_c = float(sig["signal_close"])
-            gap_pct = (open_p - prev_c) / prev_c * 100.0
+            prev_c = float(sig["signal_close"]) if float(sig.get("signal_close", 0) or 0) > 0 else float(q["prev_close"])
+            gap_pct = (open_p - prev_c) / prev_c * 100.0 if prev_c > 0 else 0.0
 
             if sig["strat_id"] == "S1":
                 if not (0.5 <= gap_pct <= 3.0 and q["vr1"] <= 0.85 and q["atr10_pct"] <= 6.0):
+                    nm_s1 = sig.get("name") or name_map.get(code, code)
+                    skip_txt = (
+                        f"• [S1紀律略過] {code} {nm_s1}：開盤 {gap_pct:+.2f}%｜量比 {q['vr1']:.2f}x｜ATR10 {q['atr10_pct']:.1f}%"
+                        f"（未同時滿足跳空+0.5~+3.0%與量縮≤0.85x）"
+                    )
+                    print(f"⏭️ {skip_txt}")
+                    skipped_s1_msgs.append(skip_txt)
                     continue
 
             active_stock_codes.add(code)
             pos = {
-                "id": f"{sig['strat_id']}_{latest_date}_{code}",
+                "id": pos_id,
                 "strat_id": sig["strat_id"],
                 "strat_name": sig["strat_name"],
                 "asset": "stock",
@@ -467,27 +625,39 @@ def run_live_strategies():
 
     ledger["pending_signals"] = remaining_pending
 
-    # 步驟 2：檢查所有 open_positions
+    # 步驟 2：檢查所有 open_positions（含同日重複執行防呆 last_eval_date）
     still_open = []
     for pos in ledger["open_positions"]:
-        if pos["entry_date"] == latest_date:
-            pos["days_held"] = 1
-        else:
-            pos["days_held"] = int(pos.get("days_held", 0)) + 1
-
         is_fut = pos["asset"] == "futures"
         is_long = pos["direction"] == "做多"
+        already_evaluated_today = (pos.get("last_eval_date") == latest_date)
+
+        if not already_evaluated_today:
+            if pos["entry_date"] == latest_date:
+                pos["days_held"] = 1
+            else:
+                pos["days_held"] = int(pos.get("days_held", 0)) + 1
+            pos["last_eval_date"] = latest_date
 
         if is_fut and tx_today:
             entry_p = float(pos["entry_price"])
             close_p = float(tx_today["close"])
+            tmf_lots = int(pos.get("tmf_lots", 1))
+
+            if already_evaluated_today:
+                unreal_pts = round(((close_p - entry_p) if is_long else (entry_p - close_p)) - 6.0, 1)
+                still_open.append(pos)
+                holding_msgs.append(
+                    f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口微台（第 {pos['days_held']}/{pos['hold_days']} 日）：進 {entry_p:,.0f}｜現 {close_p:,.0f}｜浮動 <b>{unreal_pts:+.1f} 點</b>"
+                )
+                continue
+
             atr3_ref = float(pos.get("atr3_ref", 250.0))
             current_sl = float(pos.get("stop_pts", 250.0))
             best_prof = float(pos.get("best_profit_pts", 0.0))
             be_trig = pos.get("be_trig_pts")
             tr_trig = pos.get("trail_trig_pts")
             tr_back = pos.get("trail_back_pts")
-            tmf_lots = int(pos.get("tmf_lots", 1))
 
             segments = [
                 ("夜盤", float(tx_today["night_open"]), float(tx_today["night_max"]), float(tx_today["night_min"])),
@@ -562,13 +732,22 @@ def run_live_strategies():
         elif (not is_fut) and pos["code"] in stock_today:
             q = stock_today[pos["code"]]
             close_p = float(q["close"])
+            stop_pct = float(pos.get("stop_pct", -4.5))
+
+            if already_evaluated_today:
+                unreal_pct = round((((close_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - close_p) / pos["entry_price"] * 100.0)) - 0.25, 2)
+                still_open.append(pos)
+                holding_msgs.append(
+                    f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']}（第 {pos['days_held']}/{pos['hold_days']} 日）：成本 {pos['entry_price']:.2f}｜現價 {close_p:.2f}（浮動 <b>{unreal_pct:+.2f}%</b>｜保護線 {stop_pct:+.1f}%）"
+                )
+                continue
+
             worst_p = float(q["min"]) if is_long else float(q["max"])
             best_p = float(q["max"]) if is_long else float(q["min"])
 
             worst_ret = ((worst_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - worst_p) / pos["entry_price"] * 100.0)
             best_ret = ((best_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - best_p) / pos["entry_price"] * 100.0)
 
-            stop_pct = float(pos.get("stop_pct", -4.5))
             best_prof_pct = float(pos.get("best_profit_pct", 0.0))
 
             hit_stop = worst_ret <= stop_pct
@@ -620,33 +799,36 @@ def run_live_strategies():
     day_num = dt_latest.day
     is_bear_regime = (market_temp is None) or (market_temp <= 45)
 
-    # 3A. ① 打黑K v5.0（已依五關認證降級為 B 級輕倉 0.5% / 觀察；並加上 ATR10 <= 6.0% 波動過濾）
-    if os.path.exists(DASHBOARD_DATA_PATH):
-        try:
-            with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
-                dash = json.load(f)
-                for s in dash.get("v7_stocks", []):
-                    c = str(s.get("c", ""))
-                    if s.get("isBlackKPrime") and not s.get("news_risk"):
-                        base_s1_alloc = 100_000
-                        r_row = stock_today.get(c, {})
-                        if r_row and float(r_row.get("atr10_pct", 0.0) or 0.0) > 6.0:
-                            continue
-                        eff_s1_alloc, risk_tags = evaluate_stock_risk_tags(r_row, base_s1_alloc)
-                        raw_candidates.append({
-                            "strat_id": "S1", "strat_name": "① 隔日打黑K v5.0 [B降級]",
-                            "priority": STRATEGY_CONFIG["S1"]["priority"],
-                            "asset": "stock", "code": c, "name": s.get("n", c),
-                            "direction": "放空", "hold_days": 1, "stop_pct": -4.0,
-                            "alloc_ntd": eff_s1_alloc,
-                            "signal_date": latest_date, "signal_close": float(s.get("p", 0)),
-                            "note": f"B級降倉({eff_s1_alloc/10000:.1f}萬｜近1年轉負觀察)｜明早跳空0.5~3.0%、ATR10≤6.0%且量縮≤0.85x才空｜{risk_tags}"
-                        })
-        except Exception:
-            pass
+    # 3A. ① 打黑K v5.0（已同步 telegram_notify.py 篩選與優先序；加上 ATR10 <= 6.0% 波動過濾）
+    if s1_dash_candidates and (not dash_chip_date or dash_chip_date == latest_date):
+        for idx_s1, s in enumerate(s1_dash_candidates):
+            c = str(s.get("c", "")).strip()
+            base_s1_alloc = 100_000
+            r_row = stock_today.get(c, {})
+            if r_row and float(r_row.get("atr10_pct", 0.0) or 0.0) > 6.0:
+                continue
+            eff_s1_alloc, risk_tags = evaluate_stock_risk_tags(r_row, base_s1_alloc)
+            bs_val = int(s.get("bs", 1) or 1)
+            vr_val = float(s.get("vr1") if s.get("vr1") is not None else (s.get("vr5", 1.0) or 1.0))
+            # 微幅遞減 priority 以保留打黑K內部的爆量優先順序
+            s1_prio = STRATEGY_CONFIG["S1"]["priority"] - idx_s1 * 0.0001
+            raw_candidates.append({
+                "strat_id": "S1", "strat_name": "① 隔日打黑K v5.0 [B降級]",
+                "priority": s1_prio,
+                "asset": "stock", "code": c, "name": s.get("n", c),
+                "direction": "放空", "hold_days": 1, "stop_pct": -4.0,
+                "alloc_ntd": eff_s1_alloc,
+                "signal_date": latest_date, "signal_close": float(s.get("p", 0) or (r_row.get("close", 0) if r_row else 0)),
+                "note": f"B級降倉({eff_s1_alloc/10000:.1f}萬｜惡化{bs_val}分/量比{vr_val:.2f}x)｜明早跳空0.5~3.0%、ATR10≤6.0%且量縮≤0.85x才空｜{risk_tags}"
+            })
+    elif dash_chip_date and dash_chip_date != latest_date:
+        print(f"⚠️ Dashboard 籌碼日期 ({dash_chip_date}) 與最新日K日期 ({latest_date}) 不同步，暫不產生過期 S1 訊號。")
 
-    # 3B. ③、④、⑤ 個股多頭（B 級 0.5% 輕倉；溫度<=45時再縮為 0.5x，高波動 ATR 自動縮半）
+    # 3B. ③、④、⑤ 個股多頭（僅在預設核心股票池掃描，避免小型股流動性風險）
+    base_universe_set = set(base_universe)
     for code, r in stock_today.items():
+        if code not in base_universe_set:
+            continue
         nm = name_map.get(code, code)
         c_px = float(r["close"])
         dyn_stock_sl = -round(float(np.clip(r["atr3_pct"] * 1.5, 3.5, 6.5)), 2)
@@ -691,7 +873,7 @@ def run_live_strategies():
                     "note": f"{regime_tag}｜營收公布前法人量縮卡位（停損 {dyn_stock_sl}%）｜{risk_tags}"
                 })
 
-    # 3C. ⑦、⑧ 台指期策略（S6 已除役，S9 轉觀察名單不下單）
+    # 3C. ⑦、⑧ 台指期策略
     if tx_today:
         c_tx = float(tx_today["close"])
         atr3 = float(tx_today["atr_3"])
@@ -700,7 +882,6 @@ def run_live_strategies():
         pc_bias20 = txo_latest["txo_pc_bias20"] if txo_latest else None
         vix_chg = txo_latest["txo_vix_chg"] if txo_latest else None
 
-        # S7: 法人賣超 > 100 億 ＋ 正價差 > 0.25% ＋ TXO P/C乖離20日 < 0（TXO VIX上升則升為 AAA 1.5% 滿倉）
         s7_base_hit = (tx_today["inst_total_yi"] < -100.0) and (tx_today["basis_pct"] > 0.25)
         s7_pc_ok = (pc_bias20 is not None) and (pc_bias20 < 0.0)
         if s7_base_hit and s7_pc_ok:
@@ -730,7 +911,6 @@ def run_live_strategies():
                 "note": f"{s7_tier_tag}｜建議 {lots_s7}口微台｜高價差(>0.25%)｜15分K收盤停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
             })
 
-        # S8: 月結算日偏多順勢（AA 級 1.0% 風險，鎖定純 15 分 K 收盤停損，不掛盤中災難硬停）
         if is_third_wednesday(nxt_td) and tx_today["bias_ma20"] > 0 and tx_today["foreign_yi"] > 0:
             sl_s8 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
             tr_t8 = round(atr3 * 0.90, 0)
@@ -750,8 +930,9 @@ def run_live_strategies():
 
     # 依夏普值優先權排序並去重（多頭受 MAX_CONCURRENT_STOCKS 限制；S1 放空受 MAX_DAILY_SHORTS 限制）
     raw_candidates.sort(key=lambda x: x["priority"], reverse=True)
-    avail_slots = max(0, MAX_CONCURRENT_STOCKS - len(still_open))
-    seen_codes = {p["code"] for p in still_open}
+    open_stock_cnt = sum(1 for p in still_open if p["asset"] == "stock")
+    avail_slots = max(0, MAX_CONCURRENT_STOCKS - open_stock_cnt)
+    seen_codes = {p["code"] for p in still_open if p["asset"] == "stock"}
     selected_signals = []
     stock_added = 0
     short_added = 0
@@ -782,7 +963,6 @@ def run_live_strategies():
     save_ledger(ledger)
 
     # 步驟 4：組裝正式策略庫累計績效統計並發送 Telegram 晨間戰報
-    # 週一 (weekday == 0) 顯示完整報告；週二～五顯示精簡版（空區自動收合）
     is_monday = now_tw.weekday() == 0
 
     strat_catalog = [
@@ -820,6 +1000,10 @@ def run_live_strategies():
         regime_status_txt = f"<b>{market_temp} / 100</b>{exp_str}｜{temp_cmd_txt}"
     atr_txt = f"｜近3日ATR：<b>{tx_today['atr_3']:.0f} 點</b>" if tx_today else ""
 
+    entry_display = list(entered_today_msgs)
+    if skipped_s1_msgs:
+        entry_display.extend(skipped_s1_msgs)
+
     if is_monday:
         report = [
             f"📡 <b>【正式上線策略庫（{active_count} 大精銳・週一完整戰報）】</b>（{latest_date} 基準）",
@@ -829,7 +1013,7 @@ def run_live_strategies():
             *(exited_today_msgs or ["• 今日無到期或觸發停損之出場部位"]),
             "━━━━━━━━━━━━━━━━━━",
             "<b>🚀 二、今日新進場部位（T+1 全天候執行）</b>",
-            *(entered_today_msgs or ["• 今日無新成交進場部位"]),
+            *(entry_display or ["• 今日無新成交進場部位"]),
             "━━━━━━━━━━━━━━━━━━",
             "<b>📦 三、目前持有中部位（浮動損益）</b>",
             *(holding_msgs or ["• 目前無持有中部位"]),
@@ -847,14 +1031,14 @@ def run_live_strategies():
             f"🌡️ 市場溫度：{regime_status_txt}{atr_txt}",
             "━━━━━━━━━━━━━━━━━━",
         ]
-        has_activity = any([exited_today_msgs, entered_today_msgs, holding_msgs, next_sig_lines])
+        has_activity = any([exited_today_msgs, entry_display, holding_msgs, next_sig_lines])
         if not has_activity:
             report.append("📌 今日動態：無到期出場／無新進場／無持有部位／無新觸發訊號")
         else:
             if exited_today_msgs:
                 report.extend(["<b>💰 到期／停損出場</b>", *exited_today_msgs])
-            if entered_today_msgs:
-                report.extend(["<b>🚀 新進場部位</b>", *entered_today_msgs])
+            if entry_display:
+                report.extend(["<b>🚀 新進場與開盤檢核</b>", *entry_display])
             if holding_msgs:
                 report.extend(["<b>📦 持有中部位</b>", *holding_msgs])
             if next_sig_lines:
