@@ -21,32 +21,35 @@ def sync_vault():
     history = load_history()
     exps = history.get("experiments", [])
 
-    # 1. 依策略名稱去重複（保留最新一筆）
+    # 1. 依策略名稱去重複（保留最新一筆，但避免 v-opt 覆蓋同名原版）
     dedup_map = {}
     for item in exps:
         name = str(item.get("name", "")).strip()
         if not name:
             continue
-        # 補齊台指期 avg_pts / avg_ret 雙欄位相容性，消除網頁 undefined點
         if item.get("type") == "futures":
             val = item.get("avg_pts") if item.get("avg_pts") is not None else item.get("avg_ret", 0)
             item["avg_pts"] = val
             item["avg_ret"] = val
-        dedup_map[name] = item
+        ver = str(item.get("version", "")).strip()
+        key = f"{name}__vopt" if ver == "v-opt" else name
+        dedup_map[key] = item
 
     cleaned_exps = list(dedup_map.values())
 
-    # 2. 重設所有策略的 production 狀態，僅精準標記最終定案主力並同步 S7 最新 TXO 濾網規格
+    # 2. 重設所有策略的 production 狀態，排除 v-opt 衍生實驗變體誤升格為正式主力
     prod_count = 0
     for item in cleaned_exps:
         name = str(item.get("name", ""))
-        if any(kw in name for kw in EXACT_PRODUCTION):
+        is_opt_variant = (str(item.get("version", "")).strip() == "v-opt")
+
+        if (not is_opt_variant) and any(kw in name for kw in EXACT_PRODUCTION):
             item["tier"] = "production"
             item["passed"] = True
             if "三大法人現貨賣超>100億" in name:
                 item["condition_desc"] = (
                     "法人合計賣超>100億＋台指期正價差>0.25%＋選擇權P/C乖離20日<0（常態1.0%風險）；"
-                    "若TXO VIX同步上升升為高確信1.5%滿倉風險。出場看15分K收盤停損/移動停利。"
+                    "若TXO VIX同步上升升為高確信1.5%滿倉風險。隔日08:45日盤開盤進場，看15分K收盤停損/移動停利。"
                 )
                 item["pandas_expr"] = "(inst_total_yi < -100) & (basis_pct > 0.25) & (txo_pc_bias20 < 0)"
                 item["tier_label"] = "✅ AA級（1.0%風險；VIX上升升為AAA 1.5%）"
@@ -58,7 +61,7 @@ def sync_vault():
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = cleaned_exps
     save_history(history)
-    print(f"✅ 去重複完成（共 {len(cleaned_exps)} 組），已精準鎖定 {prod_count} 支正式定案主力（已同步 S7 TXO 濾網規格）！")
+    print(f"✅ 去重複完成（共 {len(cleaned_exps)} 組），已精準鎖定 {prod_count} 支正式定案主力（已排除 v-opt 誤升格）！")
 
 
 if __name__ == "__main__":
