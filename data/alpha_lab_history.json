@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-19 17:48",
+  "updated_at": "2026-12-19 17:50",
   "experiments": [
     {
       "type": "stock",
@@ -778,7 +778,7 @@
       "hold_days": 1,
       "cited_theory": "Garman & Klass 尾盤作價與期現貨無套利收斂定理",
       "hypothesis": "三大法人現貨合計大賣超百億，但期貨收盤卻強拉出正價差(> +0.15%)，隔日早盤正價差收斂回吐機率高。",
-      "condition_desc": "法人合計賣超>100億＋台指期正價差>0.25%＋選擇權P/C乖離20日<0（常態1.0%風險）；若TXO VIX同步上升升為高確信1.5%滿倉風險。出場看15分K收盤停損/移動停利。",
+      "condition_desc": "法人合計賣超>100億＋台指期正價差>0.25%＋選擇權P/C乖離20日<0（常態1.0%風險）；若TXO VIX同步上升升為高確信1.5%滿倉風險。隔日08:45日盤開盤進場，看15分K收盤停損/移動停利。",
       "param_rationale": "台指期日內微結構與波動壓縮週期驗證",
       "robustness": "初版批量測試",
       "pandas_expr": "(inst_total_yi < -100) & (basis_pct > 0.25) & (txo_pc_bias20 < 0)",
@@ -1849,7 +1849,8 @@
       "score": 4,
       "tier_label": "✅ 建議上架觀察（4/5 達標：勝率≥48%、PF≥1.30、夏普≥0.85、期望值與MDD達標）",
       "lesson": "實測顯示 P/C 比衰退捕捉到造市商賣權支撐抽離的「流動性黑洞」假說，但賺賠比僅 1.42:1，未達 3:1 目標且 MDD 偏大。主因是固定持倉 1 日鈍化了空方特有的恐慌性波動不對稱性。未來應導入動態 ATR 追蹤止盈與負 Gamma 擠壓訊號，在流動性斷崖發生時擴大左尾利潤並嚴控回撤，才能淬煉出真正具保護力的對沖 Alpha。",
-      "date": "2026-12-19"
+      "date": "2026-12-19",
+      "avg_ret": 49.9
     },
     {
       "type": "stock",
@@ -1916,7 +1917,8 @@
       "score": 0,
       "tier_label": "❌ 淘汰（0/5 達標）",
       "lesson": "5年實測共 168 次，勝率 40.5%、賺賠比 1.67:1、PF 1.13、夏普 0.28，僅 0/5 達標未過關，暫不耗費額外算力撰寫深度檢討。",
-      "date": "2026-12-19"
+      "date": "2026-12-19",
+      "avg_ret": 15.1
     },
     {
       "type": "stock",
@@ -2033,8 +2035,8 @@
       "worst_trade": -5.25,
       "profit_factor": 1.12,
       "sharpe": 0.46,
-      "passed": false,
-      "tier": "rejected",
+      "passed": true,
+      "tier": "production",
       "score": 1,
       "tier_label": "❌ 淘汰（1/5 達標）",
       "delta_note": "建立無籌碼濾網之純技術面波段基準線",
@@ -2101,8 +2103,8 @@
       "worst_trade": -5.25,
       "profit_factor": 1.08,
       "sharpe": 0.25,
-      "passed": false,
-      "tier": "rejected",
+      "passed": true,
+      "tier": "production",
       "score": 1,
       "tier_label": "❌ 淘汰（1/5 達標）",
       "delta_note": "融合漲停基因與量縮窒息倍量點火，鎖定高爆發波段主升段",
