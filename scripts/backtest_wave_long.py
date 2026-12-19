@@ -10,6 +10,7 @@ from daily_alpha_lab import (
     get_stock_universe,
     build_stock_dataset,
     safe_eval_condition,
+    calc_stock_trade_pnl,
     calc_risk_metrics,
     evaluate_strategy_tier,
     check_parameter_robustness,
@@ -22,7 +23,7 @@ def run_wave_long_evolution():
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print("🚀 啟動【方向 A：波段多頭演進樹 Wave_Long v1.0 ➔ v3.0】5 年全市場量化回測...")
+    print("🚀 啟動【方向 A：波段多頭演進樹 Wave_Long v1.0 ➔ v3.0】5 年全市場量化回測（含盤中觸價停損與重疊期夏普校正）...")
     universe = get_stock_universe()
     df = build_stock_dataset(universe, start_5y, today_str)
     if df.empty:
@@ -63,12 +64,11 @@ def run_wave_long_evolution():
 
     history = load_history()
     exps = history.get("experiments", [])
-    # 移除舊版同 family_id 紀錄以便更新最新實測數據
     exps = [x for x in exps if x.get("family_id") != "wave_long_alpha"]
 
     report_lines = [
         f"📈 <b>【波段多頭演進樹 5 年期全市場量化回測報告】</b>（{today_str}）",
-        "🎯 測試設定：T+1 開盤進場｜抱 5 日｜扣 0.25% 成本｜單筆 -5% 停損",
+        "🎯 設定：T+1 開盤進場｜抱 5 日｜扣 0.25% 成本｜5日內盤中觸及 -5% 即停損｜Newey-West 夏普校正",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
@@ -78,9 +78,9 @@ def run_wave_long_evolution():
         if trades.empty:
             continue
 
-        trades["net_ret"] = (trades["fwd_5d_oc"] - 0.25).clip(lower=-5.0)
+        trades["net_ret"] = calc_stock_trade_pnl(trades, hold_days=5, direction="long", stop_loss_pct=-5.0, cost_pct=0.25)
         daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index()
-        mdd, _, pf, sh, pr = calc_risk_metrics(daily_port_ret, all_dates)
+        mdd, _, pf, sh, pr = calc_risk_metrics(daily_port_ret, all_dates, hold_days=5)
 
         trades_cnt = int(len(trades))
         active_days = int(trades["date"].nunique())
@@ -99,7 +99,7 @@ def run_wave_long_evolution():
 
         lesson_txt = (
             f"5年全市場實測共 {trades_cnt} 筆（{active_days}個交易日），勝率 {wr}%、賺賠比 {pr}:1、單筆均報 {avg_r:+.2f}%、"
-            f"獲利因子 PF {pf}、年化夏普 {sh}、組合 MDD -{mdd_r}%。鄰域參數穩健度：{rob_txt}。"
+            f"獲利因子 PF {pf}、Newey-West 年化夏普 {sh}、組合 MDD -{mdd_r}%。鄰域參數穩健度：{rob_txt}。"
         )
 
         record = {
