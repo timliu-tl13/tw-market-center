@@ -408,11 +408,10 @@ def fetch_recent_full_session_tx(days=120):
     night_map = night_df.set_index("date")[["open", "max", "min", "close"]].to_dict("index") if not night_df.empty else {}
 
     full_rows = []
-    dates_list = day_df["date"].tolist()
     for idx, row in day_df.iterrows():
         d_str = str(row["date"])
-        prev_d_str = str(dates_list[idx - 1]) if idx > 0 else ""
-        n_bar = night_map.get(prev_d_str)
+        # 修正：FinMind 的 after_market 日期本身已歸屬次一交易日 d_str，不可再用 prev_d_str
+        n_bar = night_map.get(d_str)
 
         sess_open = n_bar["open"] if n_bar and n_bar["open"] > 0 else row["open"]
         sess_high = max(row["max"], n_bar["max"]) if n_bar and n_bar["max"] > 0 else row["max"]
