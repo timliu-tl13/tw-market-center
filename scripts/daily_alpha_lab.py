@@ -28,6 +28,8 @@ TX_1M_CACHE_PATH = "data/tx_1m_5y.parquet"
 TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 STOCK_CACHE_PATH = "data/stock_5y_cache.parquet"
 
+MIN_FUTURES_TRADES = 80
+
 DEFAULT_STOCK_UNIVERSE = [
     "2330", "2317", "2454", "2382", "2308", "3231", "2357", "3017", "3324", "2376",
     "2356", "2301", "2324", "3037", "3034", "3711", "2345", "2379", "3443", "3661",
@@ -847,8 +849,9 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台股個股交易假說」。
 **你可以自由在 `derived_features` 裡發明 1～3 個全新衍生特徵**（例如量價滾動相關係數、Z-score、偏態 skew、波動加速度、均線斜率等），再於 `pandas_expr` 中引用它們。
 
-【重要頻率要求】：
-過去 5 年約 1,220 個交易日，策略必須具備實戰週轉率（**5 年總交易筆數必須介於 250 筆 ～ 2,500 筆之間**）。
+【重要頻率與簡潔要求】：
+1. 過去 5 年約 1,220 個交易日，策略必須具備實戰週轉率（**5 年總交易筆數必須介於 250 筆 ～ 2,500 筆之間**）。
+2. 為避免過擬合，`pandas_expr` 最多只組合 3～4 個條件。
 
 【已納入大腦的經典量化理論庫】：
 {lit_context}
@@ -903,14 +906,14 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
             trades = work_df[mask].copy()
             if len(trades) < 250:
                 print(f"  ↳ [個股實驗] 第 {attempt+1} 次樣本不足（{len(trades)} 筆 < 250）：{expr}")
-                feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 筆，未達至少 250 筆標準！請放寬門檻數值。"
+                feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 筆，未達至少 250 筆標準！請直接刪減 1～2 個條件並大幅放寬門檻。"
                 continue
 
             ret_col = f"fwd_{hold_days}d_oc"
             trades = trades.dropna(subset=[ret_col]).sort_values(["date", "code"]).copy()
             if len(trades) < 250:
                 print(f"  ↳ [個股實驗] 第 {attempt+1} 次有效出場樣本不足（{len(trades)} 筆）")
-                feedback_note = "⚠️ 有效出場樣本不足 250 筆，請放寬條件。"
+                feedback_note = "⚠️ 有效出場樣本不足 250 筆，請刪減條件並放寬門檻。"
                 continue
 
             trades["net_ret"] = (-trades[ret_col] - 0.25).clip(lower=-5.0) if direction == "short" else (trades[ret_col] - 0.25).clip(lower=-5.0)
@@ -994,6 +997,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     dir_code = "long" if is_long else "short"
     dir_zh = "做多" if is_long else "放空"
     use_intraday_1m = (not is_swing) and has_1m and ("intraday_0915_1330_pts" in df.columns)
+    min_trades = MIN_FUTURES_TRADES
 
     dir_override = (
         "【本題特別指示】：忽略上方偏重放空的預設限制，本題請專注設計台指期短線做多策略。"
@@ -1023,8 +1027,13 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 {dir_override}
 
 請提出 1 個**全新、與過去歷史紀錄完全不重複**的{role_desc}。
-**你可以自由在 `derived_features` 裡發明 1～3 個全新衍生特徵**（例如基差 Z-score、量價滾動相關係數、報酬偏態/峰態、波動率加速度、期貨×選擇權二階背離等），再於 `pandas_expr` 中引用它們。
-方向強制為{dir_zh}（`"direction": "{dir_code}"`），5 年交易次數必須介於 120 次 ～ 600 次之間。
+**你可以自由在 `derived_features` 裡發明 1～2 個全新衍生特徵**（例如基差 Z-score、量價滾動相關係數、報酬偏態/峰態、波動率加速度、期貨×選擇權背離等），再於 `pandas_expr` 中引用它們。
+方向強制為{dir_zh}（`"direction": "{dir_code}"`），5 年（共約 1,217 個交易日）交易次數必須介於 **{min_trades} 次 ～ 500 次**之間。
+
+【防過擬合與結構硬性規則（極重要，違反必導致樣本不足）】：
+1. **`pandas_expr` 總條件數最多只能有 3～4 個**（即 `&` 連接號最多只能有 2～3 個：1 個核心因子 ＋ 最多 2 個輔助濾網）。嚴禁同時疊加 5 個以上條件！
+2. 優先使用 T 日收盤已知因子（籌碼、選擇權 P/C 或 VIX、基差、均線乖離、波動率），**請勿習慣性加上雙邊 `next_gap_pct` 窄區間**，以免實盤滑價並切碎樣本。
+3. 門檻請採用常見分位數尺度（例如 Z-score 用 `> 0.5` 或 `< -0.5`，不要設 `> 2.0` 極端值導致 5 年不到 {min_trades} 次）。
 
 【已納入大腦的經典量化理論庫】：
 {lit_context}
@@ -1038,7 +1047,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 - 量能倍數：vr1, vr5
 - 現貨三大法人(億元)：foreign_yi, trust_yi, inst_total_yi, foreign_3d_yi
 - 選擇權情緒與支撐壓力：txo_vix, txo_vix_chg, txo_pc_ratio, txo_pc_bias20, dist_call_oi_pct, dist_put_oi_pct
-- 隔日開盤過濾（僅限 pandas_expr）：next_gap_pct{extra_1m_fields}
+- 隔日開盤過濾（非必要請勿使用，僅限 pandas_expr）：next_gap_pct{extra_1m_fields}
 
 【derived_features 範例（支援 Series.rolling / shift / diff / pct_change / corr / skew / kurt / std / mean / rank / np）】：
 - "basis_z20 = (basis_pct - basis_pct.rolling(20).mean()) / basis_pct.rolling(20).std().replace(0, np.nan)"
@@ -1057,7 +1066,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
   "condition_desc": "白話文進出場條件說明（55字內）",
   "param_rationale": "明確解釋每個數值門檻的市場結構依據（85字內）",
   "derived_features": ["新特徵公式字串，若不需要可留空陣列 []"],
-  "pandas_expr": "合法的 Pandas 布林運算式，只能使用基礎欄位與你在 derived_features 定義的新欄位"
+  "pandas_expr": "合法的 Pandas 布林運算式（最多 3~4 個條件），只能使用基礎欄位與你在 derived_features 定義的新欄位"
 }}
 """
         idea = call_gemini_json(prompt)
@@ -1078,16 +1087,19 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             work_df, applied_feats = apply_derived_features(df, derived_list, group_col=None)
             mask = safe_eval_condition(work_df, expr)
             trades = work_df[mask].copy()
-            if len(trades) < 120:
-                print(f"  ↳ [{role_desc}] 第 {attempt+1} 次樣本不足（{len(trades)} 次 < 120）：{expr}")
-                feedback_note = f"⚠️ 上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次，未達至少 120 次標準！請放寬門檻數值。"
+            if len(trades) < min_trades:
+                print(f"  ↳ [{role_desc}] 第 {attempt+1} 次樣本不足（{len(trades)} 次 < {min_trades}）：{expr}")
+                feedback_note = (
+                    f"⚠️ 嚴重警告：上一次條件 `{expr}` 5年僅觸發 {len(trades)} 次（未達至少 {min_trades} 次標準）！"
+                    f"原因通常是條件疊太多或門檻太嚴。這次請**直接刪除 1～2 個輔助條件（特別是拿掉 next_gap_pct 或多餘的均線限制，只保留 2～3 個核心條件）**，並大幅放寬數值門檻！"
+                )
                 continue
 
             pts_col = "intraday_0915_1330_pts" if use_intraday_1m else f"fwd_{hold_days}d_pts"
             trades = trades.dropna(subset=[pts_col]).sort_values("date").copy()
-            if len(trades) < 120:
+            if len(trades) < min_trades:
                 print(f"  ↳ [{role_desc}] 第 {attempt+1} 次有效出場樣本不足（{len(trades)} 次）")
-                feedback_note = "⚠️ 有效出場樣本不足 120 次，請放寬條件。"
+                feedback_note = f"⚠️ 有效出場樣本不足 {min_trades} 次，請直接刪掉 1～2 個過濾條件並放寬門檻。"
                 continue
 
             sl_cap = 600.0 if is_swing else 500.0
@@ -1675,7 +1687,6 @@ def run_audit(keyword=""):
 
     trades["year"] = trades["date"].astype(str).str.slice(0, 4)
 
-    # 計算最大連續虧損次數
     max_lose_streak = 0
     curr_streak = 0
     for val in trades["net_pnl"].tolist():
@@ -1705,6 +1716,98 @@ def run_audit(keyword=""):
     print(trades[keep_cols].tail(15).to_string(index=False))
 
 
+def run_retest():
+    """針對『台指流動性抽離誘多空』進行原版 vs 改版（收緊外資賣超、移除 next_gap_pct、指數比例動態停損上限）對比回測"""
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
+
+    df, _ = build_futures_dataset(start_5y, today_str)
+    if df.empty:
+        print("⚠️ 無法建立台指期資料集。")
+        return
+
+    all_dates = sorted(df["date"].unique().tolist())
+    derived = ["pc_decay = txo_pc_ratio - txo_pc_ratio.rolling(5).mean()"]
+    work_df, _ = apply_derived_features(df, derived, group_col=None)
+
+    variants = [
+        {
+            "label": "原版 Baseline（含 next_gap_pct + inst_total_yi<30 + 500點硬上限）",
+            "expr": "(pc_decay < 0.0) & (inst_total_yi < 30) & (night_ret_pct < 0.4) & (bias_ma5 < 0.8) & (bias_ma20 > -3.5) & (next_gap_pct >= -0.7) & (next_gap_pct <= 0.8)",
+            "hold_days": 1,
+            "pct_sl_cap": None
+        },
+        {
+            "label": "改版 V1（移除 next_gap_pct 與 bias_ma5 + 收緊外資 foreign_yi < -50）",
+            "expr": "(pc_decay < 0.0) & (foreign_yi < -50) & (night_ret_pct < 0.4) & (bias_ma20 > -3.5)",
+            "hold_days": 1,
+            "pct_sl_cap": None
+        },
+        {
+            "label": "改版 V2（移除 next_gap_pct + 外資重賣 foreign_yi < -100 + VIX未急縮）",
+            "expr": "(pc_decay < 0.0) & (foreign_yi < -100) & (txo_vix_chg > -0.5) & (bias_ma20 > -4.0)",
+            "hold_days": 1,
+            "pct_sl_cap": None
+        },
+        {
+            "label": "改版 V3（V1 條件 + 停損上限隨指數點位彈性擴展 max(500點, 指數×1.8%)）",
+            "expr": "(pc_decay < 0.0) & (foreign_yi < -50) & (night_ret_pct < 0.4) & (bias_ma20 > -3.5)",
+            "hold_days": 1,
+            "pct_sl_cap": 0.018
+        }
+    ]
+
+    report_lines = [
+        f"🔬 <b>【台指流動性抽離誘多空・改版對比實驗】</b>（{today_str}）",
+        "━━━━━━━━━━━━━━━━━━"
+    ]
+
+    for v in variants:
+        print(f"\n========================================\n🧪 {v['label']}\n條件：{v['expr']}")
+        pts_col = f"fwd_{v['hold_days']}d_pts"
+        mask = safe_eval_condition(work_df, v["expr"])
+        sub = work_df[mask].dropna(subset=[pts_col]).sort_values("date").copy()
+        if sub.empty:
+            print("  ⚠️ 無觸發交易")
+            continue
+
+        if v["pct_sl_cap"] is not None:
+            dyn_cap = np.maximum(500.0, sub["close"] * float(v["pct_sl_cap"]))
+            dyn_sl = np.minimum(np.maximum(sub["atr3_pts"] * 0.6, 80.0), dyn_cap)
+        else:
+            dyn_sl = (sub["atr3_pts"] * 0.6).clip(lower=80.0, upper=500.0)
+
+        raw_pts = -sub[pts_col] - 6.0
+        sub["net_pts"] = np.maximum(raw_pts, -dyn_sl - 6.0)
+        sub["year"] = sub["date"].astype(str).str.slice(0, 4)
+
+        daily_pts = sub.set_index("date")["net_pts"]
+        mdd, _, pf, sharpe, payoff = calc_risk_metrics(daily_pts, all_dates)
+        wr = round(float((sub["net_pts"] > 0).mean() * 100), 1)
+        avg_pts = round(float(sub["net_pts"].mean()), 1)
+        tot_pts = int(round(float(sub["net_pts"].sum()), 0))
+        mdd_pts = int(round(mdd, 0))
+
+        print(f"📌 5年總計：{len(sub)} 次｜勝率 {wr}%｜賺賠比 {payoff}:1｜均 {avg_pts:+.1f} 點｜合計 {tot_pts:+} 點｜PF {pf}｜夏普 {sharpe}｜MDD -{mdd_pts} 點")
+        yr_summaries = []
+        for yr, grp in sub.groupby("year"):
+            y_wr = float((grp["net_pts"] > 0).mean() * 100)
+            y_tot = int(round(float(grp["net_pts"].sum()), 0))
+            y_avg = float(grp["net_pts"].mean())
+            print(f"  {yr}：{len(grp):>3} 筆｜勝率 {y_wr:>5.1f}%｜均 {y_avg:>+6.1f}點｜合計 {y_tot:>+6}點")
+            if yr in ("2025", "2026"):
+                yr_summaries.append(f"{yr}: {len(grp)}筆/{y_tot:+}點")
+
+        report_lines.append(
+            f"• <b>{v['label']}</b>\n"
+            f"  └ 5年 {len(sub)}次｜勝率 <b>{wr}%</b>｜賺賠比 <b>{payoff}:1</b>｜均 <b>{avg_pts:+.1f}點</b>｜PF <b>{pf}</b>｜夏普 <b>{sharpe}</b>｜MDD -{mdd_pts}點\n"
+            f"  └ 近兩年：{'｜'.join(yr_summaries)}"
+        )
+
+    send_telegram_text("\n".join(report_lines), label="策略改版對比回測")
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "daily"
     if mode == "encrypt_only":
@@ -1714,5 +1817,7 @@ if __name__ == "__main__":
     elif mode == "audit":
         kw = sys.argv[2] if len(sys.argv) > 2 else ""
         run_audit(kw)
+    elif mode == "retest":
+        run_retest()
     else:
         run_daily()
