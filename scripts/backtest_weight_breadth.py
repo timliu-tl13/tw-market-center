@@ -9,6 +9,7 @@ from daily_alpha_lab import (
     sfloat,
     fetch_finmind,
     build_futures_dataset,
+    calc_futures_trade_pnl,
     calc_risk_metrics,
     evaluate_strategy_tier,
     send_telegram_text
@@ -65,7 +66,6 @@ def build_weight_breadth_features(start_date, end_date):
             p_df["f_shares"] = 0.0
             p_df["t_shares"] = 0.0
 
-        # 換算為真實新台幣億元，避免高價股與低價金控股張數失真
         p_df["foreign_yi_stock"] = p_df["f_shares"] * p_df["close"] / 1e8
         p_df["trust_yi_stock"] = p_df["t_shares"] * p_df["close"] / 1e8
         keep = ["code", "date", "open", "max", "min", "close", "Trading_Volume", "foreign_yi_stock", "trust_yi_stock"]
@@ -82,7 +82,6 @@ def build_weight_breadth_features(start_date, end_date):
     if merged.empty:
         return pd.DataFrame()
 
-    # 逐檔計算日漲幅、黑K與量比
     parts = []
     for code, grp in merged.groupby("code"):
         g = grp.sort_values("date").copy()
@@ -121,15 +120,16 @@ def build_weight_breadth_features(start_date, end_date):
     feat["core_bk_ratio"] = panel.groupby("date")["is_black_k"].mean()
     feat["core_up_ratio"] = panel.groupby("date")["is_up"].mean()
 
-    # 核心背離指標
     feat["tsmc_tech_div"] = (feat["tsmc_ret"] - feat["tech_ret_mean"]).round(3)
     feat["fin_tech_div"] = (feat["fin_ret_mean"] - feat["tech_ret_mean"]).round(3)
     feat["elec_fin_foreign_yi"] = (feat["tech_foreign_yi"] + feat["fin_foreign_yi"]).round(2)
 
-    # 融合台積電個股期貨 (CDF) 日盤近月基差變化
     print("📥 正在抓取台積電個股期貨 (CDF) 計算期現貨基差領先指標...")
     cdf_raw = fetch_finmind("TaiwanFuturesDaily", data_id="CDF", start_date=start_date, end_date=end_date)
     if not cdf_raw.empty and "close" in cdf_raw.columns:
+        if "contract_date" in cdf_raw.columns:
+            c_ser = cdf_raw["contract_date"].astype(str).str.strip()
+            cdf_raw = cdf_raw[~c_ser.str.contains("/") & (c_ser.str.len() <= 6)].copy()
         for col in ["close", "volume"]:
             if col in cdf_raw.columns:
                 cdf_raw[col] = cdf_raw[col].apply(sfloat)
@@ -143,7 +143,6 @@ def build_weight_breadth_features(start_date, end_date):
         cdf_day = cdf_day.sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date", keep="first")
         feat["cdf_close"] = feat.index.map(cdf_day.set_index("date")["close"])
         raw_basis = (feat["cdf_close"] - feat["tsmc_close"]) / feat["tsmc_close"] * 100.0
-        # 截斷除權息換月極端跳動，保留日常微結構價差
         clean_basis = raw_basis.clip(lower=-1.5, upper=1.5)
         feat["cdf_basis_pct"] = clean_basis.round(3)
         feat["cdf_basis_diff5"] = (clean_basis - clean_basis.rolling(5).mean()).round(3)
@@ -158,20 +157,27 @@ def build_weight_breadth_features(start_date, end_date):
     return feat
 
 
-def run_breadth_backtest():
+def run_breadth_backtest(update_only=False):
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    tx_df, _ = build_futures_dataset(start_5y, today_str)
     b_df = build_weight_breadth_features(start_5y, today_str)
+    if update_only:
+        return
+    tx_df, _ = build_futures_dataset(start_5y, today_str)
     if tx_df.empty or b_df.empty:
         print("⚠️ 資料集建立失敗，無法執行回測。")
         return
 
-    df = tx_df.merge(b_df, on="date", how="inner").sort_values("date").reset_index(drop=True)
+    # build_futures_dataset 已自動融合 BREADTH_FEAT_CACHE，若尚未融合才補 merge
+    if "tsmc_tech_div" not in tx_df.columns:
+        df = tx_df.merge(b_df, on="date", how="inner").sort_values("date").reset_index(drop=True)
+    else:
+        df = tx_df.sort_values("date").reset_index(drop=True)
+
     all_dates = sorted(df["date"].unique().tolist())
-    has_cdf = df["cdf_basis_diff5"].notna().sum() > 100
+    has_cdf = ("cdf_basis_diff5" in df.columns) and (df["cdf_basis_diff5"].notna().sum() > 100)
 
     hypotheses = [
         {
@@ -218,8 +224,8 @@ def run_breadth_backtest():
     ]
 
     tg_lines = [
-        f"🧭 <b>【台指期×電金權值廣度背離 5年回測報告】</b>（{today_str}）",
-        f"📦 樣本：2330 ＋ 10大非台積電子 ＋ 6大金控 ＋ 台積期(CDF)",
+        f"🧭 <b>【台指期×電金權值廣度背離 5年無偷看校正回測】</b>（{today_str}）",
+        "⏱️ 進出場：隔日 08:45 日盤開盤進場（完全避開盤後籌碼時間差）＋盤中觸價停損＋Newey-West 夏普校正",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
@@ -230,12 +236,12 @@ def run_breadth_backtest():
 
         is_long = h["direction"] == "long"
         is_swing = h["hold_days"] >= 3
-        pts_col = f"fwd_{h['hold_days']}d_pts"
+        pts_col = f"fwd_{h['hold_days']}d_dayopen_pts"
 
         mask = df.eval(h["expr"], engine="python").fillna(False).astype(bool)
         sub = df[mask].dropna(subset=[pts_col]).sort_values("date").copy()
 
-        print(f"\n========================================\n🧪 [{h['id']}] {h['name']}（{'做多' if is_long else '放空'}・抱{h['hold_days']}日）")
+        print(f"\n========================================\n🧪 [{h['id']}] {h['name']}（{'做多' if is_long else '放空'}・隔日08:45進抱{h['hold_days']}日）")
         print(f"條件：{h['expr']}")
         if len(sub) < 15:
             print(f"  ⚠️ 觸發樣本過少（{len(sub)} 次），跳過統計。")
@@ -245,12 +251,14 @@ def run_breadth_backtest():
         sl_cap = 600.0 if is_swing else 500.0
         sl_mult = 0.8 if is_swing else 0.6
         dyn_sl = (sub["atr3_pts"] * sl_mult).clip(lower=80.0, upper=sl_cap)
-        raw_pts = (sub[pts_col] if is_long else -sub[pts_col]) - 6.0
-        sub["net_pts"] = np.maximum(raw_pts, -dyn_sl - 6.0)
+        sub["net_pts"] = calc_futures_trade_pnl(
+            sub, h["hold_days"], is_long=is_long, dyn_sl_series=dyn_sl,
+            use_intraday=False, use_day_open=True
+        )
         sub["year"] = sub["date"].astype(str).str.slice(0, 4)
 
         daily_pts = sub.set_index("date")["net_pts"]
-        mdd, _, pf, sharpe, payoff = calc_risk_metrics(daily_pts, all_dates)
+        mdd, _, pf, sharpe, payoff = calc_risk_metrics(daily_pts, all_dates, hold_days=h["hold_days"])
         wr = round(float((sub["net_pts"] > 0).mean() * 100), 1)
         avg_pts = round(float(sub["net_pts"].mean()), 1)
         tot_pts = int(round(float(sub["net_pts"].sum()), 0))
@@ -276,7 +284,7 @@ def run_breadth_backtest():
 
         dir_tag = "做多" if is_long else "放空"
         tg_lines.append(
-            f"<b>[{h['id']}] {h['name']}</b>（{dir_tag}・抱{h['hold_days']}日）\n"
+            f"<b>[{h['id']}] {h['name']}</b>（{dir_tag}・隔日08:45進抱{h['hold_days']}日）\n"
             f"├ 理論：{h['theory']}\n"
             f"├ 5年：<b>{len(sub)}次</b>｜勝率 <b>{wr}%</b>｜賺賠比 <b>{payoff}:1</b>｜均 <b>{avg_pts:+.1f}點</b>\n"
             f"├ 風控：PF <b>{pf}</b>｜夏普 <b>{sharpe}</b>｜MDD <b>-{mdd_pts}點</b>（{' / '.join(yr_notes)}）\n"
@@ -284,8 +292,9 @@ def run_breadth_backtest():
         )
         tg_lines.append("──────────────────")
 
-    send_telegram_text("\n".join(tg_lines), label="電金權值廣度背離回測")
+    send_telegram_text("\n".join(tg_lines), label="電金權值廣度背離校正回測")
 
 
 if __name__ == "__main__":
-    run_breadth_backtest()
+    only_upd = ("--update-only" in sys.argv)
+    run_breadth_backtest(update_only=only_upd)
