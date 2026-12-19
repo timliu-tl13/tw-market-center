@@ -22,7 +22,7 @@ HEAVY_EXCLUDE = {
 
 def is_excluded(code):
     c = str(code).strip()
-    return c.startswith("28") or c.startswith("58") or c.startswith("60") or (c in HEAVY_EXCLUDE)
+    return len(c) != 4 or c.startswith(("28", "58", "60", "00")) or (c in HEAVY_EXCLUDE)
 
 
 def load_notify_state():
@@ -48,27 +48,67 @@ def make_list_signature(chip_date, prime_list, sniper_list):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def has_single_stock_chip_data(s):
+    return (
+        abs(float(s.get("d1", 0) or 0)) > 0.001
+        or abs(float(s.get("mf1", 0) or 0)) > 0.001
+        or abs(float(s.get("mf5", 0) or 0)) > 0.001
+    )
+
+
 def check_chip_data_completeness(v7_stocks):
     """檢驗全市場分點分散度與主力數據是否已完整更新，避免殘缺數據產出失真名單"""
     valid_universe = [s for s in v7_stocks if not is_excluded(s.get("c", ""))]
     if not valid_universe:
         return False, 0.0
-    complete_cnt = sum(
-        1 for s in valid_universe
-        if abs(float(s.get("d1", 0))) > 0.001
-        or abs(float(s.get("mf1", 0))) > 0.001
-        or abs(float(s.get("mf5", 0))) > 0.001
-    )
+    complete_cnt = sum(1 for s in valid_universe if has_single_stock_chip_data(s))
     ratio = round(complete_cnt / len(valid_universe) * 100.0, 1)
     return ratio >= 50.0, ratio
 
 
-def has_single_stock_chip_data(s):
-    return (
-        abs(float(s.get("d1", 0))) > 0.001
-        or abs(float(s.get("mf1", 0))) > 0.001
-        or abs(float(s.get("mf5", 0))) > 0.001
-    )
+def select_black_k_prime_candidates(v7_stocks):
+    """統一晚間選股、早盤09:15點名與實盤S1之打黑K首選篩選與優先權排序"""
+    candidates = []
+    for s in v7_stocks:
+        c = str(s.get("c", "")).strip()
+        if is_excluded(c) or s.get("news_risk"):
+            continue
+        if not has_single_stock_chip_data(s):
+            continue
+
+        bs = int(s.get("bs", 0) or 0)
+        chg = float(s.get("chg", 0) or 0)
+        dt1 = float(s.get("dt1", 0) or 0)
+        d1 = float(s.get("d1", 0) or 0)
+        vol_ratio = float(s.get("vr1") if s.get("vr1") is not None else (s.get("vr5", 1.0) or 1.0))
+
+        is_concentrated = d1 <= -15.0
+        is_surge_weak = (not is_concentrated) and chg >= -2.0 and bs in (1, 2) and vol_ratio >= 1.5
+        is_early_crack = (not is_concentrated) and chg >= -2.0 and bs == 1 and (chg >= 1.0 or dt1 >= 18.0)
+        is_prime = bool(s.get("isBlackKPrime")) or (
+            (not is_concentrated) and chg >= -2.0 and (1 <= bs <= 3) and (
+                is_surge_weak or bs in (2, 3) or is_early_crack
+            )
+        )
+
+        if is_prime:
+            if s.get("bk_priority") is not None:
+                priority = float(s["bk_priority"])
+            elif is_surge_weak:
+                priority = 100.0 + vol_ratio * 10.0
+            elif bs in (2, 3):
+                priority = 60.0 + (4 - bs) * 5.0 + (10.0 if chg >= 1.0 else 0.0)
+            else:
+                priority = 40.0 + chg
+
+            s_copy = dict(s)
+            s_copy["_priority"] = priority
+            s_copy["_is_surge_weak"] = is_surge_weak
+            s_copy["_vol_ratio"] = vol_ratio
+            candidates.append(s_copy)
+
+    candidates.sort(key=lambda x: (-x.get("_priority", 0), float(x.get("sc", 0) or 0)))
+    return candidates
 
 
 def send_telegram(text):
@@ -76,28 +116,54 @@ def send_telegram(text):
         print("⚠️ 尚未設定 TG_BOT_TOKEN 或 TG_CHAT_ID，跳過發送。")
         return False
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": TG_CHAT_ID,
-        "text": text,
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True
-    }
-    for attempt in range(3):
-        try:
-            resp = requests.post(url, json=payload, timeout=20)
-            if resp.status_code == 200:
-                print("✅ Telegram 訊息發送成功！")
-                return True
-            print(f"⚠️ Telegram 回應異常 (第 {attempt + 1} 次): {resp.status_code} {resp.text[:150]}")
-        except Exception as e:
-            print(f"⚠️ Telegram 連線瞬斷 (第 {attempt + 1} 次重試): {e}")
-        time.sleep(3 * (attempt + 1))
-    print("❌ Telegram 連續 3 次發送失敗，略過通知以確保數據正常存檔。")
-    return False
+    safe_html = (
+        text.replace("<b>", "__B_OPEN__").replace("</b>", "__B_CLOSE__")
+        .replace("<code>", "__C_OPEN__").replace("</code>", "__C_CLOSE__")
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("__B_OPEN__", "<b>").replace("__B_CLOSE__", "</b>")
+        .replace("__C_OPEN__", "<code>").replace("__C_CLOSE__", "</code>")
+    )
+    for chunk in [safe_html[i:i + 3800] for i in range(0, len(safe_html), 3800)]:
+        payload = {
+            "chat_id": TG_CHAT_ID,
+            "text": chunk,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True
+        }
+        sent = False
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, json=payload, timeout=20)
+                if resp.status_code == 200:
+                    sent = True
+                    break
+                if resp.status_code == 400 and "parse entities" in resp.text:
+                    plain_text = (
+                        chunk.replace("<b>", "").replace("</b>", "")
+                        .replace("<code>", "").replace("</code>", "")
+                        .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                    )
+                    r2 = requests.post(
+                        url,
+                        json={"chat_id": TG_CHAT_ID, "text": plain_text, "disable_web_page_preview": True},
+                        timeout=20
+                    )
+                    if r2.status_code == 200:
+                        sent = True
+                        break
+                print(f"⚠️ Telegram 回應異常 (第 {attempt + 1} 次): {resp.status_code} {resp.text[:150]}")
+            except Exception as e:
+                print(f"⚠️ Telegram 連線瞬斷 (第 {attempt + 1} 次重試): {e}")
+            time.sleep(3 * (attempt + 1))
+        if not sent:
+            print("❌ Telegram 連續 3 次發送失敗，略過通知以確保數據正常存檔。")
+            return False
+    print("✅ Telegram 訊息發送成功！")
+    return True
 
 
-def fetch_yahoo_intraday_quote(code):
-    """取得台股即時盤中報價（支援 .TW 上市與 .TWO 上櫃）"""
+def fetch_yahoo_intraday_quote(code, expected_tw_date=None):
+    """取得台股即時盤中報價（支援 .TW 上市與 .TWO 上櫃，並校驗是否為當日開盤報價以防假日誤推）"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0"}
     for suffix in [".TW", ".TWO"]:
         try:
@@ -109,6 +175,12 @@ def fetch_yahoo_intraday_quote(code):
             if not res:
                 continue
             meta = res[0].get("meta", {})
+            reg_time = meta.get("regularMarketTime")
+            if expected_tw_date and reg_time:
+                q_date = (datetime.utcfromtimestamp(int(reg_time)) + timedelta(hours=8)).strftime("%Y-%m-%d")
+                if q_date != expected_tw_date:
+                    return None
+
             prev_close = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
             reg_price = float(meta.get("regularMarketPrice") or 0)
             reg_vol = float(meta.get("regularMarketVolume") or 0) / 1000.0
@@ -152,23 +224,7 @@ def run_intraday_black_k_alert():
         return
 
     quotes_map = data.get("all_quotes", {})
-
-    candidates = []
-    for s in v7:
-        if is_excluded(s.get("c", "")):
-            continue
-        if s.get("news_risk"):
-            continue
-        if not has_single_stock_chip_data(s):
-            continue
-        bs = int(s.get("bs", 0))
-        chg = float(s.get("chg", 0))
-        d1 = float(s.get("d1", 0))
-        if d1 > -15.0 and chg >= -2.0 and 1 <= bs <= 3:
-            candidates.append(s)
-
-    candidates.sort(key=lambda x: (-float(x.get("vr1", 1.0)), float(x.get("sc", 0))))
-    watch_list = candidates[:25]
+    watch_list = select_black_k_prime_candidates(v7)[:25]
 
     if not watch_list:
         print("ℹ️ 無昨日打黑K候選名單。")
@@ -178,15 +234,17 @@ def run_intraday_black_k_alert():
     pace_factor = 4.2 if mins_elapsed <= 20 else (270.0 / mins_elapsed)
 
     hits = []
+    live_quote_cnt = 0
     for s in watch_list:
         code = str(s["c"])
         name = str(s["n"])
         prev_vol = float(s.get("v") or quotes_map.get(code, {}).get("v") or 0)
         if prev_vol <= 0:
             continue
-        q = fetch_yahoo_intraday_quote(code)
+        q = fetch_yahoo_intraday_quote(code, expected_tw_date=today_str)
         if not q:
             continue
+        live_quote_cnt += 1
         est_vol = q["vol_lots"] * pace_factor
         est_vr = round(est_vol / prev_vol, 2)
         chg_pct = q["chg_pct"]
@@ -196,6 +254,10 @@ def run_intraday_black_k_alert():
                 "c": code, "n": name, "p": q["price"],
                 "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1)
             })
+
+    if live_quote_cnt == 0:
+        print(f"⏭️ {today_str} 台股休市或尚未取得當日即時報價，自動略過早盤點名。")
+        return
 
     lines = [
         f"⚡ <b>【09:15 盤中打黑K v5.0 即時點名】</b>（{today_str}）",
@@ -227,7 +289,7 @@ def get_finmind_today_market_and_ohlc():
 
     latest_date = ""
     try:
-        r_cal = requests.get(FINMIND_URL, params=params_cal, timeout=20).json()
+        r_cal = requests.get(FINMIND_URL, params_cal, timeout=20).json()
         if r_cal.get("msg") == "success" and r_cal.get("data"):
             latest_date = sorted(list(set(x["date"] for x in r_cal["data"])))[-1]
     except Exception:
@@ -269,11 +331,13 @@ def get_finmind_today_market_and_ohlc():
     if os.path.exists(DATA_PATH):
         try:
             with open(DATA_PATH, "r", encoding="utf-8") as f:
-                ms = json.load(f).get("market_summary", {})
-            if ms.get("twse_chg") is not None:
-                taiex_chg = float(ms["twse_chg"])
-            if ms.get("tpex_chg") is not None:
-                tpex_chg = float(ms["tpex_chg"])
+                d_json = json.load(f)
+            if str(d_json.get("trade_date", "")) == latest_date:
+                ms = d_json.get("market_summary", {})
+                if ms.get("twse_chg") is not None:
+                    taiex_chg = float(ms["twse_chg"])
+                if ms.get("tpex_chg") is not None:
+                    tpex_chg = float(ms["tpex_chg"])
         except Exception:
             pass
 
@@ -328,46 +392,7 @@ def run_night_picks():
         send_telegram("\n".join(warn_lines))
         return
 
-    candidates = []
-    for s in v7:
-        if is_excluded(s.get("c", "")):
-            continue
-        if s.get("news_risk"):
-            continue
-        if not has_single_stock_chip_data(s):
-            continue
-
-        bs = int(s.get("bs", 0))
-        chg = float(s.get("chg", 0))
-        dt1 = float(s.get("dt1", 0))
-        d1 = float(s.get("d1", 0))
-        vol_ratio = float(s.get("vr1") if s.get("vr1") is not None else s.get("vr5", 1.0))
-
-        is_concentrated = d1 <= -15.0
-        is_surge_weak = (not is_concentrated) and chg >= -2.0 and bs in (1, 2) and vol_ratio >= 1.5
-        is_early_crack = (not is_concentrated) and chg >= -2.0 and bs == 1 and (chg >= 1.0 or dt1 >= 18.0)
-        is_prime = (not is_concentrated) and chg >= -2.0 and (1 <= bs <= 4) and (
-            is_surge_weak or bs in (2, 3) or is_early_crack
-        )
-
-        if is_prime:
-            if is_surge_weak:
-                priority = 100.0 + vol_ratio * 10.0
-            elif bs in (2, 3):
-                priority = 60.0 + (4 - bs) * 5.0 + (10.0 if chg >= 1.0 else 0.0)
-            else:
-                priority = 40.0 + chg
-            s_copy = dict(s)
-            s_copy["_priority"] = priority
-            s_copy["_is_surge_weak"] = is_surge_weak
-            s_copy["_vol_ratio"] = vol_ratio
-            candidates.append(s_copy)
-
-    # 完整名單（最多 30 檔）一律寫入 history，供隔日 16:15 驗收「全部推薦黑K」的真實勝率
-    prime_list = sorted(
-        candidates,
-        key=lambda x: (-x.get("_priority", 0), x.get("sc", 0))
-    )[:30]
+    prime_list = select_black_k_prime_candidates(v7)[:30]
 
     history = {}
     if os.path.exists(HISTORY_PATH):
@@ -410,7 +435,6 @@ def run_night_picks():
             save_notify_state(state)
         return
 
-    # TG 推播規則：列出全部 🔥 爆量標的；若 🔥 不足 10 檔，則補齊到至少 10 檔（不超過總候選數）
     surge_items = [s for s in prime_list if s.get("_is_surge_weak")]
     non_surge_items = [s for s in prime_list if not s.get("_is_surge_weak")]
     if len(surge_items) >= 10:
@@ -480,7 +504,11 @@ def run_afternoon_verify():
         return
 
     past_dates = [d for d in sorted(history.keys()) if d < latest_date]
-    target_pick_date = past_dates[-1] if past_dates else sorted(history.keys())[-1]
+    if not past_dates:
+        print("⚠️ 尚無前一交易日之推薦名單可驗收（避免拿當日名單自我驗收），略過。")
+        return
+
+    target_pick_date = past_dates[-1]
     picks = history[target_pick_date]
     if not picks:
         return
