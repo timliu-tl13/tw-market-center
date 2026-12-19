@@ -2,17 +2,28 @@ name: Daily Market Command Center Update
 
 on:
   schedule:
-    # 0. 晨間 06:00 (UTC 22:00 前一日)：市場溫度計＋6 大精銳戰報（週一完整版／週二～五精簡版）
+    # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋6 大精銳戰報
     - cron: '0 22 * * 0-4'
-    # 1. 早盤 09:05 (UTC 01:05)：提前排隊，捕捉 09:15~09:30 打黑K v5.0 預估量縮點名
+    # 1. 早盤 09:05 (UTC 01:05)：捕捉 09:15~09:30 打黑K v5.0 預估量縮點名
     - cron: '5 1 * * 1-5'
     # 2. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日「全部」打黑K勝率
     - cron: '15 8 * * 1-5'
-    # 3. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收（不重複推 verify）
+    # 3. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收
     - cron: '30 11 * * 1-5'
-    # 4. 晚間 22:30 (UTC 14:30)：更新資料並推播明日【晚間選股總表】（不重複推 verify）
+    # 4. 晚間 22:30 (UTC 14:30)：更新完整分點與選擇權快取、推播明日【晚間選股總表】
     - cron: '30 14 * * 1-5'
   workflow_dispatch:
+    inputs:
+      task_mode:
+        description: '手動執行模式 (all=完整更新 / live_only=僅跑溫度計+6大精銳 / spider_only=僅跑籌碼爬蟲 / intraday=早盤點名)'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - live_only
+          - spider_only
+          - intraday
 
 permissions:
   contents: write
@@ -20,7 +31,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Checkout repo
         uses: actions/checkout@v4
@@ -40,20 +51,28 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
-            HOUR_UTC=$(date -u +%H)
-            if [ "$HOUR_UTC" = "01" ]; then
-              python -u scripts/telegram_notify.py intraday
-            fi
+          if [ "${{ github.event.schedule }}" = "5 1 * * 1-5" ] || [ "${{ github.event.inputs.task_mode }}" = "intraday" ]; then
+            python -u scripts/telegram_notify.py intraday
           fi
 
       - name: Run Cloud Spider (Post-Market & Revenue)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
-          HOUR_UTC=$(date -u +%H)
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || { [ "$HOUR_UTC" != "01" ] && [ "$HOUR_UTC" != "22" ]; }; then
+          SCHED="${{ github.event.schedule }}"
+          MODE="${{ github.event.inputs.task_mode }}"
+          if [ "$SCHED" = "15 8 * * 1-5" ] || [ "$SCHED" = "30 11 * * 1-5" ] || [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ] || [ "$MODE" = "spider_only" ]; then
             python -u scripts/fetch_cloud_chip_data.py
+          fi
+
+      - name: Update TXO Options Cache (Night 22:30 & Morning 06:00)
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+        run: |
+          SCHED="${{ github.event.schedule }}"
+          MODE="${{ github.event.inputs.task_mode }}"
+          if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ]; then
+            python -u scripts/fetch_options_features.py
           fi
 
       - name: Morning Regime & Live Strategies Report (06:00 TW)
@@ -64,8 +83,9 @@ jobs:
           ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          HOUR_UTC=$(date -u +%H)
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$HOUR_UTC" = "22" ] || [ "$HOUR_UTC" = "23" ]; then
+          SCHED="${{ github.event.schedule }}"
+          MODE="${{ github.event.inputs.task_mode }}"
+          if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ]; then
             python -u scripts/backtest_market_regime.py
             python -u scripts/run_live_strategies.py
           fi
@@ -78,21 +98,24 @@ jobs:
           ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          HOUR_UTC=$(date -u +%H)
-          # verify 只在 16:15 (UTC 08) 或手動觸發時推播
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$HOUR_UTC" = "08" ]; then
+          SCHED="${{ github.event.schedule }}"
+          MODE="${{ github.event.inputs.task_mode }}"
+          if [ "$SCHED" = "15 8 * * 1-5" ] || [ "$MODE" = "all" ]; then
             python -u scripts/telegram_notify.py verify
           fi
-          # night 只在 22:30 (UTC 14/15) 或手動觸發時推播
-          if [ "$HOUR_UTC" = "14" ] || [ "$HOUR_UTC" = "15" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+          if [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ]; then
             python -u scripts/telegram_notify.py night
           fi
 
-      - name: Commit and Push JSON
+      - name: Commit and Push JSON & Caches
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           mkdir -p data public
-          git add -A public data
-          git reset -- data/live_strategies_ledger.json data/live_7_strategies_ledger.json || true
+          git add -A public
+          git add -f data/pick_track_history.json 2>/dev/null || true
+          git add -f data/monthly_revenue_5y.parquet 2>/dev/null || true
+          git add -f data/txo_daily_raw_5y.parquet 2>/dev/null || true
+          git add -f data/txo_features_5y.parquet 2>/dev/null || true
+          git reset -- data/live_strategies_ledger.json data/live_7_strategies_ledger.json 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update market dashboard data" && git pull --rebase --autostash origin main && git push origin main)
