@@ -43,7 +43,7 @@ DEFAULT_STOCK_UNIVERSE = [
 PROTECTED_COLS = {
     "date", "code", "open", "max", "min", "close", "volume",
     "day_open", "day_max", "day_min", "day_close", "night_close",
-    "next_open", "next_day_open", "next_close", "next_gap_pct",
+    "next_open", "next_day_open", "next_close", "next_gap_pct", "next_day_gap_pct",
     "fwd_1d_oc", "fwd_3d_oc", "fwd_5d_oc",
     "path_min_1d_oc", "path_min_3d_oc", "path_min_5d_oc",
     "path_max_1d_oc", "path_max_3d_oc", "path_max_5d_oc",
@@ -62,17 +62,17 @@ FORBIDDEN_COND_TOKENS = (
     "setattr", "delattr", "subprocess", "requests", "read_", "to_csv",
     "to_parquet", "to_json", "to_pickle",
     "fwd_", "next_open", "next_day_open", "next_close",
-    "path_min_", "path_max_", "intraday_0915_1330_pts"
+    "path_min_", "path_max_", "_fut_d", "intraday_0915_1330_pts"
 )
 
-FORBIDDEN_DERIVED_TOKENS = FORBIDDEN_COND_TOKENS + ("next_gap_pct",)
+FORBIDDEN_DERIVED_TOKENS = FORBIDDEN_COND_TOKENS + ("next_gap_pct", "next_day_gap_pct")
 
-# 盤後 15:10~16:30 才公布之籌碼與選擇權 OI 欄位：引用時台指期自動改以隔日 08:45 日盤開盤進場回測
 POST_1500_CHIP_TOKENS = (
     "foreign_yi", "trust_yi", "inst_total_yi", "foreign_3d_yi",
     "txo_pc_ratio", "txo_pc_bias20", "dist_call_oi_pct", "dist_put_oi_pct",
     "txo_vix", "txo_vix_chg",
-    "tsmc_foreign_yi", "tech_foreign_yi", "fin_foreign_yi", "elec_fin_foreign_yi"
+    "tsmc_foreign_yi", "tech_foreign_yi", "fin_foreign_yi", "elec_fin_foreign_yi",
+    "next_day_gap_pct"
 )
 
 _CACHED_MODELS = None
@@ -184,7 +184,6 @@ def calc_risk_metrics(pnl_series, all_trade_dates=None, hold_days=1):
     if pnl_series.empty:
         return 0.0, 0.0, 0.0, 0.0, 0.0
 
-    # 若同一日期有多筆（理論上已先聚合），統一按日加總
     if pnl_series.index.duplicated().any():
         pnl_series = pnl_series.groupby(level=0).sum()
 
@@ -229,50 +228,169 @@ def calc_risk_metrics(pnl_series, all_trade_dates=None, hold_days=1):
 
 
 def requires_day_open_entry(expr, derived_features=None):
-    """檢查條件式或衍生特徵是否引用盤後 15:10~16:30 才公布之籌碼/選擇權 OI；若是則對齊隔日 08:45 日盤開盤進場"""
+    """檢查條件式或衍生特徵是否引用盤後 15:10~16:30 才公布之籌碼/選擇權 OI 或 next_day_gap_pct；若是則對齊隔日 08:45 日盤開盤進場"""
     combined = str(expr or "") + " " + " ".join(str(x) for x in (derived_features or []))
-    if "next_gap_pct" in combined:
+    if "next_gap_pct" in combined and "next_day_gap_pct" not in combined:
         return False
     return any(tok in combined for tok in POST_1500_CHIP_TOKENS)
 
 
-def calc_stock_trade_pnl(trades_df, hold_days, direction, stop_loss_pct=-5.0, cost_pct=0.25):
-    """個股單筆與多日持倉損益計算（含持倉期間盤中最高/最低價觸價停損路徑檢核）"""
-    ret_col = f"fwd_{hold_days}d_oc"
+def calc_stock_trade_pnl(
+    trades_df, hold_days, direction,
+    stop_loss_pct=-5.0, cost_pct=0.25,
+    use_dynamic_atr=True, use_trailing=True
+):
+    """
+    個股保守逐日遞推損益計算（對齊實盤動態 ATR 停損與保本鎖利，零同日高低點偷看）：
+    - 每一持倉日優先檢查開盤跳空與盤中極值是否觸及停損／保護線；
+    - 唯有存活過當日，才依當日最大浮盈更新隔日生效之保本線（多單賺5%鎖+0.5%、賺10%移動回吐4.5%；空單賺2.5%鎖+0.3%）。
+    """
+    n = len(trades_df)
+    if n == 0:
+        return pd.Series(dtype=float, index=trades_df.index)
+
     is_short = str(direction).lower().strip() in ("short", "放空")
-    raw_close_ret = -trades_df[ret_col] if is_short else trades_df[ret_col]
-
-    adv_col = f"path_max_{hold_days}d_oc" if is_short else f"path_min_{hold_days}d_oc"
-    if adv_col in trades_df.columns:
-        worst_ret = -trades_df[adv_col] if is_short else trades_df[adv_col]
-        hit_stop = worst_ret <= stop_loss_pct
-        eff_raw = np.where(hit_stop, stop_loss_pct, raw_close_ret)
+    if use_dynamic_atr and ("atr3_pct" in trades_df.columns):
+        atr3_arr = trades_df["atr3_pct"].fillna(3.0).to_numpy(dtype=float)
+        init_sl = -np.clip(atr3_arr * 1.5, 3.5, 6.5)
     else:
-        eff_raw = np.maximum(raw_close_ret, stop_loss_pct)
+        init_sl = np.full(n, float(stop_loss_pct), dtype=float)
 
-    return pd.Series(eff_raw - cost_pct, index=trades_df.index)
+    has_daily_path = all(
+        f"_fut_d{i}_{k}" in trades_df.columns
+        for i in range(1, hold_days + 1)
+        for k in ("op", "hi", "lo", "cl")
+    )
+
+    if not has_daily_path:
+        ret_col = f"fwd_{hold_days}d_oc"
+        raw_close_ret = (-trades_df[ret_col] if is_short else trades_df[ret_col]).to_numpy(dtype=float)
+        adv_col = f"path_max_{hold_days}d_oc" if is_short else f"path_min_{hold_days}d_oc"
+        if adv_col in trades_df.columns:
+            worst_ret = (-trades_df[adv_col] if is_short else trades_df[adv_col]).to_numpy(dtype=float)
+            eff_raw = np.where(worst_ret <= init_sl, init_sl, raw_close_ret)
+        else:
+            eff_raw = np.maximum(raw_close_ret, init_sl)
+        return pd.Series(eff_raw - cost_pct, index=trades_df.index)
+
+    active = np.ones(n, dtype=bool)
+    cur_sl = init_sl.copy()
+    best_prof = np.zeros(n, dtype=float)
+    exit_raw = np.zeros(n, dtype=float)
+
+    for i in range(1, hold_days + 1):
+        op_r = trades_df[f"_fut_d{i}_op"].to_numpy(dtype=float)
+        hi_r = trades_df[f"_fut_d{i}_hi"].to_numpy(dtype=float)
+        lo_r = trades_df[f"_fut_d{i}_lo"].to_numpy(dtype=float)
+        cl_r = trades_df[f"_fut_d{i}_cl"].to_numpy(dtype=float)
+
+        if is_short:
+            op_pnl, worst_pnl, best_pnl, cl_pnl = -op_r, -hi_r, -lo_r, -cl_r
+        else:
+            op_pnl, worst_pnl, best_pnl, cl_pnl = op_r, lo_r, hi_r, cl_r
+
+        # Day 2 起先檢核隔日開盤跳空貫穿停損/保護線
+        if i > 1:
+            gap_hit = active & (op_pnl <= cur_sl)
+            exit_raw = np.where(gap_hit, op_pnl, exit_raw)
+            active = active & (~gap_hit)
+
+        # 檢核當日盤中極值觸發停損/保護線
+        sl_hit = active & (worst_pnl <= cur_sl)
+        exit_raw = np.where(sl_hit, cur_sl, exit_raw)
+        active = active & (~sl_hit)
+
+        # 唯有當日未被掃出場者，才更新有利極值供「隔日」啟動保本/移動停利（零同日順序偷看）
+        if use_trailing and i < hold_days:
+            best_prof = np.where(active, np.maximum(best_prof, best_pnl), best_prof)
+            if not is_short:
+                cur_sl = np.where(active & (best_prof >= 5.0), np.maximum(cur_sl, 0.5), cur_sl)
+                cur_sl = np.where(active & (best_prof >= 10.0), np.maximum(cur_sl, best_prof - 4.5), cur_sl)
+            else:
+                cur_sl = np.where(active & (best_prof >= 2.5), np.maximum(cur_sl, 0.3), cur_sl)
+
+        if i == hold_days:
+            exit_raw = np.where(active, cl_pnl, exit_raw)
+
+    return pd.Series(exit_raw - cost_pct, index=trades_df.index)
 
 
-def calc_futures_trade_pnl(trades_df, hold_days, is_long, dyn_sl_series, use_intraday=False, use_day_open=False, cost_pts=6.0):
-    """台指期損益計算（支援 15:00 夜盤進場、08:45 日盤進場、09:15 日內當沖，以及多日盤中觸價停損檢核）"""
+def calc_futures_trade_pnl(
+    trades_df, hold_days, is_long, dyn_sl_series,
+    use_intraday=False, use_day_open=False, cost_pts=6.0, use_trailing=True
+):
+    """
+    台指期保守逐日遞推損益計算（對齊實盤 ATR 停損與隔日保本／移動停利，零同日高低點偷看）
+    """
+    n = len(trades_df)
+    if n == 0:
+        return pd.Series(dtype=float, index=trades_df.index)
+
+    sl_arr = np.asarray(dyn_sl_series, dtype=float)
     if use_intraday and "intraday_0915_1330_pts" in trades_df.columns:
         pts_col = "intraday_0915_1330_pts"
-        raw_close_pts = (trades_df[pts_col] if is_long else -trades_df[pts_col])
-        return pd.Series(np.maximum(raw_close_pts, -dyn_sl_series) - cost_pts, index=trades_df.index)
+        raw_close_pts = (trades_df[pts_col] if is_long else -trades_df[pts_col]).to_numpy(dtype=float)
+        return pd.Series(np.maximum(raw_close_pts, -sl_arr) - cost_pts, index=trades_df.index)
 
-    suffix = "_dayopen_pts" if use_day_open else "_pts"
-    pts_col = f"fwd_{hold_days}d{suffix}"
-    adv_col = f"path_min_{hold_days}d{suffix}" if is_long else f"path_max_{hold_days}d{suffix}"
+    prefix = "_fut_d"
+    mode_tag = "dayopen" if use_day_open else "full"
+    has_daily_path = all(
+        f"{prefix}{i}_{k}_{mode_tag}_pts" in trades_df.columns
+        for i in range(1, hold_days + 1)
+        for k in ("op", "hi", "lo", "cl")
+    )
 
-    raw_close_pts = trades_df[pts_col] if is_long else -trades_df[pts_col]
-    if adv_col in trades_df.columns:
-        worst_pts = trades_df[adv_col] if is_long else -trades_df[adv_col]
-        hit_stop = worst_pts <= -dyn_sl_series
-        eff_raw = np.where(hit_stop, -dyn_sl_series, raw_close_pts)
-    else:
-        eff_raw = np.maximum(raw_close_pts, -dyn_sl_series)
+    if not has_daily_path:
+        suffix = "_dayopen_pts" if use_day_open else "_pts"
+        pts_col = f"fwd_{hold_days}d{suffix}"
+        adv_col = f"path_min_{hold_days}d{suffix}" if is_long else f"path_max_{hold_days}d{suffix}"
+        raw_close_pts = (trades_df[pts_col] if is_long else -trades_df[pts_col]).to_numpy(dtype=float)
+        if adv_col in trades_df.columns:
+            worst_pts = (trades_df[adv_col] if is_long else -trades_df[adv_col]).to_numpy(dtype=float)
+            eff_raw = np.where(worst_pts <= -sl_arr, -sl_arr, raw_close_pts)
+        else:
+            eff_raw = np.maximum(raw_close_pts, -sl_arr)
+        return pd.Series(eff_raw - cost_pts, index=trades_df.index)
 
-    return pd.Series(eff_raw - cost_pts, index=trades_df.index)
+    atr3_arr = trades_df["atr3_pts"].fillna(250.0).to_numpy(dtype=float)
+    active = np.ones(n, dtype=bool)
+    cur_sl = sl_arr.copy()  # 正數為停損距離；負數代表已鎖定獲利點數
+    best_prof = np.zeros(n, dtype=float)
+    exit_raw = np.zeros(n, dtype=float)
+
+    for i in range(1, hold_days + 1):
+        op_p = trades_df[f"{prefix}{i}_op_{mode_tag}_pts"].to_numpy(dtype=float)
+        hi_p = trades_df[f"{prefix}{i}_hi_{mode_tag}_pts"].to_numpy(dtype=float)
+        lo_p = trades_df[f"{prefix}{i}_lo_{mode_tag}_pts"].to_numpy(dtype=float)
+        cl_p = trades_df[f"{prefix}{i}_cl_{mode_tag}_pts"].to_numpy(dtype=float)
+
+        if is_long:
+            op_pnl, worst_pnl, best_pnl, cl_pnl = op_p, lo_p, hi_p, cl_p
+        else:
+            op_pnl, worst_pnl, best_pnl, cl_pnl = -op_p, -hi_p, -lo_p, -cl_p
+
+        if i > 1:
+            gap_hit = active & (op_pnl <= -cur_sl)
+            exit_raw = np.where(gap_hit, op_pnl, exit_raw)
+            active = active & (~gap_hit)
+
+        sl_hit = active & (worst_pnl <= -cur_sl)
+        exit_raw = np.where(sl_hit, -cur_sl, exit_raw)
+        active = active & (~sl_hit)
+
+        if use_trailing and i < hold_days:
+            best_prof = np.where(active, np.maximum(best_prof, best_pnl), best_prof)
+            be_hit = active & (best_prof >= atr3_arr * 0.45)
+            cur_sl = np.where(be_hit, np.minimum(cur_sl, -20.0), cur_sl)
+            tr_hit = active & (best_prof >= atr3_arr * 0.90)
+            eff_back = np.where((not is_long) & (best_prof >= atr3_arr * 1.5), atr3_arr * 0.35, atr3_arr * 0.45)
+            locked = best_prof - eff_back
+            cur_sl = np.where(tr_hit, np.minimum(cur_sl, -locked), cur_sl)
+
+        if i == hold_days:
+            exit_raw = np.where(active, cl_pnl, exit_raw)
+
+    return pd.Series(exit_raw - cost_pts, index=trades_df.index)
 
 
 def evaluate_strategy_tier(is_futures, win_rate, payoff_ratio, profit_factor, sharpe, avg_val, total_val, max_dd):
@@ -446,6 +564,8 @@ def compute_stock_features_for_code(p_df, code):
     df["gap_pct"] = (df["open"] - df["prev_close"]) / df["prev_close"] * 100.0
     df["body_pct"] = (df["close"] - df["open"]) / df["open"] * 100.0
     df["range_pct"] = (df["max"] - df["min"]) / df["prev_close"] * 100.0
+    df["atr3_pct"] = df["range_pct"].rolling(3).mean().fillna(3.0)
+    df["atr10_pct"] = df["range_pct"].rolling(10).mean().fillna(3.0)
     df["upper_shadow_pct"] = (df["max"] - df[["open", "close"]].max(axis=1)) / df["prev_close"] * 100.0
     df["lower_shadow_pct"] = (df[["open", "close"]].min(axis=1) - df["min"]) / df["prev_close"] * 100.0
 
@@ -482,18 +602,22 @@ def compute_stock_features_for_code(p_df, code):
     df["next_close"] = df["close"].shift(-1)
     df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
 
+    for i in range(1, 6):
+        df[f"_fut_d{i}_op"] = (df["open"].shift(-i) - df["next_open"]) / df["next_open"] * 100.0
+        df[f"_fut_d{i}_hi"] = (df["max"].shift(-i) - df["next_open"]) / df["next_open"] * 100.0
+        df[f"_fut_d{i}_lo"] = (df["min"].shift(-i) - df["next_open"]) / df["next_open"] * 100.0
+        df[f"_fut_d{i}_cl"] = (df["close"].shift(-i) - df["next_open"]) / df["next_open"] * 100.0
+
     for k in (1, 3, 5):
-        df[f"fwd_{k}d_oc"] = (df["close"].shift(-k) - df["next_open"]) / df["next_open"] * 100.0
-        min_mat = pd.concat([df["min"].shift(-i) for i in range(1, k + 1)], axis=1)
-        max_mat = pd.concat([df["max"].shift(-i) for i in range(1, k + 1)], axis=1)
-        df[f"path_min_{k}d_oc"] = (min_mat.min(axis=1) - df["next_open"]) / df["next_open"] * 100.0
-        df[f"path_max_{k}d_oc"] = (max_mat.max(axis=1) - df["next_open"]) / df["next_open"] * 100.0
+        df[f"fwd_{k}d_oc"] = df[f"_fut_d{k}_cl"]
+        df[f"path_min_{k}d_oc"] = pd.concat([df[f"_fut_d{i}_lo"] for i in range(1, k + 1)], axis=1).min(axis=1)
+        df[f"path_max_{k}d_oc"] = pd.concat([df[f"_fut_d{i}_hi"] for i in range(1, k + 1)], axis=1).max(axis=1)
 
     return df.dropna(subset=["ma60", "next_open", "fwd_1d_oc"]).copy()
 
 
 def build_stock_dataset(codes, start_date, end_date):
-    """支援本地 Parquet 增量快取，5 秒完成 5 年資料庫組裝，避免 API 限流"""
+    """支援本地 Parquet 增量快取與大盤環境（TAIEX 季線多空）整合"""
     raw_cache = pd.DataFrame()
     if os.path.exists(STOCK_CACHE_PATH):
         try:
@@ -556,7 +680,24 @@ def build_stock_dataset(codes, start_date, end_date):
     if not all_frames:
         return pd.DataFrame()
     combined = pd.concat(all_frames, ignore_index=True)
-    print(f"✅ 個股 5 年特徵資料庫就緒：共 {len(combined):,} 筆交易日樣本")
+
+    # 併入大盤環境濾網（T 日已知之加權指數季線與月線乖離）
+    taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_date, end_date=end_date)
+    if not taiex.empty:
+        taiex["idx_c"] = taiex["close"].apply(sfloat)
+        taiex = taiex[taiex["idx_c"] > 0].sort_values("date").drop_duplicates("date").copy()
+        taiex["idx_ma20"] = taiex["idx_c"].rolling(20).mean()
+        taiex["idx_ma60"] = taiex["idx_c"].rolling(60).mean()
+        taiex["taiex_above_ma60"] = (taiex["idx_c"] > taiex["idx_ma60"]).astype(int)
+        taiex["taiex_bias20"] = ((taiex["idx_c"] - taiex["idx_ma20"]) / taiex["idx_ma20"] * 100.0).round(2)
+        combined = combined.merge(taiex[["date", "taiex_above_ma60", "taiex_bias20"]], on="date", how="left")
+        combined["taiex_above_ma60"] = combined["taiex_above_ma60"].fillna(1).astype(int)
+        combined["taiex_bias20"] = combined["taiex_bias20"].fillna(0.0)
+    else:
+        combined["taiex_above_ma60"] = 1
+        combined["taiex_bias20"] = 0.0
+
+    print(f"✅ 個股 5 年特徵資料庫就緒：共 {len(combined):,} 筆交易日樣本（已整合大盤季線濾網與動態 ATR）")
     return combined
 
 
@@ -590,7 +731,6 @@ def _extract_clean_1m_intraday_features(m_df):
     if day_m.empty:
         return pd.DataFrame()
 
-    # 排除跨月價差單並鎖定每日唯一主力近月合約，防止遠月除息貼水扭曲高低點與收盤價
     if "contract_date" in day_m.columns:
         day_m["c_str"] = day_m["contract_date"].astype(str).str.strip()
         day_m = day_m[~day_m["c_str"].str.contains("/") & (day_m["c_str"].str.len() <= 6)].copy()
@@ -642,7 +782,6 @@ def build_futures_dataset(start_date, end_date):
     if tx_raw.empty:
         return pd.DataFrame(), False
 
-    # 排除跨月價差合約（如 202612/202701），僅保留單一月份合約再按成交量取近月主力
     if "contract_date" in tx_raw.columns:
         c_ser = tx_raw["contract_date"].astype(str).str.strip()
         tx_raw = tx_raw[~c_ser.str.contains("/") & (c_ser.str.len() <= 6)].copy()
@@ -665,7 +804,6 @@ def build_futures_dataset(start_date, end_date):
     full_rows = []
     for _, row in day_df.iterrows():
         d_str = str(row["date"])
-        # 期交所夜盤 (前一日15:00~當日05:00) 在 FinMind 的 date 已歸屬為當日 d_str
         n_bar = night_map.get(d_str)
 
         sess_open = n_bar["open"] if n_bar and n_bar["open"] > 0 else row["open"]
@@ -741,26 +879,38 @@ def build_futures_dataset(start_date, end_date):
     df["atr5_pct"] = df["range_pct"].rolling(5).mean()
     df["foreign_3d_yi"] = df["foreign_yi"].rolling(3).sum()
 
-    # T+1 雙進場時點與完整持倉路徑最高/最低價（供盤中觸價停損精準檢核）
+    # T+1 雙進場時點與合法隔早 08:45 開盤位置濾網 next_day_gap_pct
     df["next_open"] = df["open"].shift(-1)
     df["next_day_open"] = df["day_open"].shift(-1)
     df["next_close"] = df["close"].shift(-1)
     df["next_gap_pct"] = (df["next_open"] - df["close"]) / df["close"] * 100.0
+    df["next_day_gap_pct"] = (df["next_day_open"] - df["close"]) / df["close"] * 100.0
+
+    for i in range(1, 6):
+        # A. 15:00 夜盤開盤進場之逐日相對點數路徑
+        df[f"_fut_d{i}_op_full_pts"] = df["open"].shift(-i) - df["next_open"]
+        df[f"_fut_d{i}_hi_full_pts"] = df["max"].shift(-i) - df["next_open"]
+        df[f"_fut_d{i}_lo_full_pts"] = df["min"].shift(-i) - df["next_open"]
+        df[f"_fut_d{i}_cl_full_pts"] = df["close"].shift(-i) - df["next_open"]
+
+        # B. 隔日 08:45 日盤開盤進場之逐日相對點數路徑（首日僅計入 08:45 後日盤高低點）
+        op_s = df["day_open"].shift(-1) if i == 1 else df["open"].shift(-i)
+        hi_s = df["day_max"].shift(-1) if i == 1 else df["max"].shift(-i)
+        lo_s = df["day_min"].shift(-1) if i == 1 else df["min"].shift(-i)
+        cl_s = df["close"].shift(-i)
+        df[f"_fut_d{i}_op_dayopen_pts"] = op_s - df["next_day_open"]
+        df[f"_fut_d{i}_hi_dayopen_pts"] = hi_s - df["next_day_open"]
+        df[f"_fut_d{i}_lo_dayopen_pts"] = lo_s - df["next_day_open"]
+        df[f"_fut_d{i}_cl_dayopen_pts"] = cl_s - df["next_day_open"]
 
     for k in (1, 3, 5):
-        # A. 15:00 夜盤開盤進場（僅適用於純價格/基差等 13:45 收盤已知因子）
-        df[f"fwd_{k}d_pts"] = df["close"].shift(-k) - df["next_open"]
-        min_full = pd.concat([df["min"].shift(-i) for i in range(1, k + 1)], axis=1).min(axis=1)
-        max_full = pd.concat([df["max"].shift(-i) for i in range(1, k + 1)], axis=1).max(axis=1)
-        df[f"path_min_{k}d_pts"] = min_full - df["next_open"]
-        df[f"path_max_{k}d_pts"] = max_full - df["next_open"]
+        df[f"fwd_{k}d_pts"] = df[f"_fut_d{k}_cl_full_pts"]
+        df[f"path_min_{k}d_pts"] = pd.concat([df[f"_fut_d{i}_lo_full_pts"] for i in range(1, k + 1)], axis=1).min(axis=1)
+        df[f"path_max_{k}d_pts"] = pd.concat([df[f"_fut_d{i}_hi_full_pts"] for i in range(1, k + 1)], axis=1).max(axis=1)
 
-        # B. 隔日 08:45 日盤開盤進場（適用於引用三大法人/選擇權 OI 等 15:10~16:30 公布因子，首日不計入進場前之夜盤高低點）
-        df[f"fwd_{k}d_dayopen_pts"] = df["close"].shift(-k) - df["next_day_open"]
-        min_day_parts = [df["day_min"].shift(-1)] + [df["min"].shift(-i) for i in range(2, k + 1)]
-        max_day_parts = [df["day_max"].shift(-1)] + [df["max"].shift(-i) for i in range(2, k + 1)]
-        df[f"path_min_{k}d_dayopen_pts"] = pd.concat(min_day_parts, axis=1).min(axis=1) - df["next_day_open"]
-        df[f"path_max_{k}d_dayopen_pts"] = pd.concat(max_day_parts, axis=1).max(axis=1) - df["next_day_open"]
+        df[f"fwd_{k}d_dayopen_pts"] = df[f"_fut_d{k}_cl_dayopen_pts"]
+        df[f"path_min_{k}d_dayopen_pts"] = pd.concat([df[f"_fut_d{i}_lo_dayopen_pts"] for i in range(1, k + 1)], axis=1).min(axis=1)
+        df[f"path_max_{k}d_dayopen_pts"] = pd.concat([df[f"_fut_d{i}_hi_dayopen_pts"] for i in range(1, k + 1)], axis=1).max(axis=1)
 
     has_1m = False
     if os.path.exists(TX_1M_CACHE_PATH):
@@ -833,7 +983,6 @@ def build_futures_dataset(start_date, end_date):
 
 
 def resolve_available_gemini_models():
-    """優先鎖定高性價比且穩定的 Flash 系列，上限 3 個候補避免冗長重試"""
     global _CACHED_MODELS
     if _CACHED_MODELS is not None:
         return _CACHED_MODELS
@@ -1017,10 +1166,10 @@ def check_parameter_robustness(df, expr, direction, hold_days, is_futures=False,
                 dyn_sl = (sub["atr3_pts"] * sl_mult).clip(lower=80.0, upper=sl_cap)
                 pnl = calc_futures_trade_pnl(
                     sub, hold_days, is_long=is_long, dyn_sl_series=dyn_sl,
-                    use_intraday=is_intraday, use_day_open=use_day_open
+                    use_intraday=is_intraday, use_day_open=use_day_open, use_trailing=True
                 )
             else:
-                pnl = calc_stock_trade_pnl(sub, hold_days, direction=direction)
+                pnl = calc_stock_trade_pnl(sub, hold_days, direction=direction, use_dynamic_atr=True, use_trailing=True)
             wr = round(float((pnl > 0).mean() * 100), 1)
             avg_v = round(float(pnl.mean()), 2 if not is_futures else 1)
             results.append(
@@ -1034,15 +1183,10 @@ def check_parameter_robustness(df, expr, direction, hold_days, is_futures=False,
 
 
 def _filter_full_coverage_cols(df, candidate_cols, min_ratio=0.70):
-    """僅向 AI 暴露 5 年有效覆蓋率 >= 70% 之特徵欄位，防止部分年份缺值（如 2026 才有的 txo_vix）截斷回測樣本"""
     if df.empty:
         return []
     n_rows = float(len(df))
-    valid = []
-    for c in candidate_cols:
-        if c in df.columns and (df[c].notna().sum() / n_rows) >= min_ratio:
-            valid.append(c)
-    return valid
+    return [c for c in candidate_cols if c in df.columns and (df[c].notna().sum() / n_rows) >= min_ratio]
 
 
 def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
@@ -1056,11 +1200,12 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 {profile_text}
 
 請提出 1 個**全新、與過去歷史紀錄完全不重複**的「台股個股交易假說」。
-**你可以自由在 `derived_features` 裡發明 1～3 個全新衍生特徵**（例如量價滾動相關係數、Z-score、偏態 skew、波動加速度、均線斜率等），再於 `pandas_expr` 中引用它們。
+**你可以自由在 `derived_features` 裡發明 1～2 個全新衍生特徵**，再於 `pandas_expr` 中引用它們。
 
 【重要頻率與簡潔要求】：
 1. 過去 5 年約 1,220 個交易日，策略必須具備實戰週轉率（**5 年總交易筆數必須介於 250 筆 ～ 2,500 筆之間**）。
 2. 為避免過擬合，`pandas_expr` 最多只組合 3～4 個條件。
+3. 做多策略建議善用 `taiex_above_ma60 == 1` 避開大盤空頭期，並可搭配 `next_gap_pct <= 3.5` 避免追高開盤。
 
 【已納入大腦的經典量化理論庫】：
 {lit_context}
@@ -1068,18 +1213,14 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【基礎特徵欄位（嚴禁使用未列出的欄位名稱，如 net_vol_ratio、day、month、weekday；嚴禁在 derived_features 引用 next_open/next_close/fwd_/next_gap_pct）】：
-- 價格漲跌：ret_1d, ret_3d, ret_5d, gap_pct, body_pct, range_pct, upper_shadow_pct, lower_shadow_pct
-- 均線乖離：bias_ma5, bias_ma20, bias_ma60
+【基礎特徵欄位（嚴禁使用未列出的欄位名稱；嚴禁在 derived_features 引用 next_open/next_close/fwd_/next_gap_pct）】：
+- 價格漲跌與波動：ret_1d, ret_3d, ret_5d, gap_pct, body_pct, range_pct, upper_shadow_pct, lower_shadow_pct, atr3_pct, atr10_pct
+- 均線乖離與大盤環境：bias_ma5, bias_ma20, bias_ma60, taiex_above_ma60, taiex_bias20
 - 量能倍數：vr1, vr5, vr20
 - 位階距離：dist_high20, dist_low20
 - 法人籌碼(張)：foreign_lots, trust_lots, trust_3d_lots, trust_5d_lots, foreign_3d_lots, foreign_5d_lots
 - 隔日開盤過濾（僅限 pandas_expr）：next_gap_pct
 - 漲停基因：is_limit_up, prev_limit_up, upper_shadow_ratio, vol_contraction_3d
-
-【derived_features 範例（會自動依每檔股票獨立計算，支援 Series.rolling / shift / diff / pct_change / corr / skew / std / mean / rank / np）】：
-- "vol_price_corr10 = ret_1d.rolling(10).corr(vr1)"
-- "trust_z20 = (trust_lots - trust_lots.rolling(20).mean()) / trust_lots.rolling(20).std().replace(0, np.nan)"
 
 {feedback_note}
 
@@ -1125,8 +1266,11 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 feedback_note = "⚠️ 有效出場樣本不足 250 筆，請刪減條件並放寬門檻。"
                 continue
 
-            trades["net_ret"] = calc_stock_trade_pnl(trades, hold_days, direction=direction)
-            daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index()
+            trades["net_ret"] = calc_stock_trade_pnl(
+                trades, hold_days, direction=direction, use_dynamic_atr=True, use_trailing=True
+            )
+            # 多日持倉依 hold_days 分批輪動資金水位，還原真實組合 MDD
+            daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index() / float(hold_days)
             max_dd_pct, _, pf_val, sharpe_val, payoff_val = calc_risk_metrics(daily_port_ret, all_dates, hold_days=hold_days)
             worst_trade_pct = round(float(trades["net_ret"].min()), 2)
             robustness_text = check_parameter_robustness(work_df, expr, direction, hold_days, is_futures=False)
@@ -1148,7 +1292,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 lesson_prompt = f"""
 {profile_text}
 策略「{idea['name']}」({idea['hypothesis']})，引用理論：{idea.get('cited_theory', '')}，自創特徵：{applied_feats}
-5年實測結果（含盤中觸價停損與重疊期夏普校正）：共 {trades_cnt} 筆，勝率 {win_rate}%，賺賠比 {payoff_val}:1，單筆均報 {avg_ret:+.2f}%，PF {pf_val}，夏普 {sharpe_val}，MDD -{max_dd_pct:.1f}%。
+5年實測結果（動態ATR停損＋逐日保本鎖利＋分批輪動MDD）：共 {trades_cnt} 筆，勝率 {win_rate}%，賺賠比 {payoff_val}:1，單筆均報 {avg_ret:+.2f}%，PF {pf_val}，夏普 {sharpe_val}，MDD -{max_dd_pct:.1f}%。
 請寫出一段「深度量化學習心得」（130～180字繁體中文）。
 請嚴格以 JSON 格式回傳：{{"deep_lesson": "你的深度心得"}}
 """
@@ -1227,7 +1371,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
         if is_long else ""
     )
     role_desc = (
-        f"「台指期日盤＋夜盤全天候波段{dir_zh}策略（direction 必須為 {dir_code}，持有 3 或 5 個完整交易日）」"
+        f"「台指期波段{dir_zh}策略（direction 必須為 {dir_code}，持有 3 或 5 個交易日）」"
         if is_swing
         else (
             f"「台指期日內{dir_zh}當沖策略（direction 必須為 {dir_code}，09:15 進場、13:30 平倉）」"
@@ -1238,7 +1382,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
     micro_hint = (
         "多方微結構、權值恐慌止穩、選擇權支撐或法人買盤籌碼假說"
         if is_long
-        else "空方不對稱微結構、拉積盤電金背離、選擇權壓力或法人賣超籌碼假說"
+        else "空方不對稱微結構、拉積盤電金背離、開盤誘多不追大開低、選擇權壓力或法人賣超籌碼假說"
     )
     hold_rule = "3 或 5" if is_swing else "1"
 
@@ -1249,13 +1393,13 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 {dir_override}
 
 請提出 1 個**全新、與過去歷史紀錄完全不重複**的{role_desc}。
-**你可以自由在 `derived_features` 裡發明 1～2 個全新衍生特徵**（例如基差 Z-score、電金背離動能、量價滾動相關係數、波動率加速度、期貨×選擇權背離等），再於 `pandas_expr` 中引用它們。
+**你可以自由在 `derived_features` 裡發明 1～2 個全新衍生特徵**，再於 `pandas_expr` 中引用它們。
 方向強制為{dir_zh}（`"direction": "{dir_code}"`），5 年（共約 1,217 個交易日）交易次數必須介於 **{min_trades} 次 ～ 500 次**之間。
 
-【防過擬合與結構硬性規則（極重要，違反必導致樣本不足）】：
-1. **`pandas_expr` 總條件數最多只能有 3～4 個**（即 `&` 連接號最多只能有 2～3 個：1 個核心因子 ＋ 最多 2 個輔助濾網）。嚴禁同時疊加 5 個以上條件！
-2. 優先使用 T 日收盤已知因子（電金權值廣度、籌碼、選擇權 P/C、基差、均線乖離、波動率），**請勿習慣性加上雙邊 `next_gap_pct` 窄區間**。
-3. 嚴禁使用未列於下方清單的欄位（注意：`txo_vix` 因歷史年份不足 5 年已停用，請改用 `atr3_over_atr20` 或 `txo_pc_bias20`）。
+【防過擬合與實戰結構規則】：
+1. **`pandas_expr` 總條件數最多只能有 3～4 個**（1 個核心因子 ＋ 最多 2～3 個輔助濾網）。
+2. 放空策略若引用盤後籌碼/選擇權，強烈建議搭配 `next_day_gap_pct > -0.35`（隔早 08:45 拒絕在跳空大開低處追空）與 `bias_ma20 < 2.5`（避開強勢軋空段）。
+3. 嚴禁使用未列於下方清單的欄位（`txo_vix` 因歷史年份不足 5 年已停用，請改用 `atr3_over_atr20` 或 `txo_pc_bias20`）。
 
 【已納入大腦的經典量化理論庫】：
 {lit_context}
@@ -1263,15 +1407,12 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 【已測試過的歷史策略清單（嚴禁重複）】：
 {past_text}
 
-【基礎特徵欄位（僅限使用下列欄位與你在 derived_features 自創之欄位；嚴禁在 derived_features 引用 next_open/next_close/fwd_/next_gap_pct）】：
+【基礎特徵欄位（嚴禁在 derived_features 引用 next_open/next_close/fwd_/next_gap_pct/next_day_gap_pct）】：
 - 期貨價格動能：ret_1d, ret_3d, gap_pct, night_ret_pct, body_pts, body_pct, range_pts, range_pct, upper_shadow_pts, lower_shadow_pts, atr3_pts, atr20_pts, atr3_over_atr20, atr5_pct
 - 均線乖離與基差：bias_ma5, bias_ma20, basis_pct
 - 量能倍數：vr1, vr5
-- 現貨三大法人(億元)：foreign_yi, trust_yi, inst_total_yi, foreign_3d_yi{opt_line}{breadth_line}{extra_1m_fields}
-
-【derived_features 範例】：
-- "basis_z20 = (basis_pct - basis_pct.rolling(20).mean()) / basis_pct.rolling(20).std().replace(0, np.nan)"
-- "vol_price_corr10 = ret_1d.rolling(10).corr(vr1)"
+- 現貨三大法人(億元)：foreign_yi, trust_yi, inst_total_yi, foreign_3d_yi
+- 隔早08:45開盤位置過濾（僅限 pandas_expr）：next_day_gap_pct{opt_line}{breadth_line}{extra_1m_fields}
 
 {feedback_note}
 
@@ -1330,7 +1471,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
             dyn_sl = (trades["atr3_pts"] * sl_mult).clip(lower=80.0, upper=sl_cap)
             trades["net_pts"] = calc_futures_trade_pnl(
                 trades, hold_days, is_long=is_long, dyn_sl_series=dyn_sl,
-                use_intraday=use_intraday_1m, use_day_open=use_day_open
+                use_intraday=use_intraday_1m, use_day_open=use_day_open, use_trailing=True
             )
 
             daily_pts = trades.set_index("date")["net_pts"]
@@ -1416,7 +1557,6 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 def evolve_existing_production_strategy(
     stock_df, futures_df, past_experiments, past_literature, profile_text, today_str, target_idx=None
 ):
-    """挑選 1 支現有主力策略，針對其虧損樣本提出 1 個具體優化濾網並以無偷看時間軸回測對比"""
     prod_list = [x for x in past_experiments if x.get("tier") == "production" and x.get("pandas_expr")]
     if not prod_list:
         return None
@@ -1433,7 +1573,7 @@ def evolve_existing_production_strategy(
             "ret_1d", "ret_3d", "gap_pct", "night_ret_pct", "body_pct", "range_pct",
             "upper_shadow_pts", "lower_shadow_pts", "bias_ma5", "bias_ma20", "basis_pct",
             "vr1", "vr5", "atr3_pts", "atr20_pts", "atr3_over_atr20", "atr5_pct",
-            "foreign_yi", "trust_yi", "inst_total_yi", "foreign_3d_yi",
+            "foreign_yi", "trust_yi", "inst_total_yi", "foreign_3d_yi", "next_day_gap_pct",
             "txo_pc_ratio", "txo_pc_bias20", "dist_call_oi_pct", "dist_put_oi_pct",
             "tsmc_tech_div", "fin_tech_div", "tech_up_ratio", "core_bk_ratio",
             "tech_foreign_yi", "fin_foreign_yi", "cdf_basis_diff5"
@@ -1441,7 +1581,8 @@ def evolve_existing_production_strategy(
         avail_fields = ", ".join(_filter_full_coverage_cols(df, fut_candidates))
     else:
         avail_fields = (
-            "ret_1d, ret_3d, ret_5d, bias_ma5, bias_ma20, bias_ma60, vr1, vr5, vr20, dist_high20, "
+            "ret_1d, ret_3d, ret_5d, bias_ma5, bias_ma20, bias_ma60, taiex_above_ma60, taiex_bias20, "
+            "atr3_pct, atr10_pct, next_gap_pct, vr1, vr5, vr20, dist_high20, "
             "foreign_lots, trust_lots, trust_3d_lots, foreign_3d_lots, is_limit_up, prev_limit_up, "
             "upper_shadow_ratio, vol_contraction_3d"
         )
@@ -1498,7 +1639,6 @@ def evolve_existing_production_strategy(
             is_short = target.get("direction") == "放空"
             all_dates = sorted(df["date"].unique().tolist())
 
-            # 同基準重算原版績效，確保新舊版在相同無偷看時間軸下公平比較
             base_sharpe = float(target.get("sharpe", 0) or 0)
             base_wr = float(target.get("win_rate", 0) or 0)
             base_payoff = float(target.get("payoff_ratio", 0) or 0)
@@ -1508,12 +1648,12 @@ def evolve_existing_production_strategy(
                 if len(base_sub) >= 20:
                     if is_fut:
                         b_sl = (base_sub["atr3_pts"] * 0.7).clip(lower=80.0, upper=600.0)
-                        b_net = calc_futures_trade_pnl(base_sub, hold_days, is_long=(not is_short), dyn_sl_series=b_sl, use_day_open=use_day_open)
+                        b_net = calc_futures_trade_pnl(base_sub, hold_days, is_long=(not is_short), dyn_sl_series=b_sl, use_day_open=use_day_open, use_trailing=True)
                         _, _, _, base_sharpe, base_payoff = calc_risk_metrics(b_net.set_axis(base_sub["date"]), all_dates, hold_days=hold_days)
                         base_wr = round(float((b_net > 0).mean() * 100), 1)
                     else:
-                        b_net = calc_stock_trade_pnl(base_sub, hold_days, direction=("short" if is_short else "long"), stop_loss_pct=-4.5)
-                        b_daily = base_sub.assign(_n=b_net).groupby("date")["_n"].mean().sort_index()
+                        b_net = calc_stock_trade_pnl(base_sub, hold_days, direction=("short" if is_short else "long"), use_dynamic_atr=True, use_trailing=True)
+                        b_daily = base_sub.assign(_n=b_net).groupby("date")["_n"].mean().sort_index() / float(hold_days)
                         _, _, _, base_sharpe, base_payoff = calc_risk_metrics(b_daily, all_dates, hold_days=hold_days)
                         base_wr = round(float((b_net > 0).mean() * 100), 1)
             except Exception:
@@ -1521,14 +1661,14 @@ def evolve_existing_production_strategy(
 
             if is_fut:
                 dyn_sl = (sub["atr3_pts"] * 0.7).clip(lower=80.0, upper=600.0)
-                sub["net"] = calc_futures_trade_pnl(sub, hold_days, is_long=(not is_short), dyn_sl_series=dyn_sl, use_day_open=use_day_open)
+                sub["net"] = calc_futures_trade_pnl(sub, hold_days, is_long=(not is_short), dyn_sl_series=dyn_sl, use_day_open=use_day_open, use_trailing=True)
                 s_series = sub.set_index("date")["net"]
                 mdd, _, pf, sharpe, payoff = calc_risk_metrics(s_series, all_dates, hold_days=hold_days)
                 wr = round(float((sub["net"] > 0).mean() * 100), 1)
                 avg_v = round(float(sub["net"].mean()), 1)
             else:
-                sub["net"] = calc_stock_trade_pnl(sub, hold_days, direction=("short" if is_short else "long"), stop_loss_pct=-4.5)
-                daily_s = sub.groupby("date")["net"].mean().sort_index()
+                sub["net"] = calc_stock_trade_pnl(sub, hold_days, direction=("short" if is_short else "long"), use_dynamic_atr=True, use_trailing=True)
+                daily_s = sub.groupby("date")["net"].mean().sort_index() / float(hold_days)
                 mdd, _, pf, sharpe, payoff = calc_risk_metrics(daily_s, all_dates, hold_days=hold_days)
                 wr = round(float((sub["net"] > 0).mean() * 100), 1)
                 avg_v = round(float(sub["net"].mean()), 2)
@@ -1690,7 +1830,7 @@ def send_daily_report(
             "━━━━━━━━━━━━━━━━━━"
         ]
         if fut_swing_res:
-            f_lines.extend(format_futures_card(fut_swing_res, "🌊 <b>【台指期日夜盤波段放空】"))
+            f_lines.extend(format_futures_card(fut_swing_res, "🌊 <b>【台指期波段放空】"))
             f_lines.append("━━━━━━━━━━━━━━━━━━")
         if fut_short_long_res:
             f_lines.extend(format_futures_card(fut_short_long_res, "📈 <b>【台指期短線做多】"))
@@ -1705,14 +1845,13 @@ def run_daily():
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print(f"🚀 啟動每日 AI 策略研發實驗室 ({today_str}｜無偷看雙時點＋路徑停損＋電金廣度＋TXO選擇權)...")
+    print(f"🚀 啟動每日 AI 策略研發實驗室 ({today_str}｜防追大開低＋動態ATR逐日遞推＋分批輪動MDD)...")
     profile_text = load_researcher_profile()
     history = load_history()
     past_experiments = history.get("experiments", [])
     past_literature = history.get("literature", [])
     past_titles = [f"{x.get('type')}/{x.get('subtype', '')}: {x.get('name')} ({x.get('pandas_expr')})" for x in past_experiments]
 
-    # 步驟 1：研讀 3 篇不重複經典文獻並立即斷點存檔
     new_lit = study_classic_literature(past_literature, profile_text)
     for item in new_lit:
         item["date"] = today_str
@@ -1723,7 +1862,6 @@ def run_daily():
     print(f"📖 [1/4 經典文獻] 完成研讀 {len(new_lit)} 則新經典量化文獻（累計 {len(past_literature)} 篇）")
     time.sleep(3)
 
-    # 步驟 2：個股新假說實驗並立即斷點存檔
     universe = get_stock_universe()
     stock_df = build_stock_dataset(universe, start_5y, today_str)
     stock_res = None
@@ -1742,14 +1880,13 @@ def run_daily():
             print(f"⚠️ 個股實驗暫時跳過（API 忙碌或異常）：{e}")
     time.sleep(3)
 
-    # 步驟 3：台指期（1 波段放空 ＋ 1 短線做多 ＋ 1 短線放空）
     futures_df, has_1m = build_futures_dataset(start_5y, today_str)
     fut_swing_res = None
     fut_short_long_res = None
     fut_short_short_res = None
     if not futures_df.empty:
         for key, mode, direction, label in [
-            ("swing", "swing", "short", "台指期日夜盤波段放空"),
+            ("swing", "swing", "short", "台指期波段放空"),
             ("short_long", "short_term", "long", "台指期短線做多"),
             ("short_short", "short_term", "short", "台指期短線放空"),
         ]:
@@ -1776,7 +1913,6 @@ def run_daily():
                 print(f"⚠️ {label}實驗暫時跳過（API 忙碌或異常）：{e}")
             time.sleep(3)
 
-    # 步驟 4：每日輪流挑選 2 個不重複的現有主力策略進行屍檢優化
     prod_count = len([x for x in past_experiments if x.get("tier") == "production" and x.get("pandas_expr")])
     base_opt_idx = len(past_experiments)
     opt_targets = min(2, prod_count)
@@ -1811,7 +1947,6 @@ def run_daily():
 
 
 def run_weekly():
-    """每週六 09:00 彙整過去 7 天的策略研發實驗與主力優化結果，發送 1 則精選週報"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     cutoff_str = (now_tw - timedelta(days=7)).strftime("%Y-%m-%d")
@@ -1865,10 +2000,7 @@ def run_weekly():
         lines.append("━━━━━━━━━━━━━━━━━━")
         lines.append("<b>🧬 本週主力策略成功進化（夏普提升）</b>")
         for idx, o in enumerate(opt_improved, 1):
-            lines.append(
-                f"{idx}. <b>{o.get('name', '')}</b>\n"
-                f"   └ {o.get('delta_note', '')}"
-            )
+            lines.append(f"{idx}. <b>{o.get('name', '')}</b>\n   └ {o.get('delta_note', '')}")
 
     if week_lits:
         lines.append("━━━━━━━━━━━━━━━━━━")
@@ -1881,7 +2013,6 @@ def run_weekly():
 
 
 def run_audit(keyword=""):
-    """依策略名稱關鍵字撈出 5 年逐筆交易明細、年度拆解與最大連虧，並輸出 data/audit_trade_log.csv"""
     kw = str(keyword or "").strip()
     if not kw:
         print("⚠️ 請提供要稽核的策略名稱關鍵字。")
@@ -1940,7 +2071,7 @@ def run_audit(keyword=""):
         dyn_sl = (trades["atr3_pts"] * sl_mult).clip(lower=80.0, upper=sl_cap)
         trades["net_pnl"] = calc_futures_trade_pnl(
             trades, eff_hold, is_long=(not is_short), dyn_sl_series=dyn_sl,
-            use_intraday=use_intraday, use_day_open=use_day_open
+            use_intraday=use_intraday, use_day_open=use_day_open, use_trailing=True
         ).round(1)
         unit = "點"
     else:
@@ -1959,7 +2090,8 @@ def run_audit(keyword=""):
             return
 
         trades["net_pnl"] = calc_stock_trade_pnl(
-            trades, eff_hold, direction=("short" if is_short else "long")
+            trades, eff_hold, direction=("short" if is_short else "long"),
+            use_dynamic_atr=True, use_trailing=True
         ).round(2)
         unit = "%"
 
@@ -1975,7 +2107,7 @@ def run_audit(keyword=""):
         else:
             curr_streak = 0
 
-    print("\n📊 === 年度績效拆解（已校正時間軸與盤中觸價停損） ===")
+    print("\n📊 === 年度績效拆解（動態ATR＋保守逐日停利停損） ===")
     for yr, grp in trades.groupby("year"):
         wr = float((grp["net_pnl"] > 0).mean() * 100)
         tot = float(grp["net_pnl"].sum())
@@ -1984,7 +2116,7 @@ def run_audit(keyword=""):
 
     print(f"\n📌 總計：{len(trades)} 筆｜最大連續虧損：{max_lose_streak} 次｜最差單筆：{trades['net_pnl'].min():+.1f}{unit}｜最佳單筆：{trades['net_pnl'].max():+.1f}{unit}")
 
-    keep_cols = [c for c in ["date", "code", "close", "next_open", "next_day_open", "next_gap_pct", "atr3_pts", "txo_pc_ratio", "txo_pc_bias20", "foreign_yi", "inst_total_yi", "net_pnl"] if c in trades.columns]
+    keep_cols = [c for c in ["date", "code", "close", "next_day_open", "next_day_gap_pct", "atr3_pts", "txo_pc_ratio", "txo_pc_bias20", "foreign_yi", "inst_total_yi", "net_pnl"] if c in trades.columns]
     os.makedirs("data", exist_ok=True)
     out_csv = "data/audit_trade_log.csv"
     trades[keep_cols].to_csv(out_csv, index=False, encoding="utf-8-sig")
@@ -1995,7 +2127,7 @@ def run_audit(keyword=""):
 
 
 def run_retest():
-    """校正夜盤日期錯位與盤後籌碼時間差後，重新對比『台指流動性抽離誘多空』原版與改版（隔日08:45日盤開盤進場）"""
+    """測試台指期空方核心策略加上『隔早08:45不追大開低 (next_day_gap_pct > -0.35) ＋ 強多禁空 (bias_ma20 < 2.5)』之改善幅度"""
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
@@ -2011,59 +2143,51 @@ def run_retest():
 
     variants = [
         {
-            "label": "原版校正後（含 next_gap_pct｜15:00夜盤進場）",
-            "expr": "(pc_decay < 0.0) & (inst_total_yi < 30) & (night_ret_pct < 0.4) & (bias_ma5 < 0.8) & (bias_ma20 > -3.5) & (next_gap_pct >= -0.7) & (next_gap_pct <= 0.8)",
-            "hold_days": 1,
-            "use_day_open": False,
-            "pct_sl_cap": None
-        },
-        {
-            "label": "改版 V1（無偷看隔日08:45進場＋外資賣超 foreign_yi < -50）",
+            "label": "V1 基準（08:45盲空：pc_decay<0 & foreign<-50）",
             "expr": "(pc_decay < 0.0) & (foreign_yi < -50) & (night_ret_pct < 0.4) & (bias_ma20 > -3.5)",
-            "hold_days": 1,
-            "use_day_open": True,
-            "pct_sl_cap": None
+            "hold_days": 1
         },
         {
-            "label": "改版 V2（無偷看隔日08:45進場＋外資重賣 <-100億＋波動擴張 atr3/20 > 0.95）",
-            "expr": "(pc_decay < 0.0) & (foreign_yi < -100) & (atr3_over_atr20 > 0.95) & (bias_ma20 > -4.0)",
-            "hold_days": 1,
-            "use_day_open": True,
-            "pct_sl_cap": None
+            "label": "V1-AntiChase（拒追大開低 next_day_gap>-0.35 ＋ 強多禁空 bias20<2.5）",
+            "expr": "(pc_decay < 0.0) & (foreign_yi < -50) & (bias_ma20 > -3.5) & (bias_ma20 < 2.5) & (next_day_gap_pct > -0.35)",
+            "hold_days": 1
         },
         {
-            "label": "改版 V3（V1 條件＋指數比例彈性停損上限 max(500點, 指數×1.8%)）",
-            "expr": "(pc_decay < 0.0) & (foreign_yi < -50) & (night_ret_pct < 0.4) & (bias_ma20 > -3.5)",
-            "hold_days": 1,
-            "use_day_open": True,
-            "pct_sl_cap": 0.018
+            "label": "V1-OpenHigh（誘多開高空 next_day_gap>=0.15 ＋ 外資賣超<-50）",
+            "expr": "(pc_decay < 0.0) & (foreign_yi < -50) & (bias_ma20 < 2.5) & (next_day_gap_pct >= 0.15)",
+            "hold_days": 1
+        },
+        {
+            "label": "S7 實盤校正基準（法人<-100億 & 正價差>0.25% & P/C乖離<0）",
+            "expr": "(inst_total_yi < -100) & (basis_pct > 0.25) & (txo_pc_bias20 < 0)",
+            "hold_days": 1
+        },
+        {
+            "label": "S7-AntiChase（S7 ＋ 拒追大開低 next_day_gap>-0.35）",
+            "expr": "(inst_total_yi < -100) & (basis_pct > 0.25) & (txo_pc_bias20 < 0) & (next_day_gap_pct > -0.35)",
+            "hold_days": 1
         }
     ]
 
     report_lines = [
-        f"🔬 <b>【台指流動性抽離誘多空・無時光機校正對比實驗】</b>（{today_str}）",
-        "⏱️ 已修正夜盤日期歸屬並對齊隔日 08:45 日盤開盤進場＋盤中觸價停損",
+        f"🔬 <b>【台指期日線空方・防追大開低＋強多禁空對比實驗】</b>（{today_str}）",
+        "⏱️ 統一隔日 08:45 日盤開盤進場｜ATR 動態停損｜零未來函數",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
     for v in variants:
         print(f"\n========================================\n🧪 {v['label']}\n條件：{v['expr']}")
-        pts_col = f"fwd_{v['hold_days']}d_dayopen_pts" if v["use_day_open"] else f"fwd_{v['hold_days']}d_pts"
+        pts_col = f"fwd_{v['hold_days']}d_dayopen_pts"
         mask = safe_eval_condition(work_df, v["expr"])
         sub = work_df[mask].dropna(subset=[pts_col]).sort_values("date").copy()
         if sub.empty:
             print("  ⚠️ 無觸發交易")
             continue
 
-        if v["pct_sl_cap"] is not None:
-            dyn_cap = np.maximum(500.0, sub["close"] * float(v["pct_sl_cap"]))
-            dyn_sl = np.minimum(np.maximum(sub["atr3_pts"] * 0.6, 80.0), dyn_cap)
-        else:
-            dyn_sl = (sub["atr3_pts"] * 0.6).clip(lower=80.0, upper=500.0)
-
+        dyn_sl = (sub["atr3_pts"] * 0.6).clip(lower=80.0, upper=500.0)
         sub["net_pts"] = calc_futures_trade_pnl(
             sub, v["hold_days"], is_long=False, dyn_sl_series=dyn_sl,
-            use_intraday=False, use_day_open=v["use_day_open"]
+            use_intraday=False, use_day_open=True, use_trailing=True
         )
         sub["year"] = sub["date"].astype(str).str.slice(0, 4)
 
@@ -2090,7 +2214,7 @@ def run_retest():
             f"  └ 近三年：{'｜'.join(yr_summaries)}"
         )
 
-    send_telegram_text("\n".join(report_lines), label="策略改版無偷看對比回測")
+    send_telegram_text("\n".join(report_lines), label="台指空方防追大開低對比實驗")
 
 
 if __name__ == "__main__":
