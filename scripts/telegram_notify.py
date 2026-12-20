@@ -1,10 +1,13 @@
 import os
 import sys
 import json
+import time
 import hashlib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import requests
-import time
+import numpy as np
+import pandas as pd
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
@@ -13,11 +16,34 @@ FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 DATA_PATH = "public/market_dashboard_data.json"
 HISTORY_PATH = "public/black_k_history.json"
 NOTIFY_STATE_PATH = "public/tg_notify_state.json"
+TX_1M_CACHE_PATH = "data/tx_1m_5y.parquet"
+INTRADAY_FEAT_PATH = "data/intraday_breadth_features.parquet"
+
+ACCOUNT_EQUITY = 1_000_000
+TMF_POINT_VALUE = 10
+MAX_TMF_LOTS = 15
+
+TSMC_CODE = "2330"
+TECH_EX_TSMC = ["2317", "2454", "2308", "2382", "3711", "3231"]
+FIN_CORE = ["2881", "2882", "2891"]
+CORE_10_CODES = [TSMC_CODE] + TECH_EX_TSMC + FIN_CORE
 
 HEAVY_EXCLUDE = {
     "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
     "6505", "1301", "1303", "2002", "1216", "2633", "2912", "9904"
 }
+
+
+def sfloat(val, default=0.0):
+    if val is None:
+        return default
+    s = str(val).replace(",", "").replace("+", "").replace("%", "").strip()
+    if s in ["", "-", "--", "---", "N/A", "nan", "None", "X"]:
+        return default
+    try:
+        return float(s)
+    except Exception:
+        return default
 
 
 def is_excluded(code):
@@ -57,7 +83,6 @@ def has_single_stock_chip_data(s):
 
 
 def check_chip_data_completeness(v7_stocks):
-    """檢驗全市場分點分散度與主力數據是否已完整更新，避免殘缺數據產出失真名單"""
     valid_universe = [s for s in v7_stocks if not is_excluded(s.get("c", ""))]
     if not valid_universe:
         return False, 0.0
@@ -67,7 +92,6 @@ def check_chip_data_completeness(v7_stocks):
 
 
 def select_black_k_prime_candidates(v7_stocks):
-    """統一晚間選股、早盤09:15點名與實盤S1之打黑K首選篩選與優先權排序"""
     candidates = []
     for s in v7_stocks:
         c = str(s.get("c", "")).strip()
@@ -92,7 +116,7 @@ def select_black_k_prime_candidates(v7_stocks):
         )
 
         if is_prime:
-            if s.get("bk_priority") is not None:
+            if s.get("bk_priority") is not None and float(s.get("bk_priority", 0)) > 0:
                 priority = float(s["bk_priority"])
             elif is_surge_weak:
                 priority = 100.0 + vol_ratio * 10.0
@@ -162,13 +186,29 @@ def send_telegram(text):
     return True
 
 
-def fetch_yahoo_intraday_quote(code, expected_tw_date=None):
-    """取得台股即時盤中報價（支援 .TW 上市與 .TWO 上櫃，並校驗是否為當日開盤報價以防假日誤推）"""
+def wait_until_tw_time(target_hh, target_mm, target_ss=5, max_wait_mins=16):
+    """排程提前啟動時，精準等待至目標台灣時間（例如 09:15:05 / 09:30:05）再抓取快照；手動測試不等待"""
+    if os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch":
+        return datetime.utcnow() + timedelta(hours=8)
+
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    target_dt = now_tw.replace(hour=target_hh, minute=target_mm, second=target_ss, microsecond=0)
+    wait_sec = (target_dt - now_tw).total_seconds()
+    if 0 < wait_sec <= max_wait_mins * 60:
+        print(f"⏳ 目前時間 {now_tw.strftime('%H:%M:%S')}，精準等待 {int(wait_sec)} 秒至 {target_dt.strftime('%H:%M:%S')} 擷取快照...")
+        time.sleep(wait_sec)
+    return datetime.utcnow() + timedelta(hours=8)
+
+
+def fetch_yahoo_intraday_quote(code, expected_tw_date=None, is_index=False):
+    """取得台股或指數即時盤中報價（1分K精準擷取當日 09:00 開盤價與現價，並驗證是否為當日開盤以防假日誤推）"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0"}
-    for suffix in [".TW", ".TWO"]:
+    symbols = [code] if is_index else [f"{code}.TW", f"{code}.TWO"]
+
+    for sym in symbols:
         try:
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{code}{suffix}?interval=5m&range=1d"
-            r = requests.get(url, headers=headers, timeout=8)
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1m&range=1d"
+            r = requests.get(url, headers=headers, timeout=10)
             if r.status_code != 200:
                 continue
             res = r.json().get("chart", {}).get("result", [])
@@ -184,98 +224,338 @@ def fetch_yahoo_intraday_quote(code, expected_tw_date=None):
             prev_close = float(meta.get("previousClose") or meta.get("chartPreviousClose") or 0)
             reg_price = float(meta.get("regularMarketPrice") or 0)
             reg_vol = float(meta.get("regularMarketVolume") or 0) / 1000.0
+
+            open_price = float(meta.get("regularMarketOpen") or 0)
+            quote_block = (res[0].get("indicators", {}).get("quote") or [{}])[0]
+            opens_list = quote_block.get("open") or []
+            for ov in opens_list:
+                if ov is not None and float(ov) > 0:
+                    open_price = float(ov)
+                    break
+            if open_price <= 0:
+                open_price = reg_price
+
             if prev_close > 0 and reg_price > 0:
                 return {
                     "prev_close": prev_close,
+                    "open_price": open_price,
                     "price": reg_price,
                     "vol_lots": reg_vol,
-                    "chg_pct": round((reg_price - prev_close) / prev_close * 100.0, 2)
+                    "chg_pct": round((reg_price - prev_close) / prev_close * 100.0, 2),
+                    "ret_open_pct": round((reg_price - open_price) / open_price * 100.0, 3) if open_price > 0 else 0.0,
+                    "gap_pct": round((open_price - prev_close) / prev_close * 100.0, 3)
                 }
         except Exception:
             continue
     return None
 
 
+def fetch_taifex_live_tx(expected_tw_date=None):
+    """優先直連期交所即時報價取得近月台指期(TXF) 08:45 開盤與現價；若雲端IP受限則自動退回加權指數(^TWII)+基差估算"""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
+        "Content-Type": "application/json",
+        "Origin": "https://mis.taifex.com.tw",
+        "Referer": "https://mis.taifex.com.tw/futures/RegularSession/EquityIndices/FuturesDomestic/"
+    }
+    payload = {
+        "MarketType": "0",
+        "SymbolType": "F",
+        "KindID": "1",
+        "CID": "TXF",
+        "ExpireMonth": "",
+        "RowSize": "全部",
+        "PageNo": "",
+        "SortColumn": "",
+        "AscDesc": "A"
+    }
+    try:
+        r = requests.post("https://mis.taifex.com.tw/futures/api/getQuoteList", json=payload, headers=headers, timeout=10)
+        if r.status_code == 200:
+            q_list = r.json().get("RtData", {}).get("QuoteList", [])
+            valid = []
+            for row in q_list:
+                sym = str(row.get("SymbolID", "")).strip()
+                if (not sym.startswith("TXF")) or ("/" in sym) or (len(sym) > 7):
+                    continue
+                op = sfloat(row.get("COpenPrice"))
+                lp = sfloat(row.get("CLastPrice"))
+                ref = sfloat(row.get("CRefPrice"))
+                vol = sfloat(row.get("CTotalVolume"))
+                if op > 1000 and lp > 1000 and ref > 1000:
+                    valid.append((vol, sym, op, lp, ref))
+            if valid:
+                valid.sort(key=lambda x: x[0], reverse=True)
+                _, sym, op, lp, ref = valid[0]
+                return {
+                    "source": f"期交所即時 {sym}",
+                    "open_price": op,
+                    "price": lp,
+                    "ref_price": ref,
+                    "gap_pct": round((op - ref) / ref * 100.0, 3)
+                }
+    except Exception as e:
+        print(f"⚠️ 期交所即時報價暫不可達，切換為加權指數估算：{e}")
+
+    # Fallback：Yahoo Finance ^TWII + 前日台指期基差
+    twii = fetch_yahoo_intraday_quote("^TWII", expected_tw_date=expected_tw_date, is_index=True)
+    if twii:
+        basis = 0.0
+        if os.path.exists(DATA_PATH):
+            try:
+                with open(DATA_PATH, "r", encoding="utf-8") as f:
+                    basis = float(json.load(f).get("market_summary", {}).get("tx_basis", 0.0) or 0.0)
+            except Exception:
+                basis = 0.0
+        return {
+            "source": "加權^TWII+基差估算",
+            "open_price": round(twii["open_price"] + basis, 1),
+            "price": round(twii["price"] + basis, 1),
+            "ref_price": round(twii["prev_close"] + basis, 1),
+            "gap_pct": twii["gap_pct"]
+        }
+    return None
+
+
+def get_latest_day_atr3_pts(today_str):
+    """計算前 3 個完整交易日之台指期日盤平均震幅 (ATR3)，供即時計算停損點數與微台口數"""
+    if os.path.exists(TX_1M_CACHE_PATH):
+        try:
+            m_df = pd.read_parquet(TX_1M_CACHE_PATH)
+            if not m_df.empty and {"date", "time", "max", "min"}.issubset(set(m_df.columns)):
+                m_df["date"] = m_df["date"].astype(str).str.slice(0, 10)
+                m_df["t5"] = m_df["time"].astype(str).str.slice(0, 5)
+                day_m = m_df[(m_df["date"] < today_str) & (m_df["t5"] >= "08:45") & (m_df["t5"] <= "13:45")]
+                if not day_m.empty:
+                    daily_rng = day_m.groupby("date").apply(lambda g: float(g["max"].max()) - float(g["min"].min())).sort_index()
+                    if len(daily_rng) >= 1:
+                        return round(float(daily_rng.tail(3).mean()), 1)
+        except Exception as e:
+            print(f"⚠️ 讀取 {TX_1M_CACHE_PATH} 計算 ATR3 失敗：{e}")
+
+    if os.path.exists(INTRADAY_FEAT_PATH):
+        try:
+            fdf = pd.read_parquet(INTRADAY_FEAT_PATH).sort_values("date")
+            if not fdf.empty and "prev_atr3_pts" in fdf.columns:
+                return round(float(fdf.iloc[-1]["prev_atr3_pts"]), 1)
+        except Exception:
+            pass
+    return 350.0
+
+
+def fetch_core_10_live_snapshot(expected_tw_date=None):
+    """並行抓取 10 大電金權值即時報價，計算相對今日 09:00 開盤價之漲跌幅與翻黑比率"""
+    quotes = {}
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        futs = {ex.submit(fetch_yahoo_intraday_quote, c, expected_tw_date, False): c for c in CORE_10_CODES}
+        for fut in as_completed(futs):
+            c = futs[fut]
+            try:
+                q = fut.result()
+                if q:
+                    quotes[c] = q
+            except Exception:
+                pass
+
+    if TSMC_CODE not in quotes or len(quotes) < 8:
+        return None
+
+    tsmc_ret = quotes[TSMC_CODE]["ret_open_pct"]
+    tech_items = [quotes[c] for c in TECH_EX_TSMC if c in quotes]
+    all_items = list(quotes.values())
+    if not tech_items:
+        return None
+
+    tech_ret = round(sum(x["ret_open_pct"] for x in tech_items) / len(tech_items), 3)
+    tech_bk_cnt = sum(1 for x in tech_items if x["price"] < x["open_price"])
+    tech_bk_ratio = round(tech_bk_cnt / len(tech_items), 3)
+
+    core_bk_cnt = sum(1 for x in all_items if x["price"] < x["open_price"])
+    core_bk_ratio = round(core_bk_cnt / len(all_items), 3)
+
+    return {
+        "n_valid": len(all_items),
+        "tsmc_ret": tsmc_ret,
+        "tech_ret": tech_ret,
+        "tech_bk_cnt": tech_bk_cnt,
+        "tech_total": len(tech_items),
+        "tech_bk_ratio": tech_bk_ratio,
+        "core_bk_cnt": core_bk_cnt,
+        "core_bk_ratio": core_bk_ratio,
+    }
+
+
+def build_i2b_0915_block(today_str, expected_date):
+    """組裝 09:15 台指日內王牌 I2b-B（開高台積同步翻黑空・AA級 1.0%風險）即時雷達區塊"""
+    snap = fetch_core_10_live_snapshot(expected_tw_date=expected_date)
+    tx_q = fetch_taifex_live_tx(expected_tw_date=expected_date)
+    if snap is None or tx_q is None:
+        return None, False
+
+    atr3 = get_latest_day_atr3_pts(today_str)
+    sl_pts = round(float(np.clip(atr3 * 0.55, 70.0, 900.0)), 0)
+    tp_pts = round(sl_pts * 1.5, 0)
+    tmf_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.010) // (sl_pts * TMF_POINT_VALUE))))
+
+    gap_ok = tx_q["gap_pct"] >= 0.15
+    tsmc_ok = snap["tsmc_ret"] <= 0.0
+    tech_ok = snap["tech_bk_ratio"] >= 0.65
+    triggered = gap_ok and tsmc_ok and tech_ok
+
+    tx_p = tx_q["price"]
+    sl_price = round(tx_p + sl_pts)
+    tp_price = round(tx_p - tp_pts)
+
+    lines = [
+        f"⚡ <b>【09:15 台指日內 I2b-B 雷達】（AA級・開高翻黑空）</b>",
+        f"📊 報價源：{tx_q['source']}｜前3日日盤ATR3：<b>{atr3:.0f} 點</b>",
+        f"• 台指開盤跳空：<b>{tx_q['gap_pct']:+.2f}%</b> ({'✅' if gap_ok else '❌'} ≥+0.15%)｜現價 <b>{tx_p:,.0f}</b>",
+        f"• 台積相對開盤：<b>{snap['tsmc_ret']:+.2f}%</b> ({'✅' if tsmc_ok else '❌'} ≤0.00%)",
+        f"• 6大電子翻黑：<b>{snap['tech_bk_cnt']}/{snap['tech_total']} ({snap['tech_bk_ratio']*100:.0f}%)</b> ({'✅' if tech_ok else '❌'} ≥65%)",
+    ]
+    if triggered:
+        lines.extend([
+            "🚨 <b>【I2b-B 訊號成立！建議 09:16~09:18 進場放空】</b>",
+            f"🎯 建議部位：<b>放空微台 {tmf_lots} 口</b>（AA級 1.0% 風險 = 1萬元）",
+            f"🛡️ 停損設定：<b>{sl_price:,}</b>（+{sl_pts:.0f} 點｜0.55×ATR3）",
+            f"💰 停利設定：<b>{tp_price:,}</b>（-{tp_pts:.0f} 點｜1.5R 箱型）",
+            "⏰ 未觸價則 <b>13:30</b> 準時收盤平倉（不留倉）"
+        ])
+    else:
+        lines.append("ℹ️ 09:15 未同時滿足 I2b-B 三條件，空手觀望。")
+    return lines, True
+
+
 def run_intraday_black_k_alert():
-    """早盤 09:15 盤中打黑K (v5.0) 預估量縮即時點名推播"""
-    now_tw = datetime.utcnow() + timedelta(hours=8)
+    """早盤 09:15 雙雷達合一：台指日內 I2b-B（開高翻黑空）＋ 個股打黑K v5.0 預估量縮點名"""
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    now_tw = wait_until_tw_time(9, 15, 5, max_wait_mins=16)
     today_str = now_tw.strftime("%Y-%m-%d")
     state = load_notify_state()
-    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
 
     if event_name != "workflow_dispatch" and (now_tw.hour > 9 or (now_tw.hour == 9 and now_tw.minute > 45)):
-        print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 已超過 09:45 早盤最佳時段，自動略過不發過期點名。")
+        print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 已超過 09:45 早盤最佳時段，自動略過。")
         return
 
     if event_name != "workflow_dispatch" and state.get("last_intraday_date") == today_str:
-        print(f"⏭️ {today_str} 早盤 09:15 點名已推播過，自動跳過。")
+        print(f"⏭️ {today_str} 早盤 09:15 雙雷達已推播過，自動跳過。")
         return
 
-    if not os.path.exists(DATA_PATH):
-        print("⚠️ 找不到 market_dashboard_data.json")
-        return
-    with open(DATA_PATH, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    # 排程時嚴格校驗日期以防國定假日誤推；手動測試放寬日期校驗方便盤後演練
+    expected_date = None if event_name == "workflow_dispatch" else today_str
 
-    v7 = data.get("v7_stocks", [])
-    is_complete, comp_ratio = check_chip_data_completeness(v7)
-    if not is_complete:
-        print(f"⚠️ 昨日分點籌碼資料完整度僅 {comp_ratio}%（未達50%門檻），早盤暫停打黑K點名以確保勝率。")
+    # 1. 台指期日內王牌 I2b-B 雷達（獨立於個股分點完整度，必定優先執行）
+    i2b_lines, market_open_ok = build_i2b_0915_block(today_str, expected_date)
+    if not market_open_ok:
+        print(f"⏭️ {today_str} 台股休市或尚未取得當日即時報價，自動略過 09:15 雙雷達。")
         return
 
-    quotes_map = data.get("all_quotes", {})
-    watch_list = select_black_k_prime_candidates(v7)[:25]
+    # 2. 個股打黑K v5.0 預估量縮點名
+    bk_lines = [
+        "━━━━━━━━━━━━━━━━━━",
+        f"🎯 <b>【09:15 個股打黑K v5.0 預估量縮點名】</b>",
+        "條件：開高 <b>+1.0%~+4.5%</b> ＋ 預估量縮 <b>≤ 0.75x</b>"
+    ]
+    if os.path.exists(DATA_PATH):
+        with open(DATA_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        v7 = data.get("v7_stocks", [])
+        is_complete, comp_ratio = check_chip_data_completeness(v7)
+        if not is_complete:
+            bk_lines.append(f"⚠️ 昨日分點完整度僅 {comp_ratio}%，暫停打黑K點名。")
+        else:
+            quotes_map = data.get("all_quotes", {})
+            watch_list = select_black_k_prime_candidates(v7)[:25]
+            mins_elapsed = max(15, min(270, (now_tw.hour - 9) * 60 + now_tw.minute))
+            pace_factor = 4.2 if mins_elapsed <= 20 else (270.0 / mins_elapsed)
+            hits = []
+            for s in watch_list:
+                code = str(s["c"])
+                name = str(s["n"])
+                prev_vol = float(s.get("v") or quotes_map.get(code, {}).get("v") or 0)
+                if prev_vol <= 0:
+                    continue
+                q = fetch_yahoo_intraday_quote(code, expected_tw_date=expected_date)
+                if not q:
+                    continue
+                est_vr = round(q["vol_lots"] * pace_factor / prev_vol, 2)
+                chg_pct = q["chg_pct"]
+                if 1.0 <= chg_pct <= 4.5 and est_vr <= 0.75:
+                    hits.append({
+                        "c": code, "n": name, "p": q["price"],
+                        "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1)
+                    })
+            if not hits:
+                bk_lines.append("ℹ️ 早盤無同時符合「無量誘多開高」之個股（嚴守紀律不硬空）。")
+            else:
+                for idx, h in enumerate(hits, 1):
+                    bk_lines.append(
+                        f"{idx}. 🔥 <b>{h['c']} {h['n']}</b>（惡化 {h['bs']}分）\n"
+                        f"   └ 現價 <b>{h['p']:.2f}</b> (<b>{h['chg']:+.2f}%</b>)｜預估量比 <b>{h['est_vr']:.2f}x</b>"
+                    )
 
-    if not watch_list:
-        print("ℹ️ 無昨日打黑K候選名單。")
+    full_msg = "\n".join(i2b_lines + bk_lines)
+    if send_telegram(full_msg):
+        if event_name != "workflow_dispatch":
+            state["last_intraday_date"] = today_str
+            save_notify_state(state)
+
+
+def run_intraday_0930_alert():
+    """早盤 09:30 台指日內 I5-C 雷達（開低電金翻紅軋空多・B級 0.5%風險・11:30 快閃平倉）"""
+    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    now_tw = wait_until_tw_time(9, 30, 5, max_wait_mins=16)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    state = load_notify_state()
+
+    if event_name != "workflow_dispatch" and (now_tw.hour > 9 or (now_tw.hour == 9 and now_tw.minute > 55)):
+        print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 已超過 09:55，略過 09:30 I5-C 點名。")
         return
 
-    mins_elapsed = max(15, min(270, (now_tw.hour - 9) * 60 + now_tw.minute))
-    pace_factor = 4.2 if mins_elapsed <= 20 else (270.0 / mins_elapsed)
-
-    hits = []
-    live_quote_cnt = 0
-    for s in watch_list:
-        code = str(s["c"])
-        name = str(s["n"])
-        prev_vol = float(s.get("v") or quotes_map.get(code, {}).get("v") or 0)
-        if prev_vol <= 0:
-            continue
-        q = fetch_yahoo_intraday_quote(code, expected_tw_date=today_str)
-        if not q:
-            continue
-        live_quote_cnt += 1
-        est_vol = q["vol_lots"] * pace_factor
-        est_vr = round(est_vol / prev_vol, 2)
-        chg_pct = q["chg_pct"]
-
-        if 1.0 <= chg_pct <= 4.5 and est_vr <= 0.75:
-            hits.append({
-                "c": code, "n": name, "p": q["price"],
-                "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1)
-            })
-
-    if live_quote_cnt == 0:
-        print(f"⏭️ {today_str} 台股休市或尚未取得當日即時報價，自動略過早盤點名。")
+    if event_name != "workflow_dispatch" and state.get("last_intraday_0930_date") == today_str:
+        print(f"⏭️ {today_str} 09:30 I5-C 雷達已推播過，自動跳過。")
         return
+
+    expected_date = None if event_name == "workflow_dispatch" else today_str
+    snap = fetch_core_10_live_snapshot(expected_tw_date=expected_date)
+    tx_q = fetch_taifex_live_tx(expected_tw_date=expected_date)
+    if snap is None or tx_q is None:
+        print(f"⏭️ {today_str} 台股休市或尚未取得當日即時報價，略過 09:30 雷達。")
+        return
+
+    atr3 = get_latest_day_atr3_pts(today_str)
+    sl_pts = round(float(np.clip(atr3 * 0.60, 70.0, 900.0)), 0)
+    tmf_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.005) // (sl_pts * TMF_POINT_VALUE))))
+
+    gap_ok = tx_q["gap_pct"] <= -0.25
+    core_ok = snap["core_bk_ratio"] <= 0.30
+    tech_ok = snap["tech_ret"] >= 0.30
+    triggered = gap_ok and core_ok and tech_ok
+
+    tx_p = tx_q["price"]
+    sl_price = round(tx_p - sl_pts)
 
     lines = [
-        f"⚡ <b>【09:15 盤中打黑K v5.0 即時點名】</b>（{today_str}）",
-        "🎯 條件：開高 <b>+1.0%~+4.5%</b> ＋ 預估量縮 <b>≤ 0.75x</b>（已過濾漲停防雷）",
-        "──────────────────"
+        f"⚡ <b>【09:30 台指日內 I5-C 雷達】（B級・開低翻紅軋空多）</b>",
+        f"📊 報價源：{tx_q['source']}｜前3日日盤ATR3：<b>{atr3:.0f} 點</b>",
+        f"• 台指開盤跳空：<b>{tx_q['gap_pct']:+.2f}%</b> ({'✅' if gap_ok else '❌'} ≤-0.25%)｜現價 <b>{tx_p:,.0f}</b>",
+        f"• 10大電金翻黑：<b>{snap['core_bk_cnt']}/{snap['n_valid']} ({snap['core_bk_ratio']*100:.0f}%)</b> ({'✅' if core_ok else '❌'} ≤30%)",
+        f"• 6大電子均漲：<b>{snap['tech_ret']:+.2f}%</b> ({'✅' if tech_ok else '❌'} ≥+0.30%)",
     ]
-    if not hits:
-        lines.append("ℹ️ 早盤目前無同時符合「無量誘多開高」條件之標的（嚴守紀律不硬空）。")
+    if triggered:
+        lines.extend([
+            "🚨 <b>【I5-C 訊號成立！建議 09:31 立即進場做多】</b>",
+            f"🎯 建議部位：<b>做多微台 {tmf_lots} 口</b>（B級 0.5% 風險 = 5千元）",
+            f"🛡️ 停損設定：<b>{sl_price:,}</b>（-{sl_pts:.0f} 點｜0.60×ATR3）",
+            "⏰ <b>【關鍵紀律】務必於 11:30 午盤前準時平倉，絕不抱過午盤！</b>"
+        ])
     else:
-        for idx, h in enumerate(hits, 1):
-            lines.append(
-                f"{idx}. 🔥 <b>{h['c']} {h['n']}</b>（惡化 {h['bs']}分）\n"
-                f"   └ 現價 <b>{h['p']:.2f}</b> (<b>{h['chg']:+.2f}%</b>)｜預估量比 <b>{h['est_vr']:.2f}x</b>"
-            )
+        lines.append("ℹ️ 09:30 未同時滿足 I5-C 三條件，空手觀望。")
 
     if send_telegram("\n".join(lines)):
-        state["last_intraday_date"] = today_str
-        save_notify_state(state)
+        if event_name != "workflow_dispatch":
+            state["last_intraday_0930_date"] = today_str
+            save_notify_state(state)
 
 
 def get_finmind_today_market_and_ohlc():
@@ -289,7 +569,7 @@ def get_finmind_today_market_and_ohlc():
 
     latest_date = ""
     try:
-        r_cal = requests.get(FINMIND_URL, params_cal, timeout=20).json()
+        r_cal = requests.get(FINMIND_URL, params=params_cal, timeout=20).json()
         if r_cal.get("msg") == "success" and r_cal.get("data"):
             latest_date = sorted(list(set(x["date"] for x in r_cal["data"])))[-1]
     except Exception:
@@ -531,9 +811,7 @@ def run_afternoon_verify():
             icon = "🖤"
         else:
             icon = "❤️"
-        detail_lines.append(
-            f"{icon} <b>{c} {n}</b>({bs}分) 收{cp:.2f} ({chg_pct:+.2f}%)"
-        )
+        detail_lines.append(f"{icon} <b>{c} {n}</b>({bs}分) 收{cp:.2f} ({chg_pct:+.2f}%)")
 
     if total_cnt == 0:
         return
@@ -582,6 +860,8 @@ if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "night"
     if mode == "intraday":
         run_intraday_black_k_alert()
+    elif mode == "intraday_0930":
+        run_intraday_0930_alert()
     elif mode == "verify":
         run_afternoon_verify()
     else:
