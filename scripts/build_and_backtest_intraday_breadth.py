@@ -28,9 +28,8 @@ CORE_10_CODES = [TSMC_CODE] + TECH_EX_TSMC + FIN_CORE
 KBAR5M_DIR = "data/kbar5m"
 INTRADAY_FEAT_PATH = "data/intraday_breadth_features.parquet"
 
-# Sponsor 方案 6,000 次/小時：單輪上限 3,200 次（TX 1m 已補滿，此後每輪可專心補 ~320 個交易日）
 MAX_API_CALLS_PER_RUN = 3200
-DEFAULT_LOOKBACK_YEARS = 3  # 優先補滿近 3 年 (2024~2026) 電金權值 5 分 K
+DEFAULT_LOOKBACK_YEARS = 3
 
 API_CALLS = 0
 QUOTA_EXHAUSTED = False
@@ -39,7 +38,6 @@ API_LOCK = threading.Lock()
 
 
 def fetch_finmind_kbar(dataset, data_id, trade_date, period=None, include_end_date=False):
-    """單日分 K 查詢（含詳細錯誤紀錄、執行緒安全計次與 402 限流熔斷）"""
     global API_CALLS, QUOTA_EXHAUSTED, LAST_API_ERROR
     with API_LOCK:
         if QUOTA_EXHAUSTED or API_CALLS >= MAX_API_CALLS_PER_RUN:
@@ -92,7 +90,6 @@ def fetch_finmind_kbar(dataset, data_id, trade_date, period=None, include_end_da
 
 
 def _clean_tx_1m_frame(raw_df):
-    """標準化台指期 1 分 K 欄位，過濾跨月價差單，每日僅保留單一近月主力合約並壓縮資料型別"""
     if raw_df is None or raw_df.empty:
         return pd.DataFrame(columns=["date", "time", "contract_date", "open", "max", "min", "close", "volume"])
 
@@ -170,8 +167,7 @@ def _clean_tx_1m_frame(raw_df):
     return df[["date", "time", "contract_date", "open", "max", "min", "close", "volume"]].reset_index(drop=True)
 
 
-def sync_tx_1m_cache(trade_dates_5y):
-    """載入並增量補齊 tx_1m_5y.parquet 至最新交易日"""
+def sync_tx_1m_cache(trade_dates_5y, eval_only=False):
     existing = pd.DataFrame()
     if os.path.exists(TX_1M_CACHE_PATH):
         try:
@@ -183,7 +179,10 @@ def sync_tx_1m_cache(trade_dates_5y):
                 f"（{existing['date'].min()} ~ {existing['date'].max()}，{old_mb:.2f} MB）"
             )
         except Exception as e:
-            print(f"⚠️ 讀取既有 {TX_1M_CACHE_PATH} 失敗，將重建：{e}")
+            print(f"⚠️ 讀取既有 {TX_1M_CACHE_PATH} 失敗：{e}")
+
+    if eval_only:
+        return existing
 
     have_dates = set(existing["date"].unique()) if not existing.empty else set()
     missing_dates = [d for d in reversed(trade_dates_5y) if d not in have_dates]
@@ -222,17 +221,13 @@ def sync_tx_1m_cache(trade_dates_5y):
         os.makedirs(os.path.dirname(TX_1M_CACHE_PATH), exist_ok=True)
         merged.to_parquet(TX_1M_CACHE_PATH, index=False, compression="snappy")
         new_mb = os.path.getsize(TX_1M_CACHE_PATH) / (1024 * 1024)
-        print(
-            f"✅ 台指期 1 分 K 快取已更新：{TX_1M_CACHE_PATH}"
-            f"（共 {merged['date'].nunique()} 日 / {len(merged):,} 筆 / {new_mb:.2f} MB）"
-        )
+        print(f"✅ 台指期 1 分 K 快取已更新：{TX_1M_CACHE_PATH}（{merged['date'].nunique()} 日 / {new_mb:.2f} MB）")
         return merged
 
     return existing
 
 
 def _clean_stock_5m_day(raw_df, code, trade_date):
-    """清洗單檔單日個股分 K 並無損合成標準 5 分 K（相容 minute/time/datetime 欄位，僅保留 09:00~13:30）"""
     if raw_df is None or raw_df.empty:
         return pd.DataFrame(columns=["date", "time", "code", "open", "max", "min", "close", "volume"])
 
@@ -272,7 +267,6 @@ def _clean_stock_5m_day(raw_df, code, trade_date):
     if df.empty:
         return pd.DataFrame(columns=["date", "time", "code", "open", "max", "min", "close", "volume"])
 
-    # 統一以每 5 分鐘起點 (09:00, 09:05, ...) 聚合，確保原生 1 分 K 或 5 分 K 結構完全一致
     hh = df["time"].str.slice(0, 2).astype(int)
     mm = (df["time"].str.slice(3, 5).astype(int) // 5) * 5
     df["bucket"] = hh.astype(str).str.zfill(2) + ":" + mm.astype(str).str.zfill(2)
@@ -295,7 +289,6 @@ def _clean_stock_5m_day(raw_df, code, trade_date):
 
 
 def probe_stock_kbar_params(probe_date):
-    """啟動前以 2330 實測 1 次，確認 TaiwanStockKBar 有效參數組合，失敗即印出診斷並中止，絕不空轉浪費額度"""
     candidates = [
         ("原生1m(無period/無end_date)", None, False),
         ("原生1m(帶end_date)", None, True),
@@ -305,14 +298,9 @@ def probe_stock_kbar_params(probe_date):
         raw_df, stopped = fetch_finmind_kbar("TaiwanStockKBar", TSMC_CODE, probe_date, period=p_val, include_end_date=inc_end)
         if not raw_df.empty:
             cleaned = _clean_stock_5m_day(raw_df, TSMC_CODE, probe_date)
-            print(
-                f"🔍 [探測成功] TaiwanStockKBar {label} ({probe_date})：原始 {len(raw_df)} 筆"
-                f"｜欄位 {list(raw_df.columns)} ➔ 合成 5m 共 {len(cleaned)} 棒"
-            )
+            print(f"🔍 [探測成功] TaiwanStockKBar {label} ({probe_date})：原始 {len(raw_df)} 筆 ➔ 合成 5m 共 {len(cleaned)} 棒")
             if not cleaned.empty:
                 return p_val, inc_end, True
-            else:
-                print(f"⚠️ 原始資料非空但清洗後為 0 筆，首筆範例：{raw_df.iloc[0].to_dict()}")
         else:
             print(f"⚠️ [探測失敗] TaiwanStockKBar {label} ({probe_date})：{LAST_API_ERROR or '回傳空陣列'}")
         if stopped:
@@ -320,8 +308,29 @@ def probe_stock_kbar_params(probe_date):
     return None, False, False
 
 
-def sync_core_5m_cache(target_dates):
-    """按年份分檔增量建置 10 大電金權值 5 分 K（內建啟動探測＋連續失敗熔斷，滿額即安全存檔）"""
+def load_all_local_5m_cache():
+    if not os.path.exists(KBAR5M_DIR):
+        return pd.DataFrame()
+    frames = []
+    for fname in sorted(os.listdir(KBAR5M_DIR)):
+        if fname.startswith("core_5m_") and fname.endswith(".parquet"):
+            p = os.path.join(KBAR5M_DIR, fname)
+            try:
+                ydf = pd.read_parquet(p)
+                if not ydf.empty:
+                    frames.append(ydf)
+                    print(f"📂 載入本地 {fname}：{ydf['date'].nunique()} 日 / {len(ydf):,} 筆")
+            except Exception as e:
+                print(f"⚠️ 讀取 {p} 失敗：{e}")
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True).sort_values(["date", "code", "time"]).reset_index(drop=True)
+
+
+def sync_core_5m_cache(target_dates, eval_only=False):
+    if eval_only:
+        return load_all_local_5m_cache()
+
     os.makedirs(KBAR5M_DIR, exist_ok=True)
     years = sorted({d[:4] for d in target_dates}, reverse=True)
 
@@ -422,9 +431,17 @@ def sync_core_5m_cache(target_dates):
     return pd.concat(all_frames, ignore_index=True).sort_values(["date", "code", "time"]).reset_index(drop=True)
 
 
-def simulate_tx_1m_intraday_trade(day_tx_1m, entry_time_str, direction, sl_pts, be_trig, trail_trig, trail_back, cost_pts=6.0):
-    """嚴格無未來函數之台指期 1 分 K 逐棒撮合引擎（09:16/09:31 開盤進，13:30 平倉）"""
-    sub = day_tx_1m[(day_tx_1m["t5"] >= entry_time_str) & (day_tx_1m["t5"] <= "13:30")]
+def simulate_tx_1m_intraday_trade(
+    day_tx_1m, entry_time_str, direction,
+    sl_pts, tp_pts=None, exit_time_str="13:30",
+    trail_trig=None, trail_back=None, cost_pts=6.0
+):
+    """
+    嚴格無未來函數之台指期 1 分 K 逐棒撮合引擎（已拔除過早 +15 點保本斷頭台）：
+    - 單棒內一律先判停損、再判停利（保守撮合原則）
+    - 移動停利僅於通過當棒停損後更新，並於「下一分鐘」才開始生效
+    """
+    sub = day_tx_1m[(day_tx_1m["t5"] >= entry_time_str) & (day_tx_1m["t5"] <= exit_time_str)]
     if len(sub) < 10:
         return None
 
@@ -435,13 +452,16 @@ def simulate_tx_1m_intraday_trade(day_tx_1m, entry_time_str, direction, sl_pts, 
     closes = sub["close"].to_numpy(dtype=float)
 
     entry_p = float(opens[0])
-    cur_sl = float(sl_pts)
+    cur_sl = float(sl_pts)  # 正數為停損距離；負數代表已鎖定獲利點數
     best_prof = 0.0
     exit_raw = None
 
     for idx in range(len(opens)):
         op_pnl = (opens[idx] - entry_p) if is_long else (entry_p - opens[idx])
         if idx > 0 and op_pnl <= -cur_sl:
+            exit_raw = op_pnl
+            break
+        if idx > 0 and tp_pts is not None and op_pnl >= tp_pts:
             exit_raw = op_pnl
             break
 
@@ -451,10 +471,12 @@ def simulate_tx_1m_intraday_trade(day_tx_1m, entry_time_str, direction, sl_pts, 
             break
 
         best_pnl = (highs[idx] - entry_p) if is_long else (entry_p - lows[idx])
+        if tp_pts is not None and best_pnl >= tp_pts:
+            exit_raw = float(tp_pts)
+            break
+
         if best_pnl > best_prof:
             best_prof = best_pnl
-            if be_trig is not None and best_prof >= be_trig:
-                cur_sl = min(cur_sl, -15.0)
             if trail_trig is not None and trail_back is not None and best_prof >= trail_trig:
                 locked = best_prof - trail_back
                 cur_sl = min(cur_sl, -locked)
@@ -466,7 +488,6 @@ def simulate_tx_1m_intraday_trade(day_tx_1m, entry_time_str, direction, sl_pts, 
 
 
 def build_intraday_feature_table(tx_1m_df, core_5m_df):
-    """嚴格因果組裝 09:15 (採用 <09:15 完棒) 與 09:30 (採用 <09:30 完棒) 電金權值微結構特徵表"""
     tx = tx_1m_df.copy()
     tx["t5"] = tx["time"].astype(str).str.slice(0, 5)
     tx_day = tx[(tx["t5"] >= "08:45") & (tx["t5"] <= "13:45")].sort_values(["date", "t5"]).copy()
@@ -601,27 +622,31 @@ def build_intraday_feature_table(tx_1m_df, core_5m_df):
     return feat_df, tx_day_groups
 
 
-def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS):
+def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS, eval_only=False):
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
     start_stock_5m = (now_tw - timedelta(days=int(lookback_years * 370))).strftime("%Y-%m-%d")
 
-    print(f"🚀 啟動【台指期 1m × 10大電金權值 5m 增量建庫與日內當沖回測引擎】({today_str})...")
-    cal_df = fetch_finmind("TaiwanStockPrice", data_id="2330", start_date=start_5y, end_date=today_str)
-    if cal_df.empty:
-        print("❌ 無法取得台股交易日曆，結束。")
-        return
+    mode_str = "純本地快速回測 (0 API)" if eval_only else "增量建庫＋日內當沖回測"
+    print(f"🚀 啟動【台指期 1m × 10大電金權值 5m｜{mode_str}】({today_str})...")
 
-    all_trade_dates = sorted(cal_df["date"].astype(str).unique().tolist())
-    stock_5m_dates = [d for d in all_trade_dates if d >= start_stock_5m]
+    all_trade_dates = []
+    stock_5m_dates = []
+    if not eval_only:
+        cal_df = fetch_finmind("TaiwanStockPrice", data_id="2330", start_date=start_5y, end_date=today_str)
+        if cal_df.empty:
+            print("❌ 無法取得台股交易日曆，結束。")
+            return
+        all_trade_dates = sorted(cal_df["date"].astype(str).unique().tolist())
+        stock_5m_dates = [d for d in all_trade_dates if d >= start_stock_5m]
 
-    tx_1m_df = sync_tx_1m_cache(all_trade_dates)
+    tx_1m_df = sync_tx_1m_cache(all_trade_dates, eval_only=eval_only)
     if tx_1m_df.empty:
         print("❌ 無法取得台指期 1 分 K 資料。")
         return
 
-    core_5m_df = sync_core_5m_cache(stock_5m_dates)
+    core_5m_df = sync_core_5m_cache(stock_5m_dates, eval_only=eval_only)
     if core_5m_df.empty:
         print(f"⚠️ 目前尚無任何 10 大權值 5 分 K 資料可供回測（最後錯誤：{LAST_API_ERROR}）。")
         return
@@ -633,15 +658,10 @@ def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS):
 
     all_eval_dates = sorted(feat_df["date"].unique().tolist())
     span_str = f"{all_eval_dates[0]} ~ {all_eval_dates[-1]}（共 {len(all_eval_dates)} 日）"
+    med_atr3 = float(feat_df["prev_atr3_pts"].median())
+    print(f"📏 樣本日盤近3日ATR中位數：{med_atr3:.0f} 點（改採純比例停損 0.65×ATR，取消 150/220 點硬天花板與 +15 點過早保本）")
 
     hypotheses = [
-        {
-            "id": "I1",
-            "name": "09:15 拉積出電子・早盤廣度背離空",
-            "entry_time": "09:16",
-            "direction": "short",
-            "expr": "(s15_tsmc_ret >= 0.0) & (s15_tsmc_tech_div >= 0.45) & (s15_tech_bk >= 0.65)"
-        },
         {
             "id": "I2",
             "name": "09:15 開高誘多・次權值電子轉黑空",
@@ -650,113 +670,112 @@ def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS):
             "expr": "(tx_gap_pct >= 0.15) & (s15_tech_bk >= 0.65) & (s15_tech_ret <= -0.35)"
         },
         {
-            "id": "I3",
-            "name": "09:30 金強電弱・護盤掩護轉弱空",
-            "entry_time": "09:31",
+            "id": "I2b",
+            "name": "09:15 開高全弱・台積同步翻黑空",
+            "entry_time": "09:16",
             "direction": "short",
-            "expr": "(s30_fin_tech_div >= 0.50) & (s30_tech_bk >= 0.65) & (tx_0930_below_open == 1)"
+            "expr": "(tx_gap_pct >= 0.15) & (s15_tsmc_ret <= 0.0) & (s15_tech_bk >= 0.65)"
         },
         {
-            "id": "I4",
-            "name": "09:30 電金齊殺・放量破早盤低空",
+            "id": "I3b",
+            "name": "09:30 開高金強電弱・護盤掩護空",
             "entry_time": "09:31",
             "direction": "short",
-            "expr": "(s30_core_bk >= 0.70) & (tx_broke_orb15_lo == 1) & (s30_tech_vr5 >= 1.10)"
+            "expr": "(tx_gap_pct >= 0.0) & (s30_fin_tech_div >= 0.45) & (s30_tech_bk >= 0.65)"
+        },
+        {
+            "id": "I1-Rev",
+            "name": "09:15 強拉積盤・順勢跟多（I1反證）",
+            "entry_time": "09:16",
+            "direction": "long",
+            "expr": "(s15_tsmc_ret >= 0.20) & (s15_tsmc_tech_div >= 0.45) & (s15_tech_bk >= 0.60)"
         },
         {
             "id": "I5",
             "name": "09:30 開低止穩・電金翻紅軋空多",
             "entry_time": "09:31",
             "direction": "long",
-            "expr": "(tx_gap_pct <= -0.25) & (s30_core_bk <= 0.30) & (s30_tech_ret >= 0.40) & (s30_tsmc_ret >= 0.20)"
+            "expr": "(tx_gap_pct <= -0.25) & (s30_core_bk <= 0.30) & (s30_tech_ret >= 0.30)"
         }
     ]
 
+    exit_modes = [
+        ("A.裸抱13:30(0.65ATR停損)", "13:30", 0.65, None),
+        ("B.對稱箱型(1.5R停利/1R停損)", "13:30", 0.55, 1.5),
+        ("C.午盤快閃11:30(0.60ATR停損)", "11:30", 0.60, None),
+    ]
+
     tg_lines = [
-        f"⚡ <b>【台指期 1m × 電金權值 5m 日內當沖回測報告】</b>（{today_str}）",
-        f"📅 已建置樣本：{span_str}",
-        "⏱️ 撮合：09:16/09:31 開盤進場｜1分K逐棒動態ATR停損＋保本移動停利｜13:30平倉（扣6點）",
-        f"📡 本輪 API 耗用：{API_CALLS} / {MAX_API_CALLS_PER_RUN}",
+        f"⚡ <b>【台指期 1m × 電金權值 5m｜出場機制校正對比報告】</b>（{today_str}）",
+        f"📅 樣本：{span_str}｜日盤ATR3中位數 <b>{med_atr3:.0f}點</b>",
+        "🛠️ 修正：移除 +15 點過早保本與 220 點硬上限，實測 A/B/C 三種無偷看出場（扣6點）",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
     for h in hypotheses:
         mask = feat_df.eval(h["expr"], engine="python").fillna(False).astype(bool)
         cand = feat_df[mask].copy()
-        print(f"\n========================================\n🧪 [{h['id']}] {h['name']}（{h['direction']}｜觸發 {len(cand)} 日）")
-        if len(cand) < 10:
-            print(f"  ⚠️ 觸發樣本不足（{len(cand)} 次 < 10）")
-            tg_lines.append(f"• <b>[{h['id']}] {h['name']}</b>：僅觸發 {len(cand)} 次（待補齊更多年份）")
-            continue
-
-        pnl_rows = []
-        for _, r in cand.iterrows():
-            d = str(r["date"])
-            tx_g = tx_day_groups.get(d)
-            if tx_g is None:
-                continue
-            atr3 = float(r["prev_atr3_pts"])
-            sl_pts = float(np.clip(atr3 * 0.45, 55.0, 220.0))
-            be_trig = float(np.clip(atr3 * 0.35, 45.0, 150.0))
-            tr_trig = float(np.clip(atr3 * 0.65, 80.0, 280.0))
-            tr_back = float(np.clip(atr3 * 0.30, 40.0, 130.0))
-            pnl = simulate_tx_1m_intraday_trade(
-                tx_g, h["entry_time"], h["direction"],
-                sl_pts=sl_pts, be_trig=be_trig, trail_trig=tr_trig, trail_back=tr_back, cost_pts=6.0
-            )
-            if pnl is not None:
-                pnl_rows.append({"date": d, "year": d[:4], "net_pts": pnl})
-
-        if len(pnl_rows) < 10:
-            tg_lines.append(f"• <b>[{h['id']}] {h['name']}</b>：有效撮合不足 10 次")
-            continue
-
-        res_df = pd.DataFrame(pnl_rows).sort_values("date")
-        daily_s = res_df.set_index("date")["net_pts"]
-        mdd, worst_t, pf, sharpe, payoff = calc_risk_metrics(daily_s, all_eval_dates, hold_days=1)
-        wr = round(float((res_df["net_pts"] > 0).mean() * 100), 1)
-        avg_pts = round(float(res_df["net_pts"].mean()), 1)
-        tot_pts = int(round(float(res_df["net_pts"].sum()), 0))
-        mdd_pts = int(round(mdd, 0))
-
-        _, _, _, _, tier_label = evaluate_strategy_tier(
-            is_futures=True, win_rate=wr, payoff_ratio=payoff,
-            profit_factor=pf, sharpe=sharpe, avg_val=avg_pts,
-            total_val=tot_pts, max_dd=mdd_pts
-        )
-
-        yr_parts = []
-        print(f"📊 統計：{len(res_df)} 次｜勝率 {wr}%｜賺賠比 {payoff}:1｜均 {avg_pts:+.1f} 點｜合計 {tot_pts:+} 點｜PF {pf}｜夏普 {sharpe}｜MDD -{mdd_pts} 點")
-        for yr, grp in res_df.groupby("year"):
-            y_wr = float((grp["net_pts"] > 0).mean() * 100)
-            y_tot = int(round(float(grp["net_pts"].sum()), 0))
-            print(f"  {yr}：{len(grp):>3} 筆｜勝率 {y_wr:>5.1f}%｜合計 {y_tot:>+6}點")
-            yr_parts.append(f"{yr}:{len(grp)}筆/{y_tot:+}點")
-
         dir_zh = "做多" if h["direction"] == "long" else "放空"
-        tg_lines.append(
-            f"<b>[{h['id']}] {h['name']}</b>（{dir_zh}）\n"
-            f"├ 樣本：<b>{len(res_df)}次</b>｜勝率 <b>{wr}%</b>｜賺賠比 <b>{payoff}:1</b>｜均 <b>{avg_pts:+.1f}點</b>\n"
-            f"├ 風控：PF <b>{pf}</b>｜夏普 <b>{sharpe}</b>｜MDD <b>-{mdd_pts}點</b>（{' / '.join(yr_parts)}）\n"
-            f"└ 判定：{tier_label}"
-        )
+        print(f"\n========================================\n🧪 [{h['id']}] {h['name']}（{dir_zh}｜觸發 {len(cand)} 日）")
+
+        if len(cand) < 10:
+            tg_lines.append(f"• <b>[{h['id']}] {h['name']}</b>：僅觸發 {len(cand)} 次（樣本不足）")
+            continue
+
+        tg_lines.append(f"<b>[{h['id']}] {h['name']}</b>（{dir_zh}・觸發 {len(cand)} 次）")
+        for m_label, ex_time, sl_mult, tp_r in exit_modes:
+            pnl_rows = []
+            for _, r in cand.iterrows():
+                d = str(r["date"])
+                tx_g = tx_day_groups.get(d)
+                if tx_g is None:
+                    continue
+                atr3 = float(r["prev_atr3_pts"])
+                sl_pts = float(np.clip(atr3 * sl_mult, 70.0, 900.0))
+                tp_pts = (sl_pts * tp_r) if tp_r is not None else None
+                pnl = simulate_tx_1m_intraday_trade(
+                    tx_g, h["entry_time"], h["direction"],
+                    sl_pts=sl_pts, tp_pts=tp_pts, exit_time_str=ex_time,
+                    trail_trig=None, trail_back=None, cost_pts=6.0
+                )
+                if pnl is not None:
+                    pnl_rows.append({"date": d, "year": d[:4], "net_pts": pnl})
+
+            if len(pnl_rows) < 10:
+                continue
+
+            res_df = pd.DataFrame(pnl_rows).sort_values("date")
+            daily_s = res_df.set_index("date")["net_pts"]
+            mdd, _, pf, sharpe, payoff = calc_risk_metrics(daily_s, all_eval_dates, hold_days=1)
+            wr = round(float((res_df["net_pts"] > 0).mean() * 100), 1)
+            avg_pts = round(float(res_df["net_pts"].mean()), 1)
+            tot_pts = int(round(float(res_df["net_pts"].sum()), 0))
+            mdd_pts = int(round(mdd, 0))
+            star = "🔥" if (pf >= 1.30 and avg_pts >= 15.0) else ("✅" if pf >= 1.15 else "•")
+
+            print(f"  {m_label} -> 勝率 {wr:>5.1f}%｜賺賠比 {payoff:>4.2f}:1｜均 {avg_pts:>+6.1f}點｜合計 {tot_pts:>+6}點｜PF {pf:>4.2f}｜夏普 {sharpe:>+5.2f}｜MDD -{mdd_pts}點")
+            tg_lines.append(
+                f"  {star} {m_label}：勝率 <b>{wr}%</b>｜賺賠 <b>{payoff}:1</b>｜均 <b>{avg_pts:+.1f}點</b>｜PF <b>{pf}</b>｜夏普 <b>{sharpe}</b>｜MDD -{mdd_pts}點"
+            )
         tg_lines.append("──────────────────")
 
-    covered_days = core_5m_df["date"].nunique() if not core_5m_df.empty else 0
-    remain_days = max(0, len(stock_5m_dates) - covered_days)
-    if remain_days > 0:
-        tg_lines.append(
-            f"ℹ️ 進度提醒：近 {lookback_years} 年權值 5 分 K 已建置 <b>{covered_days}/{len(stock_5m_dates)}</b> 個交易日（尚餘 {remain_days} 日）。"
-            f"約 1 小時後再手動執行一次 <code>intraday_breadth</code> 即可無縫續傳補齊！"
-        )
-    else:
-        tg_lines.append(f"🎉 近 {lookback_years} 年權值 5 分 K 與台指期 1 分 K 均已 100% 補齊，後續每日增量僅需 11 次 API！")
+    if not eval_only and stock_5m_dates:
+        covered_days = core_5m_df["date"].nunique() if not core_5m_df.empty else 0
+        remain_days = max(0, len(stock_5m_dates) - covered_days)
+        if remain_days > 0:
+            tg_lines.append(
+                f"ℹ️ 進度提醒：近 {lookback_years} 年權值 5 分 K 已建置 <b>{covered_days}/{len(stock_5m_dates)}</b> 日（尚餘 {remain_days} 日｜本輪API {API_CALLS}）。"
+            )
+        else:
+            tg_lines.append(f"🎉 近 {lookback_years} 年權值 5 分 K 與台指期 1 分 K 均已 100% 補齊！")
 
-    send_telegram_text("\n".join(tg_lines), label="台指期日內電金廣度背離回測")
+    send_telegram_text("\n".join(tg_lines), label="台指期日內出場校正對比報告")
 
 
 if __name__ == "__main__":
+    is_eval_only = ("--eval-only" in sys.argv)
     yr_arg = DEFAULT_LOOKBACK_YEARS
-    if len(sys.argv) >= 2 and sys.argv[1].isdigit():
-        yr_arg = max(1, min(5, int(sys.argv[1])))
-    run_intraday_breadth_pipeline(lookback_years=yr_arg)
+    for a in sys.argv[1:]:
+        if a.isdigit():
+            yr_arg = max(1, min(5, int(a)))
+    run_intraday_breadth_pipeline(lookback_years=yr_arg, eval_only=is_eval_only)
