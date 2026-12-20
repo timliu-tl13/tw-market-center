@@ -4,9 +4,9 @@ on:
   schedule:
     # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋實盤精銳戰報
     - cron: '0 22 * * 0-4'
-    # 1. 早盤 09:05 (UTC 01:05)：精準等待至 09:15:05 推播【I2b-B 台指空 ＋ 個股打黑K】雙雷達
+    # 1. 早盤 09:05 (UTC 01:05) 備援排程：精準等待至 09:15:05 推播【I2b-B ＋ 打黑K】雙雷達
     - cron: '5 1 * * 1-5'
-    # 2. 早盤 09:20 (UTC 01:20)：精準等待至 09:30:05 推播【I5-C 台指開低翻紅多】雷達
+    # 2. 早盤 09:20 (UTC 01:20) 備援排程：精準等待至 09:30:05 推播【I5-C 開低翻紅多】雷達
     - cron: '20 1 * * 1-5'
     # 3. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日「全部」打黑K勝率
     - cron: '15 8 * * 1-5'
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '手動執行模式 (all=完整更新 / live_only=溫度計+實盤 / spider_only=籌碼爬蟲 / intraday=測09:15雙雷達 / intraday_0930=測09:30雷達)'
+        description: '執行模式 (all / live_only / spider_only / intraday / intraday_0930 / cron_0915 / cron_0930)'
         required: true
         default: 'all'
         type: choice
@@ -27,6 +27,8 @@ on:
           - spider_only
           - intraday
           - intraday_0930
+          - cron_0915
+          - cron_0930
 
 permissions:
   contents: write
@@ -54,7 +56,9 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event.schedule }}" = "5 1 * * 1-5" ] || [ "${{ github.event.inputs.task_mode }}" = "intraday" ]; then
+          if [ "${{ github.event.schedule }}" = "5 1 * * 1-5" ] || [ "${{ github.event.inputs.task_mode }}" = "cron_0915" ]; then
+            python -u scripts/telegram_notify.py intraday --strict
+          elif [ "${{ github.event.inputs.task_mode }}" = "intraday" ]; then
             python -u scripts/telegram_notify.py intraday
           fi
 
@@ -65,7 +69,9 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
-          if [ "${{ github.event.schedule }}" = "20 1 * * 1-5" ] || [ "${{ github.event.inputs.task_mode }}" = "intraday_0930" ]; then
+          if [ "${{ github.event.schedule }}" = "20 1 * * 1-5" ] || [ "${{ github.event.inputs.task_mode }}" = "cron_0930" ]; then
+            python -u scripts/telegram_notify.py intraday_0930 --strict
+          elif [ "${{ github.event.inputs.task_mode }}" = "intraday_0930" ]; then
             python -u scripts/telegram_notify.py intraday_0930
           fi
 
