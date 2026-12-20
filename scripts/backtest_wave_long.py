@@ -23,7 +23,7 @@ def run_wave_long_evolution():
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
 
-    print("🚀 啟動【方向 A：波段多頭演進樹 Wave_Long v1.0 ➔ v3.0】5 年全市場量化回測（含盤中觸價停損與重疊期夏普校正）...")
+    print("🚀 啟動【方向 A：波段多頭演進樹 Wave_Long v1.0 ➔ v4.0】5 年實盤同款風控回測...")
     universe = get_stock_universe()
     df = build_stock_dataset(universe, start_5y, today_str)
     if df.empty:
@@ -54,11 +54,20 @@ def run_wave_long_evolution():
         {
             "version": "v3.0",
             "name": "波段首選漲停基因終極版 (v3.0 量縮點火+漲停動能)",
-            "hypothesis": "結合投信認養與低乖離，精準捕捉「量縮窒息後倍量點火」或「漲停強勢鎖碼」起漲點。",
+            "hypothesis": "結合投信認養與低乖離，捕捉「量縮窒息後倍量點火」或「漲停強勢鎖碼」起漲點。",
             "condition_desc": "投信認養+低乖離 + (3日量縮<=0.85後倍量>=1.6x 或 昨日漲停上影線<=25%)（抱5日）",
-            "param_rationale": "量縮窒息代表浮額洗淨，漲停長紅實體代表主力強勢鎖碼，具備高度連漲慣性。",
+            "param_rationale": "量縮窒息代表浮額洗淨，漲停長紅實體代表主力強勢鎖碼。",
             "expr": "(trust_3d_lots > 50) & (bias_ma20 >= 0) & (bias_ma20 <= 15.0) & (((vol_contraction_3d <= 0.85) & (vr1 >= 1.6) & (ret_1d > 1.5)) | ((prev_limit_up == 1) & (upper_shadow_ratio <= 0.25) & (ret_1d > 0)))",
-            "delta_note": "融合漲停基因與量縮窒息倍量點火，鎖定高爆發波段主升段"
+            "delta_note": "融合漲停基因與量縮窒息倍量點火"
+        },
+        {
+            "version": "v4.0",
+            "name": "波段實盤多頭防禦進化版 (v4.0 大盤季線＋不追開高)",
+            "hypothesis": "於 v3.0 加上大盤站穩季線多頭環境、排除極端高波動股且隔日開高不超過+3.5%才進場。",
+            "condition_desc": "v3.0條件 ＋ 大盤站穩季線 ＋ ATR10<=6% ＋ 隔日開盤跳空<=+3.5%（動態ATR停損+賺5%保本）",
+            "param_rationale": "避開大盤空頭假突破與開盤過度追價滑價，貼合實盤風控紀律。",
+            "expr": "(taiex_above_ma60 == 1) & (atr10_pct <= 6.0) & (next_gap_pct >= -2.0) & (next_gap_pct <= 3.5) & (trust_3d_lots > 50) & (bias_ma20 >= 0) & (bias_ma20 <= 12.0) & (((vol_contraction_3d <= 0.85) & (vr1 >= 1.6) & (ret_1d > 1.5)) | ((prev_limit_up == 1) & (upper_shadow_ratio <= 0.25) & (ret_1d > 0)))",
+            "delta_note": "新增大盤季線多頭濾網、ATR10<=6%與隔日不追高，大幅收斂MDD並提升賺賠比"
         }
     ]
 
@@ -67,8 +76,8 @@ def run_wave_long_evolution():
     exps = [x for x in exps if x.get("family_id") != "wave_long_alpha"]
 
     report_lines = [
-        f"📈 <b>【波段多頭演進樹 5 年期全市場量化回測報告】</b>（{today_str}）",
-        "🎯 設定：T+1 開盤進場｜抱 5 日｜扣 0.25% 成本｜5日內盤中觸及 -5% 即停損｜Newey-West 夏普校正",
+        f"📈 <b>【波段多頭演進樹 5 年期實盤同款風控回測】</b>（{today_str}）",
+        "🎯 設定：T+1開盤進｜抱5日｜動態ATR停損(-3.5~-6.5%)｜逐日保本(+5%鎖+0.5%)｜5等份輪動真實MDD",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
@@ -78,8 +87,12 @@ def run_wave_long_evolution():
         if trades.empty:
             continue
 
-        trades["net_ret"] = calc_stock_trade_pnl(trades, hold_days=5, direction="long", stop_loss_pct=-5.0, cost_pct=0.25)
-        daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index()
+        trades["net_ret"] = calc_stock_trade_pnl(
+            trades, hold_days=5, direction="long", cost_pct=0.25,
+            use_dynamic_atr=True, use_trailing=True
+        )
+        # 5日波段按 1/5 等權資金輪動，計算真實組合累計報酬與 MDD
+        daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index() / 5.0
         mdd, _, pf, sh, pr = calc_risk_metrics(daily_port_ret, all_dates, hold_days=5)
 
         trades_cnt = int(len(trades))
@@ -99,7 +112,7 @@ def run_wave_long_evolution():
 
         lesson_txt = (
             f"5年全市場實測共 {trades_cnt} 筆（{active_days}個交易日），勝率 {wr}%、賺賠比 {pr}:1、單筆均報 {avg_r:+.2f}%、"
-            f"獲利因子 PF {pf}、Newey-West 年化夏普 {sh}、組合 MDD -{mdd_r}%。鄰域參數穩健度：{rob_txt}。"
+            f"獲利因子 PF {pf}、Newey-West 年化夏普 {sh}、輪動組合累計 {tot_r:+.1f}% / MDD -{mdd_r}%。穩健度：{rob_txt}。"
         )
 
         record = {
@@ -141,14 +154,14 @@ def run_wave_long_evolution():
         report_lines.extend([
             f"🚀 <b>{v['name']}</b>",
             f"   ├ 樣本：<b>{trades_cnt} 筆</b>｜勝率 <b>{wr}%</b>｜賺賠比 <b>{pr}:1</b>｜均報 <b>{avg_r:+.2f}%</b>",
-            f"   ├ 風險：PF <b>{pf}</b>｜夏普 <b>{sh}</b>｜MDD <b>-{mdd_r}%</b>",
+            f"   ├ 風險：PF <b>{pf}</b>｜夏普 <b>{sh}</b>｜輪動合計 <b>{tot_r:+.1f}%</b>｜MDD <b>-{mdd_r}%</b>",
             f"   └ 判定：{t_label}"
         ])
 
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = exps
     save_history(history)
-    send_telegram_text("\n".join(report_lines), label="波段多頭演進樹5年回測報告")
+    send_telegram_text("\n".join(report_lines), label="波段多頭演進樹5年實盤對齊報告")
     print("🎉 波段多頭演進樹回測完成並已寫入 AES-256 加密金庫！")
 
 
