@@ -2,24 +2,25 @@ name: Daily AI Dual-Strategy Alpha Lab
 
 on:
   schedule:
-    # 1. 平日台灣時間晚上 23:00 自動執行 5年期策略發想與回測（UTC 15:00，接在 22:30 資料更新後）
+    # 1. 平日台灣時間晚上 23:00 自動執行 5年期策略發想與回測（UTC 15:00）
     - cron: '0 15 * * 1-5'
-    # 2. 每週六台灣時間早上 09:00 自動發送「本週建議上架觀察精選週報」（UTC 01:00）
+    # 2. 每週六台灣時間早上 09:00 自動發送「每週高管實戰週報」（UTC 01:00）
     - cron: '0 1 * * 6'
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '執行模式 (daily=每日研發 / sync_vault=同步正式主力 / fetch_options=抓取選擇權5年資料 / audit=逐筆明細 / retest=防追開低對比 / weekly=週報 / wave_long=波段v1-v4 / breadth=電金日線 / intraday_breadth=補1m與5m日內當沖)'
+        description: '執行模式 (daily / rebacktest_all=全歷史無偷看重測 / weekly=新版高管週報 / sync_vault / fetch_options / audit / retest / wave_long / breadth / intraday_breadth / intraday_eval)'
         required: true
         default: 'daily'
         type: choice
         options:
           - daily
+          - rebacktest_all
+          - weekly
           - sync_vault
           - fetch_options
           - audit
           - retest
-          - weekly
           - wave_long
           - breadth
           - intraday_breadth
@@ -61,7 +62,10 @@ jobs:
           ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
         run: |
           if [ "${{ github.event.schedule }}" = "0 1 * * 6" ]; then
-            python -u scripts/daily_alpha_lab.py weekly
+            python -u scripts/weekly_executive_report.py
+          elif [ "${{ github.event.inputs.task_mode }}" = "rebacktest_all" ]; then
+            python -u scripts/rebacktest_all_history.py
+            python -u scripts/sync_production_vault.py
           elif [ "${{ github.event.inputs.task_mode }}" = "sync_vault" ]; then
             python -u scripts/sync_production_vault.py
           elif [ "${{ github.event.inputs.task_mode }}" = "fetch_options" ]; then
@@ -72,7 +76,7 @@ jobs:
             python -u scripts/fetch_options_features.py
             python -u scripts/daily_alpha_lab.py retest
           elif [ "${{ github.event.inputs.task_mode }}" = "weekly" ]; then
-            python -u scripts/daily_alpha_lab.py weekly
+            python -u scripts/weekly_executive_report.py
           elif [ "${{ github.event.inputs.task_mode }}" = "wave_long" ]; then
             python -u scripts/backtest_wave_long.py
           elif [ "${{ github.event.inputs.task_mode }}" = "breadth" ]; then
@@ -103,4 +107,4 @@ jobs:
           git add -f data/kbar5m/*.parquet 2>/dev/null || true
           git add -f data/intraday_breadth_features.parquet 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & intraday caches" && git pull --rebase --autostash origin main && git push origin main)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & audit log" && git pull --rebase --autostash origin main && git push origin main)
