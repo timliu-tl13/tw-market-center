@@ -2,20 +2,22 @@ name: Daily Market Command Center Update
 
 on:
   schedule:
-    # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋6 大精銳戰報
+    # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋實盤精銳戰報
     - cron: '0 22 * * 0-4'
-    # 1. 早盤 09:05 (UTC 01:05)：捕捉 09:15~09:30 打黑K v5.0 預估量縮點名
+    # 1. 早盤 09:05 (UTC 01:05)：精準等待至 09:15:05 推播【I2b-B 台指空 ＋ 個股打黑K】雙雷達
     - cron: '5 1 * * 1-5'
-    # 2. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日「全部」打黑K勝率
+    # 2. 早盤 09:20 (UTC 01:20)：精準等待至 09:30:05 推播【I5-C 台指開低翻紅多】雷達
+    - cron: '20 1 * * 1-5'
+    # 3. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日「全部」打黑K勝率
     - cron: '15 8 * * 1-5'
-    # 3. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收
+    # 4. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收
     - cron: '30 11 * * 1-5'
-    # 4. 晚間 22:30 (UTC 14:30)：更新完整分點與選擇權快取、推播明日【晚間選股總表】
+    # 5. 晚間 22:30 (UTC 14:30)：更新完整分點、選擇權與當日 1m/5m 快取，推播【晚間選股總表】
     - cron: '30 14 * * 1-5'
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '手動執行模式 (all=完整更新 / live_only=僅跑溫度計+6大精銳 / spider_only=僅跑籌碼爬蟲 / intraday=早盤點名)'
+        description: '手動執行模式 (all=完整更新 / live_only=溫度計+實盤 / spider_only=籌碼爬蟲 / intraday=測09:15雙雷達 / intraday_0930=測09:30雷達)'
         required: true
         default: 'all'
         type: choice
@@ -24,6 +26,7 @@ on:
           - live_only
           - spider_only
           - intraday
+          - intraday_0930
 
 permissions:
   contents: write
@@ -44,7 +47,7 @@ jobs:
       - name: Install dependencies
         run: pip install requests pandas numpy urllib3 pyarrow fastparquet cryptography
 
-      - name: Intraday 09:15 Black K Alert
+      - name: Intraday 09:15 Dual Radar (I2b-B + Black K)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -53,6 +56,17 @@ jobs:
         run: |
           if [ "${{ github.event.schedule }}" = "5 1 * * 1-5" ] || [ "${{ github.event.inputs.task_mode }}" = "intraday" ]; then
             python -u scripts/telegram_notify.py intraday
+          fi
+
+      - name: Intraday 09:30 Radar (I5-C)
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "${{ github.event.schedule }}" = "20 1 * * 1-5" ] || [ "${{ github.event.inputs.task_mode }}" = "intraday_0930" ]; then
+            python -u scripts/telegram_notify.py intraday_0930
           fi
 
       - name: Run Cloud Spider (Post-Market & Revenue)
@@ -65,7 +79,7 @@ jobs:
             python -u scripts/fetch_cloud_chip_data.py
           fi
 
-      - name: Update TXO Options Cache (Night 22:30 & Morning 06:00)
+      - name: Update TXO & Daily 1m/5m Intraday Caches (Night 22:30 & Morning 06:00)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: |
@@ -73,6 +87,7 @@ jobs:
           MODE="${{ github.event.inputs.task_mode }}"
           if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ]; then
             python -u scripts/fetch_options_features.py
+            python -u scripts/build_and_backtest_intraday_breadth.py --sync-only
           fi
 
       - name: Morning Regime & Live Strategies Report (06:00 TW)
@@ -117,5 +132,8 @@ jobs:
           git add -f data/monthly_revenue_5y.parquet 2>/dev/null || true
           git add -f data/txo_daily_raw_5y.parquet 2>/dev/null || true
           git add -f data/txo_features_5y.parquet 2>/dev/null || true
+          git add -f data/tx_1m_5y.parquet 2>/dev/null || true
+          git add -f data/kbar5m/*.parquet 2>/dev/null || true
+          git add -f data/intraday_breadth_features.parquet 2>/dev/null || true
           git reset -- data/live_strategies_ledger.json data/live_7_strategies_ledger.json 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update market dashboard data" && git pull --rebase --autostash origin main && git push origin main)
