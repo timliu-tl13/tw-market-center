@@ -170,7 +170,6 @@ def run_breadth_backtest(update_only=False):
         print("⚠️ 資料集建立失敗，無法執行回測。")
         return
 
-    # build_futures_dataset 已自動融合 BREADTH_FEAT_CACHE，若尚未融合才補 merge
     if "tsmc_tech_div" not in tx_df.columns:
         df = tx_df.merge(b_df, on="date", how="inner").sort_values("date").reset_index(drop=True)
     else:
@@ -181,51 +180,52 @@ def run_breadth_backtest(update_only=False):
 
     hypotheses = [
         {
-            "id": "H1",
-            "name": "拉積出電子・廣度背離短空",
-            "theory": "權值集中度幻覺與知情機構掩護出貨 (Market Breadth Divergence)",
+            "id": "H2b",
+            "name": "金強電弱・防追大開低誘多空",
+            "theory": "防禦類股輪動耗竭 ＋ 隔早08:45不追開低 (next_day_gap > -0.35%)",
             "direction": "short",
             "hold_days": 1,
-            "expr": "(tsmc_ret >= 0.0) & (tsmc_tech_div >= 0.6) & (tech_up_ratio <= 0.35) & (tech_foreign_yi < -10.0)"
+            "expr": "(bias_ma20 > 0.3) & (bias_ma20 < 2.5) & (fin_tech_div >= 0.7) & (tech_foreign_yi < -15.0) & (next_day_gap_pct > -0.35)"
         },
         {
-            "id": "H2",
-            "name": "金強電弱・末升段掩護力竭空",
-            "theory": "防禦類股輪動耗竭假說 (Sector Rotation Exhaustion)",
-            "direction": "short",
-            "hold_days": 1,
-            "expr": "(bias_ma20 > 0.3) & (fin_tech_div >= 0.7) & (tech_foreign_yi < -15.0) & (tech_bk_ratio >= 0.5)"
-        },
-        {
-            "id": "H3",
-            "name": "電金雙殺・外資匯出波段空",
-            "theory": "Brunnermeier & Pedersen 跨類股流動性撤離螺旋",
+            "id": "H3b",
+            "name": "電金雙殺・防追開低波段空",
+            "theory": "跨類股流動性撤離 ＋ 隔早反彈不追低 ＋ 逐日保本移動停利",
             "direction": "short",
             "hold_days": 3,
-            "expr": "(tech_foreign_yi < -35.0) & (fin_foreign_yi < -8.0) & (core_bk_ratio >= 0.60)"
+            "expr": "(tech_foreign_yi < -35.0) & (fin_foreign_yi < -8.0) & (core_bk_ratio >= 0.60) & (next_day_gap_pct > -0.35)"
         },
         {
-            "id": "H4",
-            "name": "台積期貨逆價差突擴領先空",
-            "theory": "Pan & Poteshman 衍生品槓桿知情訂單流領先效應",
+            "id": "H4b",
+            "name": "台積期逆價差突擴・防追大開低空",
+            "theory": "衍生品槓桿知情訂單流 ＋ 拒追隔夜跳空宣洩",
             "direction": "short",
             "hold_days": 1,
-            "expr": "(cdf_basis_diff5 < -0.08) & (core_bk_ratio >= 0.50) & (foreign_yi < -20.0)",
+            "expr": "(cdf_basis_diff5 < -0.08) & (core_bk_ratio >= 0.50) & (foreign_yi < -20.0) & (bias_ma20 < 2.5) & (next_day_gap_pct > -0.35)",
             "require_cdf": True
         },
         {
-            "id": "H5",
-            "name": "權值全面恐慌・外資護積止穩短多",
-            "theory": "急跌流動性超賣與龍頭買盤背離反轉",
+            "id": "H4c",
+            "name": "台積期逆價差突擴・開高誘多空",
+            "theory": "台積期先轉逆價差、隔早08:45反開高誘多狙擊",
+            "direction": "short",
+            "hold_days": 1,
+            "expr": "(cdf_basis_diff5 < -0.05) & (foreign_yi < -20.0) & (bias_ma20 < 2.5) & (next_day_gap_pct >= 0.15)",
+            "require_cdf": True
+        },
+        {
+            "id": "H5b",
+            "name": "權值恐慌超賣・外資買超止穩短多",
+            "theory": "急跌流動性超賣與龍頭法人護盤背離",
             "direction": "long",
             "hold_days": 1,
-            "expr": "(bias_ma5 < -1.2) & (core_up_ratio <= 0.30) & (tsmc_foreign_yi > 5.0)"
+            "expr": "(bias_ma5 < -0.8) & (core_up_ratio <= 0.35) & (tsmc_foreign_yi > 0.0)"
         }
     ]
 
     tg_lines = [
-        f"🧭 <b>【台指期×電金權值廣度背離 5年無偷看校正回測】</b>（{today_str}）",
-        "⏱️ 進出場：隔日 08:45 日盤開盤進場（完全避開盤後籌碼時間差）＋盤中觸價停損＋Newey-West 夏普校正",
+        f"🧭 <b>【電金權值廣度背離・防追大開低進化版回測】</b>（{today_str}）",
+        "⏱️ 隔日 08:45 日盤開盤進場｜拒追大開低＋強多禁空＋逐日保本移動停利",
         "━━━━━━━━━━━━━━━━━━"
     ]
 
@@ -253,7 +253,7 @@ def run_breadth_backtest(update_only=False):
         dyn_sl = (sub["atr3_pts"] * sl_mult).clip(lower=80.0, upper=sl_cap)
         sub["net_pts"] = calc_futures_trade_pnl(
             sub, h["hold_days"], is_long=is_long, dyn_sl_series=dyn_sl,
-            use_intraday=False, use_day_open=True
+            use_intraday=False, use_day_open=True, use_trailing=True
         )
         sub["year"] = sub["date"].astype(str).str.slice(0, 4)
 
@@ -292,7 +292,7 @@ def run_breadth_backtest(update_only=False):
         )
         tg_lines.append("──────────────────")
 
-    send_telegram_text("\n".join(tg_lines), label="電金權值廣度背離校正回測")
+    send_telegram_text("\n".join(tg_lines), label="電金權值防追大開低進化回測")
 
 
 if __name__ == "__main__":
