@@ -251,7 +251,7 @@ def fetch_yahoo_intraday_quote(code, expected_tw_date=None, is_index=False):
 
 
 def fetch_taifex_live_tx(expected_tw_date=None):
-    """優先直連期交所即時報價取得近月台指期(TXF) 08:45 開盤與現價；若雲端IP受限則自動退回加權指數(^TWII)+基差估算"""
+    """優先直連期交所即時報價（含 3 次重試防海外節點瞬斷）；全數逾時才退回加權^TWII+基差估算"""
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
         "Content-Type": "application/json",
@@ -269,35 +269,36 @@ def fetch_taifex_live_tx(expected_tw_date=None):
         "SortColumn": "",
         "AscDesc": "A"
     }
-    try:
-        r = requests.post("https://mis.taifex.com.tw/futures/api/getQuoteList", json=payload, headers=headers, timeout=10)
-        if r.status_code == 200:
-            q_list = r.json().get("RtData", {}).get("QuoteList", [])
-            valid = []
-            for row in q_list:
-                sym = str(row.get("SymbolID", "")).strip()
-                if (not sym.startswith("TXF")) or ("/" in sym) or (len(sym) > 7):
-                    continue
-                op = sfloat(row.get("COpenPrice"))
-                lp = sfloat(row.get("CLastPrice"))
-                ref = sfloat(row.get("CRefPrice"))
-                vol = sfloat(row.get("CTotalVolume"))
-                if op > 1000 and lp > 1000 and ref > 1000:
-                    valid.append((vol, sym, op, lp, ref))
-            if valid:
-                valid.sort(key=lambda x: x[0], reverse=True)
-                _, sym, op, lp, ref = valid[0]
-                return {
-                    "source": f"期交所即時 {sym}",
-                    "open_price": op,
-                    "price": lp,
-                    "ref_price": ref,
-                    "gap_pct": round((op - ref) / ref * 100.0, 3)
-                }
-    except Exception as e:
-        print(f"⚠️ 期交所即時報價暫不可達，切換為加權指數估算：{e}")
+    for attempt in range(3):
+        try:
+            r = requests.post("https://mis.taifex.com.tw/futures/api/getQuoteList", json=payload, headers=headers, timeout=10)
+            if r.status_code == 200:
+                q_list = r.json().get("RtData", {}).get("QuoteList", [])
+                valid = []
+                for row in q_list:
+                    sym = str(row.get("SymbolID", "")).strip()
+                    if (not sym.startswith("TXF")) or ("/" in sym) or (len(sym) > 7):
+                        continue
+                    op = sfloat(row.get("COpenPrice"))
+                    lp = sfloat(row.get("CLastPrice"))
+                    ref = sfloat(row.get("CRefPrice"))
+                    vol = sfloat(row.get("CTotalVolume"))
+                    if op > 1000 and lp > 1000 and ref > 1000:
+                        valid.append((vol, sym, op, lp, ref))
+                if valid:
+                    valid.sort(key=lambda x: x[0], reverse=True)
+                    _, sym, op, lp, ref = valid[0]
+                    return {
+                        "source": f"期交所即時 {sym}",
+                        "open_price": op,
+                        "price": lp,
+                        "ref_price": ref,
+                        "gap_pct": round((op - ref) / ref * 100.0, 3)
+                    }
+        except Exception as e:
+            print(f"⚠️ 期交所即時報價第 {attempt+1} 次嘗試異常：{e}")
+        time.sleep(1.5)
 
-    # Fallback：Yahoo Finance ^TWII + 前日台指期基差
     twii = fetch_yahoo_intraday_quote("^TWII", expected_tw_date=expected_tw_date, is_index=True)
     if twii:
         basis = 0.0
