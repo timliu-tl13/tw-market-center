@@ -28,18 +28,19 @@ CORE_10_CODES = [TSMC_CODE] + TECH_EX_TSMC + FIN_CORE
 KBAR5M_DIR = "data/kbar5m"
 INTRADAY_FEAT_PATH = "data/intraday_breadth_features.parquet"
 
-# Sponsor 方案 6,000 次/小時：單輪上限鎖定 3,200 次，確保 8~12 分鐘內完成且不觸發 402 限流
+# Sponsor 方案 6,000 次/小時：單輪上限 3,200 次（TX 1m 已補滿，此後每輪可專心補 ~320 個交易日）
 MAX_API_CALLS_PER_RUN = 3200
-DEFAULT_LOOKBACK_YEARS = 3  # 預設優先補滿近 3 年 (2024~2026) 電金權值 5 分 K
+DEFAULT_LOOKBACK_YEARS = 3  # 優先補滿近 3 年 (2024~2026) 電金權值 5 分 K
 
 API_CALLS = 0
 QUOTA_EXHAUSTED = False
+LAST_API_ERROR = ""
 API_LOCK = threading.Lock()
 
 
-def fetch_finmind_kbar(dataset, data_id, trade_date, period=None):
-    """單日分 K 查詢（支援 TaiwanFuturesKBar 與 TaiwanStockKBar period=5，含執行緒安全計次與 402 防護）"""
-    global API_CALLS, QUOTA_EXHAUSTED
+def fetch_finmind_kbar(dataset, data_id, trade_date, period=None, include_end_date=False):
+    """單日分 K 查詢（含詳細錯誤紀錄、執行緒安全計次與 402 限流熔斷）"""
+    global API_CALLS, QUOTA_EXHAUSTED, LAST_API_ERROR
     with API_LOCK:
         if QUOTA_EXHAUSTED or API_CALLS >= MAX_API_CALLS_PER_RUN:
             return pd.DataFrame(), True
@@ -49,10 +50,11 @@ def fetch_finmind_kbar(dataset, data_id, trade_date, period=None):
         "dataset": dataset,
         "data_id": data_id,
         "start_date": trade_date,
-        "end_date": trade_date,
     }
+    if include_end_date:
+        params["end_date"] = trade_date
     if period is not None:
-        params["period"] = int(period)
+        params["period"] = period
     if FINMIND_TOKEN:
         params["token"] = FINMIND_TOKEN
 
@@ -62,23 +64,29 @@ def fetch_finmind_kbar(dataset, data_id, trade_date, period=None):
             if r.status_code == 402:
                 with API_LOCK:
                     QUOTA_EXHAUSTED = True
+                    LAST_API_ERROR = f"HTTP 402: {r.text[:160]}"
                 print("⛔ FinMind 回應 HTTP 402（每小時配額已達上限），立即停止抓取並保存目前進度。")
                 return pd.DataFrame(), True
             js = r.json()
             if js.get("msg") == "success":
                 return pd.DataFrame(js.get("data", [])), False
-            msg = str(js.get("msg", "")).lower()
-            if "limit" in msg or "quota" in msg or "sponsor" in msg:
-                if "sponsor" in msg:
-                    with API_LOCK:
-                        QUOTA_EXHAUSTED = True
-                    print(f"⛔ FinMind 權限提示：{js.get('msg')}")
-                    return pd.DataFrame(), True
-                print(f"⚠️ FinMind 暫時限流 ({js.get('msg')})，暫停 15 秒後重試...")
+            msg = str(js.get("msg", ""))
+            low_msg = msg.lower()
+            with API_LOCK:
+                LAST_API_ERROR = f"HTTP {r.status_code} | msg={msg[:160]}"
+            if "sponsor" in low_msg or "level" in low_msg or "permission" in low_msg:
+                with API_LOCK:
+                    QUOTA_EXHAUSTED = True
+                print(f"⛔ FinMind 權限提示：{msg}")
+                return pd.DataFrame(), True
+            if "limit" in low_msg or "quota" in low_msg or r.status_code == 429:
+                print(f"⚠️ FinMind 暫時限流 ({msg})，暫停 15 秒後重試...")
                 time.sleep(15)
                 continue
             return pd.DataFrame(), False
-        except Exception:
+        except Exception as e:
+            with API_LOCK:
+                LAST_API_ERROR = str(e)
             time.sleep(2 * (attempt + 1))
     return pd.DataFrame(), False
 
@@ -129,7 +137,6 @@ def _clean_tx_1m_frame(raw_df):
     if df.empty:
         return pd.DataFrame(columns=["date", "time", "contract_date", "open", "max", "min", "close", "volume"])
 
-    # 每日以日盤成交量最大者（若無日盤則以全日量最大者）鎖定單一主力近月合約，避免遠月合約干擾與膨脹檔案體積
     if df["contract_date"].nunique() > 1:
         t5 = df["time"].str.slice(0, 5)
         day_mask = (t5 >= "08:45") & (t5 <= "13:45")
@@ -141,7 +148,6 @@ def _clean_tx_1m_frame(raw_df):
             .drop_duplicates("date", keep="first")
             .set_index("date")["contract_date"]
         )
-        # 若有日期不在 day_mask 中，以全日主力補齊
         missing_dates = set(df["date"].unique()) - set(dom_map.index)
         if missing_dates:
             sub_m = df[df["date"].isin(missing_dates)]
@@ -165,7 +171,7 @@ def _clean_tx_1m_frame(raw_df):
 
 
 def sync_tx_1m_cache(trade_dates_5y):
-    """清理既有的 tx_1m_5y.parquet 並由新到舊補齊缺漏日期至最新交易日"""
+    """載入並增量補齊 tx_1m_5y.parquet 至最新交易日"""
     existing = pd.DataFrame()
     if os.path.exists(TX_1M_CACHE_PATH):
         try:
@@ -173,20 +179,20 @@ def sync_tx_1m_cache(trade_dates_5y):
             old_mb = os.path.getsize(TX_1M_CACHE_PATH) / (1024 * 1024)
             existing = _clean_tx_1m_frame(raw_old)
             print(
-                f"📂 載入並清洗既有台指期 1 分 K：{len(existing):,} 筆"
-                f"（{existing['date'].min()} ~ {existing['date'].max()}，原檔 {old_mb:.1f} MB）"
+                f"📂 載入既有台指期 1 分 K：{existing['date'].nunique()} 日 / {len(existing):,} 筆"
+                f"（{existing['date'].min()} ~ {existing['date'].max()}，{old_mb:.2f} MB）"
             )
         except Exception as e:
             print(f"⚠️ 讀取既有 {TX_1M_CACHE_PATH} 失敗，將重建：{e}")
 
     have_dates = set(existing["date"].unique()) if not existing.empty else set()
     missing_dates = [d for d in reversed(trade_dates_5y) if d not in have_dates]
-    print(f"📥 台指期 1 分 K 待補日期：{len(missing_dates)} 個交易日（由最新往回補）...")
+    print(f"📥 台指期 1 分 K 待補日期：{len(missing_dates)} 個交易日...")
 
     new_chunks = []
     if missing_dates:
         def _fetch_tx_day(d_str):
-            df_d, stopped = fetch_finmind_kbar("TaiwanFuturesKBar", "TX", d_str, period=None)
+            df_d, stopped = fetch_finmind_kbar("TaiwanFuturesKBar", "TX", d_str, period=None, include_end_date=True)
             if df_d.empty:
                 return None, stopped
             return _clean_tx_1m_frame(df_d), stopped
@@ -213,32 +219,41 @@ def sync_tx_1m_cache(trade_dates_5y):
         add_df = pd.concat(new_chunks, ignore_index=True)
         merged = pd.concat([existing, add_df], ignore_index=True) if not existing.empty else add_df
         merged = merged.sort_values(["date", "time"]).drop_duplicates(["date", "time"], keep="last").reset_index(drop=True)
-    else:
-        merged = existing
-
-    if not merged.empty:
         os.makedirs(os.path.dirname(TX_1M_CACHE_PATH), exist_ok=True)
         merged.to_parquet(TX_1M_CACHE_PATH, index=False, compression="snappy")
         new_mb = os.path.getsize(TX_1M_CACHE_PATH) / (1024 * 1024)
         print(
-            f"✅ 台指期 1 分 K 快取已存檔：{TX_1M_CACHE_PATH}"
-            f"（共 {merged['date'].nunique()} 日 / {len(merged):,} 筆 / {new_mb:.2f} MB｜區間 {merged['date'].min()} ~ {merged['date'].max()}）"
+            f"✅ 台指期 1 分 K 快取已更新：{TX_1M_CACHE_PATH}"
+            f"（共 {merged['date'].nunique()} 日 / {len(merged):,} 筆 / {new_mb:.2f} MB）"
         )
-    return merged
+        return merged
+
+    return existing
 
 
 def _clean_stock_5m_day(raw_df, code, trade_date):
-    """清洗單檔單日個股 5 分 K（相容 period=5 直接輸出，或自動將 1 分 K 降頻合成 5 分 K），僅保留 09:00~13:30"""
+    """清洗單檔單日個股分 K 並無損合成標準 5 分 K（相容 minute/time/datetime 欄位，僅保留 09:00~13:30）"""
     if raw_df is None or raw_df.empty:
         return pd.DataFrame(columns=["date", "time", "code", "open", "max", "min", "close", "volume"])
 
     df = raw_df.copy()
-    if "minute" in df.columns and "time" not in df.columns:
-        df = df.rename(columns={"minute": "time"})
-    if "high" in df.columns and "max" not in df.columns:
-        df = df.rename(columns={"high": "max"})
-    if "low" in df.columns and "min" not in df.columns:
-        df = df.rename(columns={"low": "min"})
+    col_lower_map = {str(c).lower().strip(): c for c in df.columns}
+    if "time" not in df.columns:
+        if "minute" in col_lower_map:
+            df = df.rename(columns={col_lower_map["minute"]: "time"})
+        elif "kbar_time" in col_lower_map:
+            df = df.rename(columns={col_lower_map["kbar_time"]: "time"})
+        elif "date" in col_lower_map:
+            d_sample = str(df[col_lower_map["date"]].iloc[0])
+            if " " in d_sample:
+                df["time"] = df[col_lower_map["date"]].astype(str).str.split(" ").str[-1]
+
+    if "max" not in df.columns and "high" in col_lower_map:
+        df = df.rename(columns={col_lower_map["high"]: "max"})
+    if "min" not in df.columns and "low" in col_lower_map:
+        df = df.rename(columns={col_lower_map["low"]: "min"})
+    if "volume" not in df.columns and "trading_volume" in col_lower_map:
+        df = df.rename(columns={col_lower_map["trading_volume"]: "volume"})
 
     req = {"time", "open", "max", "min", "close"}
     if not req.issubset(set(df.columns)):
@@ -257,18 +272,17 @@ def _clean_stock_5m_day(raw_df, code, trade_date):
     if df.empty:
         return pd.DataFrame(columns=["date", "time", "code", "open", "max", "min", "close", "volume"])
 
-    # 防呆：若 API 回傳 1 分 K（單日筆數 > 60），自動降頻合成標準 5 分 K（標籤為每 5 分鐘起點 09:00, 09:05, ...）
-    if len(df) > 60:
-        hh = df["time"].str.slice(0, 2).astype(int)
-        mm = (df["time"].str.slice(3, 5).astype(int) // 5) * 5
-        df["bucket"] = hh.astype(str).str.zfill(2) + ":" + mm.astype(str).str.zfill(2)
-        df = df.groupby("bucket", as_index=False).agg(
-            open=("open", "first"),
-            max=("max", "max"),
-            min=("min", "min"),
-            close=("close", "last"),
-            volume=("volume", "sum")
-        ).rename(columns={"bucket": "time"})
+    # 統一以每 5 分鐘起點 (09:00, 09:05, ...) 聚合，確保原生 1 分 K 或 5 分 K 結構完全一致
+    hh = df["time"].str.slice(0, 2).astype(int)
+    mm = (df["time"].str.slice(3, 5).astype(int) // 5) * 5
+    df["bucket"] = hh.astype(str).str.zfill(2) + ":" + mm.astype(str).str.zfill(2)
+    df = df.groupby("bucket", as_index=False).agg(
+        open=("open", "first"),
+        max=("max", "max"),
+        min=("min", "min"),
+        close=("close", "last"),
+        volume=("volume", "sum")
+    ).rename(columns={"bucket": "time"})
 
     df["date"] = str(trade_date)
     df["code"] = str(code)
@@ -280,8 +294,34 @@ def _clean_stock_5m_day(raw_df, code, trade_date):
     return df[["date", "time", "code", "open", "max", "min", "close", "volume"]].reset_index(drop=True)
 
 
+def probe_stock_kbar_params(probe_date):
+    """啟動前以 2330 實測 1 次，確認 TaiwanStockKBar 有效參數組合，失敗即印出診斷並中止，絕不空轉浪費額度"""
+    candidates = [
+        ("原生1m(無period/無end_date)", None, False),
+        ("原生1m(帶end_date)", None, True),
+        ("period='5m'(無end_date)", "5m", False),
+    ]
+    for label, p_val, inc_end in candidates:
+        raw_df, stopped = fetch_finmind_kbar("TaiwanStockKBar", TSMC_CODE, probe_date, period=p_val, include_end_date=inc_end)
+        if not raw_df.empty:
+            cleaned = _clean_stock_5m_day(raw_df, TSMC_CODE, probe_date)
+            print(
+                f"🔍 [探測成功] TaiwanStockKBar {label} ({probe_date})：原始 {len(raw_df)} 筆"
+                f"｜欄位 {list(raw_df.columns)} ➔ 合成 5m 共 {len(cleaned)} 棒"
+            )
+            if not cleaned.empty:
+                return p_val, inc_end, True
+            else:
+                print(f"⚠️ 原始資料非空但清洗後為 0 筆，首筆範例：{raw_df.iloc[0].to_dict()}")
+        else:
+            print(f"⚠️ [探測失敗] TaiwanStockKBar {label} ({probe_date})：{LAST_API_ERROR or '回傳空陣列'}")
+        if stopped:
+            break
+    return None, False, False
+
+
 def sync_core_5m_cache(target_dates):
-    """按年份分檔增量建置 10 大電金權值 5 分 K（由最新日期往回補，滿額即安全存檔）"""
+    """按年份分檔增量建置 10 大電金權值 5 分 K（內建啟動探測＋連續失敗熔斷，滿額即安全存檔）"""
     os.makedirs(KBAR5M_DIR, exist_ok=True)
     years = sorted({d[:4] for d in target_dates}, reverse=True)
 
@@ -300,7 +340,6 @@ def sync_core_5m_cache(target_dates):
             except Exception as e:
                 print(f"⚠️ 讀取 {p} 失敗：{e}")
 
-    # 以交易日為單位由新到舊排隊，確保每個已抓到的交易日 10 檔權值股完整齊全
     pending_days = []
     for d in reversed(target_dates):
         missing_codes = [c for c in CORE_10_CODES if (d, c) not in existing_pairs]
@@ -313,37 +352,53 @@ def sync_core_5m_cache(target_dates):
     new_by_year = {yr: [] for yr in years}
     completed_days_this_run = 0
 
-    for d_str, miss_codes in pending_days:
-        with API_LOCK:
-            remain = MAX_API_CALLS_PER_RUN - API_CALLS
-            if QUOTA_EXHAUSTED or remain < len(miss_codes):
-                print(f"⏸️ 本輪 API 額度已達安全上限 ({API_CALLS}/{MAX_API_CALLS_PER_RUN})，暫停抓取並進入現有年份回測。")
-                break
+    if pending_days and (not QUOTA_EXHAUSTED) and (MAX_API_CALLS_PER_RUN - API_CALLS >= 15):
+        probe_date = pending_days[0][0]
+        use_period, use_end_date, probe_ok = probe_stock_kbar_params(probe_date)
+        if not probe_ok:
+            print(f"❌ TaiwanStockKBar 探測未通過（最後訊息：{LAST_API_ERROR}），立即中止抓取以保護 API 額度。")
+        else:
+            consec_empty_days = 0
+            for d_str, miss_codes in pending_days:
+                with API_LOCK:
+                    remain = MAX_API_CALLS_PER_RUN - API_CALLS
+                    if QUOTA_EXHAUSTED or remain < len(miss_codes):
+                        print(f"⏸️ 本輪 API 額度已達安全上限 ({API_CALLS}/{MAX_API_CALLS_PER_RUN})，暫停抓取並進入現有年份回測。")
+                        break
 
-        yr = d_str[:4]
-        day_parts = []
-        with ThreadPoolExecutor(max_workers=5) as ex:
-            futs = {ex.submit(fetch_finmind_kbar, "TaiwanStockKBar", c, d_str, 5): c for c in miss_codes}
-            for fut in as_completed(futs):
-                c = futs[fut]
-                try:
-                    raw_c, _ = fut.result()
-                    cleaned_c = _clean_stock_5m_day(raw_c, c, d_str)
-                    if not cleaned_c.empty:
-                        day_parts.append(cleaned_c)
-                except Exception:
-                    pass
+                yr = d_str[:4]
+                day_parts = []
+                with ThreadPoolExecutor(max_workers=5) as ex:
+                    futs = {
+                        ex.submit(fetch_finmind_kbar, "TaiwanStockKBar", c, d_str, use_period, use_end_date): c
+                        for c in miss_codes
+                    }
+                    for fut in as_completed(futs):
+                        c = futs[fut]
+                        try:
+                            raw_c, _ = fut.result()
+                            cleaned_c = _clean_stock_5m_day(raw_c, c, d_str)
+                            if not cleaned_c.empty:
+                                day_parts.append(cleaned_c)
+                        except Exception:
+                            pass
 
-        if day_parts:
-            new_by_year.setdefault(yr, []).extend(day_parts)
-            completed_days_this_run += 1
-            if completed_days_this_run % 20 == 0:
-                print(f"   ✓ 本輪已補齊 {completed_days_this_run} 個交易日（最新完成：{d_str}｜API 累計 {API_CALLS}）")
+                if day_parts:
+                    consec_empty_days = 0
+                    new_by_year.setdefault(yr, []).extend(day_parts)
+                    completed_days_this_run += 1
+                    if completed_days_this_run % 20 == 0 or completed_days_this_run == 1:
+                        print(f"   ✓ 本輪已補齊 {completed_days_this_run} 個交易日（最新完成：{d_str}，取得 {len(day_parts)}/10 檔｜API 累計 {API_CALLS}）")
+                else:
+                    consec_empty_days += 1
+                    print(f"   ⚠️ {d_str} 未取得任何 5m 資料（連續 {consec_empty_days} 日空值｜最後錯誤：{LAST_API_ERROR}）")
+                    if consec_empty_days >= 5:
+                        print("⛔ 連續 5 個交易日皆無回傳資料，觸發保護熔斷並提前存檔。")
+                        break
 
-        if QUOTA_EXHAUSTED:
-            break
+                if QUOTA_EXHAUSTED:
+                    break
 
-    # 合併並分年寫回磁碟
     all_frames = []
     for yr in sorted(set(list(year_frames.keys()) + list(new_by_year.keys()))):
         parts = []
@@ -368,12 +423,7 @@ def sync_core_5m_cache(target_dates):
 
 
 def simulate_tx_1m_intraday_trade(day_tx_1m, entry_time_str, direction, sl_pts, be_trig, trail_trig, trail_back, cost_pts=6.0):
-    """
-    嚴格無未來函數之台指期 1 分 K 逐棒撮合引擎：
-    - 進場：於 entry_time_str 當根或之後首根 1 分 K 的開盤價進場
-    - 每分鐘先檢核開盤價與當根不利極值是否觸停損/移動停利；唯有存活過當分鐘，才更新保本與移動停利線供「下一分鐘」生效
-    - 13:30 強制收盤平倉（不留倉、零隔夜風險）
-    """
+    """嚴格無未來函數之台指期 1 分 K 逐棒撮合引擎（09:16/09:31 開盤進，13:30 平倉）"""
     sub = day_tx_1m[(day_tx_1m["t5"] >= entry_time_str) & (day_tx_1m["t5"] <= "13:30")]
     if len(sub) < 10:
         return None
@@ -385,7 +435,7 @@ def simulate_tx_1m_intraday_trade(day_tx_1m, entry_time_str, direction, sl_pts, 
     closes = sub["close"].to_numpy(dtype=float)
 
     entry_p = float(opens[0])
-    cur_sl = float(sl_pts)  # 正數為停損距離；負數代表已鎖利點數
+    cur_sl = float(sl_pts)
     best_prof = 0.0
     exit_raw = None
 
@@ -421,7 +471,6 @@ def build_intraday_feature_table(tx_1m_df, core_5m_df):
     tx["t5"] = tx["time"].astype(str).str.slice(0, 5)
     tx_day = tx[(tx["t5"] >= "08:45") & (tx["t5"] <= "13:45")].sort_values(["date", "t5"]).copy()
 
-    # 計算台指期日盤 OHLC 與前 3 日 ATR（嚴格 shift(1) 不含當日）
     tx_daily = tx_day.groupby("date", as_index=False).agg(
         day_open=("open", "first"),
         day_max=("max", "max"),
@@ -451,7 +500,6 @@ def build_intraday_feature_table(tx_1m_df, core_5m_df):
         if st_g["code"].nunique() < 8:
             continue
 
-        # 切分 09:15 前 (08:45~09:14) 與 09:30 前 (08:45~09:29) 台指期 1 分 K
         tx_pre15 = tx_g[tx_g["t5"] < "09:15"]
         tx_pre30 = tx_g[tx_g["t5"] < "09:30"]
         if len(tx_pre15) < 15 or len(tx_pre30) < 30:
@@ -464,7 +512,6 @@ def build_intraday_feature_table(tx_1m_df, core_5m_df):
         orb15_hi = float(tx_pre15["max"].max())
 
         def _calc_stock_snap(cutoff_t):
-            # 嚴格只取 t5 < cutoff_t（5 分 K 標籤為區間起點，09:10 棒於 09:14:59 結束）
             sub_s = st_g[st_g["t5"] < cutoff_t]
             if sub_s.empty:
                 return None
@@ -519,7 +566,6 @@ def build_intraday_feature_table(tx_1m_df, core_5m_df):
             "tx_broke_orb15_lo": int(tx_0929_cl < orb15_lo),
             "tx_broke_orb15_hi": int(tx_0929_cl > orb15_hi),
             "tx_0930_below_open": int(tx_0929_cl < tx_0845_op),
-            # 09:15 快照特徵
             "s15_tsmc_ret": snap15["tsmc_ret"],
             "s15_tech_ret": snap15["tech_ret"],
             "s15_tech_bk": snap15["tech_bk"],
@@ -528,7 +574,6 @@ def build_intraday_feature_table(tx_1m_df, core_5m_df):
             "s15_core_bk": snap15["core_bk"],
             "s15_tsmc_tech_div": snap15["tsmc_tech_div"],
             "s15_fin_tech_div": snap15["fin_tech_div"],
-            # 09:30 快照特徵
             "s30_tsmc_ret": snap30["tsmc_ret"],
             "s30_tech_ret": snap30["tech_ret"],
             "s30_tech_bk": snap30["tech_bk"],
@@ -543,7 +588,6 @@ def build_intraday_feature_table(tx_1m_df, core_5m_df):
         return pd.DataFrame(), tx_day_groups
 
     feat_df = pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
-    # 嚴格因果計算前 5 日早盤量比（shift(1) 避免偷看當日）
     feat_df["s15_tech_vr5"] = (
         feat_df["s15_tech_vol"] / feat_df["s15_tech_vol"].shift(1).rolling(5, min_periods=2).mean().replace(0, np.nan)
     ).fillna(1.0).round(2)
@@ -572,19 +616,16 @@ def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS):
     all_trade_dates = sorted(cal_df["date"].astype(str).unique().tolist())
     stock_5m_dates = [d for d in all_trade_dates if d >= start_stock_5m]
 
-    # 步驟 1：清洗並補齊台指期 1 分 K (tx_1m_5y.parquet)
     tx_1m_df = sync_tx_1m_cache(all_trade_dates)
     if tx_1m_df.empty:
         print("❌ 無法取得台指期 1 分 K 資料。")
         return
 
-    # 步驟 2：增量補抓 10 大電金權值 5 分 K（按年份存檔，滿額即安全停止）
     core_5m_df = sync_core_5m_cache(stock_5m_dates)
     if core_5m_df.empty:
-        print("⚠️ 目前尚無任何 10 大權值 5 分 K 資料可供回測，請確認 Sponsor Token 權限。")
+        print(f"⚠️ 目前尚無任何 10 大權值 5 分 K 資料可供回測（最後錯誤：{LAST_API_ERROR}）。")
         return
 
-    # 步驟 3：建立 09:15 / 09:30 日內廣度背離特徵並執行逐分鐘 1 分 K 精準回測
     feat_df, tx_day_groups = build_intraday_feature_table(tx_1m_df, core_5m_df)
     if feat_df.empty or len(feat_df) < 20:
         print(f"⚠️ 可供回測之重疊完整交易日不足（僅 {len(feat_df)} 日）。")
@@ -634,7 +675,7 @@ def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS):
     tg_lines = [
         f"⚡ <b>【台指期 1m × 電金權值 5m 日內當沖回測報告】</b>（{today_str}）",
         f"📅 已建置樣本：{span_str}",
-        f"⏱️ 撮合：09:16/09:31 開盤進場｜1分K逐棒動態ATR停損＋保本移動停利｜13:30平倉（扣6點）",
+        "⏱️ 撮合：09:16/09:31 開盤進場｜1分K逐棒動態ATR停損＋保本移動停利｜13:30平倉（扣6點）",
         f"📡 本輪 API 耗用：{API_CALLS} / {MAX_API_CALLS_PER_RUN}",
         "━━━━━━━━━━━━━━━━━━"
     ]
@@ -701,7 +742,6 @@ def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS):
         )
         tg_lines.append("──────────────────")
 
-    # 計算剩餘未補完之 5 分 K 天數並於報告尾端提示是否需要再跑下一輪
     covered_days = core_5m_df["date"].nunique() if not core_5m_df.empty else 0
     remain_days = max(0, len(stock_5m_dates) - covered_days)
     if remain_days > 0:
