@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '執行模式 (daily=每日研發 / sync_vault=同步正式主力 / fetch_options=抓取選擇權5年資料 / audit=逐筆明細 / retest=重測 / weekly=週報 / wave_long=波段演進 / breadth=電金廣度回測)'
+        description: '執行模式 (daily=每日研發 / sync_vault=同步正式主力 / fetch_options=抓取選擇權5年資料 / audit=逐筆明細 / retest=防追開低對比 / weekly=週報 / wave_long=波段v1-v4 / breadth=電金日線 / intraday_breadth=補1m與5m日內當沖)'
         required: true
         default: 'daily'
         type: choice
@@ -22,6 +22,7 @@ on:
           - weekly
           - wave_long
           - breadth
+          - intraday_breadth
       audit_keyword:
         description: '當選擇 audit 模式時，輸入要抽查的策略名稱關鍵字'
         required: false
@@ -34,7 +35,7 @@ permissions:
 jobs:
   run-alpha-lab:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -75,6 +76,8 @@ jobs:
             python -u scripts/backtest_wave_long.py
           elif [ "${{ github.event.inputs.task_mode }}" = "breadth" ]; then
             python -u scripts/backtest_weight_breadth.py
+          elif [ "${{ github.event.inputs.task_mode }}" = "intraday_breadth" ]; then
+            python -u scripts/build_and_backtest_intraday_breadth.py
           else
             python -u scripts/fetch_options_features.py
             python -u scripts/backtest_weight_breadth.py --update-only
@@ -94,5 +97,7 @@ jobs:
           git add -f data/stock_5y_cache.parquet 2>/dev/null || true
           git add -f data/weight_breadth_raw_5y.parquet 2>/dev/null || true
           git add -f data/weight_breadth_5y.parquet 2>/dev/null || true
+          git add -f data/kbar5m/*.parquet 2>/dev/null || true
+          git add -f data/intraday_breadth_features.parquet 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & audit log" && git pull --rebase --autostash origin main && git push origin main)
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & intraday caches" && git pull --rebase --autostash origin main && git push origin main)
