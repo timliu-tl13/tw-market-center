@@ -34,6 +34,11 @@ HEAVY_EXCLUDE = {
 }
 
 
+def is_manual_test_mode():
+    """只有手動觸發且未帶 --strict 時才視為演練模式；cron-job.org 呼叫會帶 --strict 啟用完整防呆"""
+    return (os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch") and ("--strict" not in sys.argv)
+
+
 def sfloat(val, default=0.0):
     if val is None:
         return default
@@ -187,8 +192,8 @@ def send_telegram(text):
 
 
 def wait_until_tw_time(target_hh, target_mm, target_ss=5, max_wait_mins=16):
-    """排程提前啟動時，精準等待至目標台灣時間（例如 09:15:05 / 09:30:05）再抓取快照；手動測試不等待"""
-    if os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch":
+    """排程或 cron-job.org (--strict) 提前啟動時，精準等待至 09:15:05 / 09:30:05 再抓取快照"""
+    if is_manual_test_mode():
         return datetime.utcnow() + timedelta(hours=8)
 
     now_tw = datetime.utcnow() + timedelta(hours=8)
@@ -201,7 +206,6 @@ def wait_until_tw_time(target_hh, target_mm, target_ss=5, max_wait_mins=16):
 
 
 def fetch_yahoo_intraday_quote(code, expected_tw_date=None, is_index=False):
-    """取得台股或指數即時盤中報價（1分K精準擷取當日 09:00 開盤價與現價，並驗證是否為當日開盤以防假日誤推）"""
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0"}
     symbols = [code] if is_index else [f"{code}.TW", f"{code}.TWO"]
 
@@ -296,7 +300,7 @@ def fetch_taifex_live_tx(expected_tw_date=None):
                         "gap_pct": round((op - ref) / ref * 100.0, 3)
                     }
         except Exception as e:
-            print(f"⚠️ 期交所即時報價第 {attempt+1} 次嘗試異常：{e}")
+            print(f"⚠️ 期交所即時報價第 {attempt + 1} 次嘗試異常：{e}")
         time.sleep(1.5)
 
     twii = fetch_yahoo_intraday_quote("^TWII", expected_tw_date=expected_tw_date, is_index=True)
@@ -319,7 +323,6 @@ def fetch_taifex_live_tx(expected_tw_date=None):
 
 
 def get_latest_day_atr3_pts(today_str):
-    """計算前 3 個完整交易日之台指期日盤平均震幅 (ATR3)，供即時計算停損點數與微台口數"""
     if os.path.exists(TX_1M_CACHE_PATH):
         try:
             m_df = pd.read_parquet(TX_1M_CACHE_PATH)
@@ -345,7 +348,6 @@ def get_latest_day_atr3_pts(today_str):
 
 
 def fetch_core_10_live_snapshot(expected_tw_date=None):
-    """並行抓取 10 大電金權值即時報價，計算相對今日 09:00 開盤價之漲跌幅與翻黑比率"""
     quotes = {}
     with ThreadPoolExecutor(max_workers=5) as ex:
         futs = {ex.submit(fetch_yahoo_intraday_quote, c, expected_tw_date, False): c for c in CORE_10_CODES}
@@ -387,7 +389,6 @@ def fetch_core_10_live_snapshot(expected_tw_date=None):
 
 
 def build_i2b_0915_block(today_str, expected_date):
-    """組裝 09:15 台指日內王牌 I2b-B（開高台積同步翻黑空・AA級 1.0%風險）即時雷達區塊"""
     snap = fetch_core_10_live_snapshot(expected_tw_date=expected_date)
     tx_q = fetch_taifex_live_tx(expected_tw_date=expected_date)
     if snap is None or tx_q is None:
@@ -396,7 +397,9 @@ def build_i2b_0915_block(today_str, expected_date):
     atr3 = get_latest_day_atr3_pts(today_str)
     sl_pts = round(float(np.clip(atr3 * 0.55, 70.0, 900.0)), 0)
     tp_pts = round(sl_pts * 1.5, 0)
-    tmf_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.010) // (sl_pts * TMF_POINT_VALUE))))
+    budget_ntd = int(ACCOUNT_EQUITY * 0.010)
+    tmf_lots = max(1, min(MAX_TMF_LOTS, int(budget_ntd // (sl_pts * TMF_POINT_VALUE))))
+    actual_risk_ntd = int(sl_pts * TMF_POINT_VALUE * tmf_lots)
 
     gap_ok = tx_q["gap_pct"] >= 0.15
     tsmc_ok = snap["tsmc_ret"] <= 0.0
@@ -417,7 +420,7 @@ def build_i2b_0915_block(today_str, expected_date):
     if triggered:
         lines.extend([
             "🚨 <b>【I2b-B 訊號成立！建議 09:16~09:18 進場放空】</b>",
-            f"🎯 建議部位：<b>放空微台 {tmf_lots} 口</b>（AA級 1.0% 風險 = 1萬元）",
+            f"🎯 建議部位：<b>放空微台 {tmf_lots} 口</b>（實際風險 {actual_risk_ntd:,}元 / 預算 {budget_ntd:,}元）",
             f"🛡️ 停損設定：<b>{sl_price:,}</b>（+{sl_pts:.0f} 點｜0.55×ATR3）",
             f"💰 停利設定：<b>{tp_price:,}</b>（-{tp_pts:.0f} 點｜1.5R 箱型）",
             "⏰ 未觸價則 <b>13:30</b> 準時收盤平倉（不留倉）"
@@ -429,32 +432,30 @@ def build_i2b_0915_block(today_str, expected_date):
 
 def run_intraday_black_k_alert():
     """早盤 09:15 雙雷達合一：台指日內 I2b-B（開高翻黑空）＋ 個股打黑K v5.0 預估量縮點名"""
-    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    manual_test = is_manual_test_mode()
     now_tw = wait_until_tw_time(9, 15, 5, max_wait_mins=16)
     today_str = now_tw.strftime("%Y-%m-%d")
     state = load_notify_state()
 
-    if event_name != "workflow_dispatch" and (now_tw.hour > 9 or (now_tw.hour == 9 and now_tw.minute > 45)):
-        print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 已超過 09:45 早盤最佳時段，自動略過。")
-        return
+    if not manual_test:
+        in_window = (now_tw.hour == 9 and 10 <= now_tw.minute <= 45)
+        if not in_window:
+            print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 不在 09:10~09:45 早盤時段，自動安全略過。")
+            return
+        if state.get("last_intraday_date") == today_str:
+            print(f"⏭️ {today_str} 早盤 09:15 雙雷達已推播過，自動跳過。")
+            return
 
-    if event_name != "workflow_dispatch" and state.get("last_intraday_date") == today_str:
-        print(f"⏭️ {today_str} 早盤 09:15 雙雷達已推播過，自動跳過。")
-        return
+    expected_date = None if manual_test else today_str
 
-    # 排程時嚴格校驗日期以防國定假日誤推；手動測試放寬日期校驗方便盤後演練
-    expected_date = None if event_name == "workflow_dispatch" else today_str
-
-    # 1. 台指期日內王牌 I2b-B 雷達（獨立於個股分點完整度，必定優先執行）
     i2b_lines, market_open_ok = build_i2b_0915_block(today_str, expected_date)
     if not market_open_ok:
         print(f"⏭️ {today_str} 台股休市或尚未取得當日即時報價，自動略過 09:15 雙雷達。")
         return
 
-    # 2. 個股打黑K v5.0 預估量縮點名
     bk_lines = [
         "━━━━━━━━━━━━━━━━━━",
-        f"🎯 <b>【09:15 個股打黑K v5.0 預估量縮點名】</b>",
+        "🎯 <b>【09:15 個股打黑K v5.0 預估量縮點名】</b>",
         "條件：開高 <b>+1.0%~+4.5%</b> ＋ 預估量縮 <b>≤ 0.75x</b>"
     ]
     if os.path.exists(DATA_PATH):
@@ -497,27 +498,28 @@ def run_intraday_black_k_alert():
 
     full_msg = "\n".join(i2b_lines + bk_lines)
     if send_telegram(full_msg):
-        if event_name != "workflow_dispatch":
+        if not manual_test:
             state["last_intraday_date"] = today_str
             save_notify_state(state)
 
 
 def run_intraday_0930_alert():
     """早盤 09:30 台指日內 I5-C 雷達（開低電金翻紅軋空多・B級 0.5%風險・11:30 快閃平倉）"""
-    event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+    manual_test = is_manual_test_mode()
     now_tw = wait_until_tw_time(9, 30, 5, max_wait_mins=16)
     today_str = now_tw.strftime("%Y-%m-%d")
     state = load_notify_state()
 
-    if event_name != "workflow_dispatch" and (now_tw.hour > 9 or (now_tw.hour == 9 and now_tw.minute > 55)):
-        print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 已超過 09:55，略過 09:30 I5-C 點名。")
-        return
+    if not manual_test:
+        in_window = (now_tw.hour == 9 and 25 <= now_tw.minute <= 55)
+        if not in_window:
+            print(f"⏭️ 目前時間 {now_tw.strftime('%H:%M')} 不在 09:25~09:55 時段，自動安全略過 09:30 雷達。")
+            return
+        if state.get("last_intraday_0930_date") == today_str:
+            print(f"⏭️ {today_str} 09:30 I5-C 雷達已推播過，自動跳過。")
+            return
 
-    if event_name != "workflow_dispatch" and state.get("last_intraday_0930_date") == today_str:
-        print(f"⏭️ {today_str} 09:30 I5-C 雷達已推播過，自動跳過。")
-        return
-
-    expected_date = None if event_name == "workflow_dispatch" else today_str
+    expected_date = None if manual_test else today_str
     snap = fetch_core_10_live_snapshot(expected_tw_date=expected_date)
     tx_q = fetch_taifex_live_tx(expected_tw_date=expected_date)
     if snap is None or tx_q is None:
@@ -526,7 +528,9 @@ def run_intraday_0930_alert():
 
     atr3 = get_latest_day_atr3_pts(today_str)
     sl_pts = round(float(np.clip(atr3 * 0.60, 70.0, 900.0)), 0)
-    tmf_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.005) // (sl_pts * TMF_POINT_VALUE))))
+    budget_ntd = int(ACCOUNT_EQUITY * 0.005)
+    tmf_lots = max(1, min(MAX_TMF_LOTS, int(budget_ntd // (sl_pts * TMF_POINT_VALUE))))
+    actual_risk_ntd = int(sl_pts * TMF_POINT_VALUE * tmf_lots)
 
     gap_ok = tx_q["gap_pct"] <= -0.25
     core_ok = snap["core_bk_ratio"] <= 0.30
@@ -546,15 +550,17 @@ def run_intraday_0930_alert():
     if triggered:
         lines.extend([
             "🚨 <b>【I5-C 訊號成立！建議 09:31 立即進場做多】</b>",
-            f"🎯 建議部位：<b>做多微台 {tmf_lots} 口</b>（B級 0.5% 風險 = 5千元）",
+            f"🎯 建議部位：<b>做多微台 {tmf_lots} 口</b>（實際風險 {actual_risk_ntd:,}元 / B級預算 {budget_ntd:,}元）",
             f"🛡️ 停損設定：<b>{sl_price:,}</b>（-{sl_pts:.0f} 點｜0.60×ATR3）",
             "⏰ <b>【關鍵紀律】務必於 11:30 午盤前準時平倉，絕不抱過午盤！</b>"
         ])
+        if actual_risk_ntd > int(budget_ntd * 1.15):
+            lines.append(f"⚠️ <b>高波動提醒</b>：目前 1 口微台風險 ({actual_risk_ntd:,}元) 已超出 B 級 0.5% 預算，請自行斟酌是否進場。")
     else:
         lines.append("ℹ️ 09:30 未同時滿足 I5-C 三條件，空手觀望。")
 
     if send_telegram("\n".join(lines)):
-        if event_name != "workflow_dispatch":
+        if not manual_test:
             state["last_intraday_0930_date"] = today_str
             save_notify_state(state)
 
