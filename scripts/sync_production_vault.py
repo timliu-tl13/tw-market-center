@@ -5,14 +5,15 @@ from datetime import datetime, timedelta
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from daily_alpha_lab import load_history, save_history
 
-# 精準鎖定最終定案核心主力（已移除除役之 S6「外資流出震盪拉回放空」）
+# 精準鎖定最新實盤核心主力（已納入 09:15 I2b-B 與 09:30 I5-C，移除除役之 S6/S2/S9）
 EXACT_PRODUCTION = [
+    "09:15 開高台積同步翻黑空",
+    "09:30 開低電金翻紅軋空多",
+    "三大法人現貨賣超>100億",
     "打黑K無量誘多終極版",
-    "波段多頭基礎動能版 (v1.0",
-    "波段首選漲停基因終極版 (v3.0",
     "股東會除權息前土洋雙買",
     "營收公布前法人潛伏量縮整理多",
-    "三大法人現貨賣超>100億"
+    "波段首選漲停基因終極版 (v3.0"
 ]
 
 
@@ -21,7 +22,6 @@ def sync_vault():
     history = load_history()
     exps = history.get("experiments", [])
 
-    # 1. 依策略名稱去重複（保留最新一筆，但避免 v-opt 覆蓋同名原版）
     dedup_map = {}
     for item in exps:
         name = str(item.get("name", "")).strip()
@@ -37,7 +37,6 @@ def sync_vault():
 
     cleaned_exps = list(dedup_map.values())
 
-    # 2. 重設所有策略的 production 狀態，排除 v-opt 衍生實驗變體誤升格為正式主力
     prod_count = 0
     for item in cleaned_exps:
         name = str(item.get("name", ""))
@@ -49,7 +48,7 @@ def sync_vault():
             if "三大法人現貨賣超>100億" in name:
                 item["condition_desc"] = (
                     "法人合計賣超>100億＋台指期正價差>0.25%＋選擇權P/C乖離20日<0（常態1.0%風險）；"
-                    "若TXO VIX同步上升升為高確信1.5%滿倉風險。隔日08:45日盤開盤進場，看15分K收盤停損/移動停利。"
+                    "若TXO VIX同步上升升為高確信1.5%滿倉風險。隔日08:45日盤開盤進場。"
                 )
                 item["pandas_expr"] = "(inst_total_yi < -100) & (basis_pct > 0.25) & (txo_pc_bias20 < 0)"
                 item["tier_label"] = "✅ AA級（1.0%風險；VIX上升升為AAA 1.5%）"
@@ -61,7 +60,7 @@ def sync_vault():
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["experiments"] = cleaned_exps
     save_history(history)
-    print(f"✅ 去重複完成（共 {len(cleaned_exps)} 組），已精準鎖定 {prod_count} 支正式定案主力（已排除 v-opt 誤升格）！")
+    print(f"✅ 去重複完成（共 {len(cleaned_exps)} 組），已精準鎖定 {prod_count} 支正式定案主力！")
 
 
 if __name__ == "__main__":
