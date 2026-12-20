@@ -919,13 +919,13 @@ def run_four_gate_stress_suite(feat_df, tx_day_groups, today_str, eval_only=Fals
     send_telegram_text("\n".join(tg_lines), label="台指日內當沖四關壓力體檢報告")
 
 
-def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS, eval_only=False):
+def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS, eval_only=False, sync_only=False):
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
     start_stock_5m = (now_tw - timedelta(days=int(lookback_years * 370))).strftime("%Y-%m-%d")
 
-    mode_str = "純本地四關壓力體檢 (0 API)" if eval_only else "增量建庫＋四關壓力體檢"
+    mode_str = "靜默增量同步 (--sync-only)" if sync_only else ("純本地四關壓力體檢 (0 API)" if eval_only else "增量建庫＋四關壓力體檢")
     print(f"🚀 啟動【台指期 1m × 10大電金權值 5m｜{mode_str}】({today_str})...")
 
     all_trade_dates = []
@@ -949,6 +949,10 @@ def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS, eval_on
         return
 
     feat_df, tx_day_groups = build_intraday_feature_table(tx_1m_df, core_5m_df)
+    if sync_only:
+        print(f"✅ 靜默同步完成（API 耗用 {API_CALLS} 次｜特徵庫最新日：{feat_df['date'].max() if not feat_df.empty else 'N/A'}）")
+        return
+
     if feat_df.empty or len(feat_df) < 20:
         print(f"⚠️ 可供回測之重疊完整交易日不足（僅 {len(feat_df)} 日）。")
         return
@@ -965,8 +969,9 @@ def run_intraday_breadth_pipeline(lookback_years=DEFAULT_LOOKBACK_YEARS, eval_on
 
 if __name__ == "__main__":
     is_eval_only = ("--eval-only" in sys.argv)
+    is_sync_only = ("--sync-only" in sys.argv)
     yr_arg = DEFAULT_LOOKBACK_YEARS
     for a in sys.argv[1:]:
         if a.isdigit():
             yr_arg = max(1, min(5, int(a)))
-    run_intraday_breadth_pipeline(lookback_years=yr_arg, eval_only=is_eval_only)
+    run_intraday_breadth_pipeline(lookback_years=yr_arg, eval_only=is_eval_only, sync_only=is_sync_only)
