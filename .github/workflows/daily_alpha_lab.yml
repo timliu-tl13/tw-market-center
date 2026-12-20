@@ -23,6 +23,7 @@ on:
           - wave_long
           - breadth
           - intraday_breadth
+          - intraday_eval
       audit_keyword:
         description: '當選擇 audit 模式時，輸入要抽查的策略名稱關鍵字'
         required: false
@@ -78,6 +79,8 @@ jobs:
             python -u scripts/backtest_weight_breadth.py
           elif [ "${{ github.event.inputs.task_mode }}" = "intraday_breadth" ]; then
             python -u scripts/build_and_backtest_intraday_breadth.py
+          elif [ "${{ github.event.inputs.task_mode }}" = "intraday_eval" ]; then
+            python -u scripts/build_and_backtest_intraday_breadth.py --eval-only
           else
             python -u scripts/fetch_options_features.py
             python -u scripts/backtest_weight_breadth.py --update-only
