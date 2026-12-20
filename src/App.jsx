@@ -17,7 +17,6 @@ const fmtInt = (n) =>
     : Math.round(Number(n)).toLocaleString('zh-TW');
 const pctColor = (v) => (Number(v) > 0 ? 'text-rose-400' : Number(v) < 0 ? 'text-emerald-400' : 'text-slate-300');
 const pctSign = (v) => (v === null || v === undefined ? '-' : Number(v) > 0 ? `+${fmtNum(v)}%` : `${fmtNum(v)}%`);
-const amtColor = (v) => (Number(v) > 0 ? 'text-rose-400' : Number(v) < 0 ? 'text-emerald-400' : 'text-slate-300');
 const amtSign = (v) => (Number(v) > 0 ? `+${fmtNum(v, 2)}` : `${fmtNum(v, 2)}`);
 
 const HEAVY_EXCLUDE = new Set([
@@ -29,16 +28,16 @@ const isExcludedMegaCap = (code) => {
   return c.startsWith('28') || c.startsWith('58') || c.startsWith('60') || HEAVY_EXCLUDE.has(c);
 };
 
+// 最新 8 大實盤精銳基準目錄（前端同時支援自動偵測帳本內未來新增之策略代號）
 const LIVE_STRATEGY_CATALOG = [
-  { id: 'S7', name: '⑦ 法人賣超正價差空', asset: '台指期(日夜盤)', dir: '放空', hold: '1日', sharpe: 1.31 },
-  { id: 'S3', name: '③ Wave_Long v3.0', asset: '個股投信動能', dir: '做多', hold: '5日', sharpe: 1.28 },
-  { id: 'S6', name: '⑥ 外資誘多波段空', asset: '台指期(日夜盤)', dir: '放空', hold: '3日', sharpe: 1.17 },
-  { id: 'S2', name: '② Wave_Long v1.0', asset: '個股雙均線突破', dir: '做多', hold: '5日', sharpe: 1.12 },
-  { id: 'S5', name: '⑤ 營收前法人潛伏', asset: '個股籌碼卡位', dir: '做多', hold: '5日', sharpe: 1.05 },
-  { id: 'S8', name: '⑧ 月結算日偏多順勢', asset: '台指期(日夜盤)', dir: '做多', hold: '1日', sharpe: 0.99 },
-  { id: 'S4', name: '④ 除權息土洋雙買', asset: '個股旺季量縮', dir: '做多', hold: '5日', sharpe: 0.98 },
-  { id: 'S1', name: '① 隔日打黑K v5.0', asset: '個股量縮狙擊', dir: '放空', hold: '1日', sharpe: 0.95 },
-  { id: 'S9', name: '⑨ VIX恐慌止跌抄底多', asset: '台指期(日夜盤)', dir: '做多', hold: '3日', sharpe: 0.90 }
+  { id: 'I2b', name: '⚡ 09:15 開高台積翻黑空 (I2b-B)', asset: '台指期(1m日內)', dir: '放空', hold: '09:16-13:30', sharpe: 1.22, tierTag: '🏆 3/3關・AA級(1.0%)' },
+  { id: 'I5',  name: '⚡ 09:30 開低電金翻紅多 (I5-C)',  asset: '台指期(1m日內)', dir: '做多', hold: '09:31-11:30', sharpe: 0.56, tierTag: '✅ 對沖・B級(0.5%)' },
+  { id: 'S7',  name: '⑦ 法人賣超正價差空',              asset: '台指期(08:45日盤)', dir: '放空', hold: '1日', sharpe: 0.77, tierTag: '✅ AA/AAA級' },
+  { id: 'S8',  name: '⑧ 月結算日偏多順勢',              asset: '台指期(08:45日盤)', dir: '做多', hold: '1日', sharpe: 0.99, tierTag: '✅ AA級(1.0%)' },
+  { id: 'S1',  name: '① 隔日打黑K v5.0',                asset: '個股量縮狙擊',     dir: '放空', hold: '1日', sharpe: 0.95, tierTag: '⚠️ B降級' },
+  { id: 'S3',  name: '③ Wave_Long v3.0',                asset: '個股投信動能',     dir: '做多', hold: '5日', sharpe: 0.19, tierTag: '⚠️ B輕倉觀察' },
+  { id: 'S4',  name: '④ 除權息土洋雙買',                asset: '個股旺季量縮',     dir: '做多', hold: '5日', sharpe: 0.98, tierTag: '⚠️ B級' },
+  { id: 'S5',  name: '⑤ 營收前法人潛伏',                asset: '個股籌碼卡位',     dir: '做多', hold: '5日', sharpe: 1.05, tierTag: '⚠️ B級' }
 ];
 
 function b64ToBytes(b64) {
@@ -113,7 +112,7 @@ export default function App() {
 
   const [customProdMap, setCustomProdMap] = useState(() => {
     try {
-      const saved = localStorage.getItem('alpha_lab_custom_prod_v1');
+      const saved = localStorage.getItem('alpha_lab_custom_prod_v2');
       return saved ? JSON.parse(saved) : {};
     } catch {
       return {};
@@ -137,7 +136,16 @@ export default function App() {
     const updated = { ...customProdMap, [k]: nextVal };
     setCustomProdMap(updated);
     try {
-      localStorage.setItem('alpha_lab_custom_prod_v1', JSON.stringify(updated));
+      localStorage.setItem('alpha_lab_custom_prod_v2', JSON.stringify(updated));
+    } catch {
+      // ignore
+    }
+  };
+
+  const resetCustomProdOverrides = () => {
+    setCustomProdMap({});
+    try {
+      localStorage.removeItem('alpha_lab_custom_prod_v2');
     } catch {
       // ignore
     }
@@ -228,6 +236,34 @@ export default function App() {
     setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
+  // 動態合併最新 8 大精銳目錄與帳本中出現的任何新策略（未來新增策略不必重改前端）
+  const dynamicLiveCatalog = useMemo(() => {
+    const baseIds = new Set(LIVE_STRATEGY_CATALOG.map((c) => c.id));
+    const extras = [];
+    const seenExtra = new Set();
+    const allItems = [
+      ...(unlockedLiveLedger?.closed_trades || []),
+      ...(unlockedLiveLedger?.open_positions || []),
+      ...(unlockedLiveLedger?.pending_signals || [])
+    ];
+    allItems.forEach((item) => {
+      const sid = String(item?.strat_id || '').trim();
+      if (sid && !baseIds.has(sid) && !seenExtra.has(sid)) {
+        seenExtra.add(sid);
+        extras.push({
+          id: sid,
+          name: item.strat_name || sid,
+          asset: item.asset === 'futures' ? '台指期' : '個股',
+          dir: item.direction || '雙向',
+          hold: item.hold_days === 0 ? '日內當沖' : `${item.hold_days || 1}日`,
+          sharpe: null,
+          tierTag: '🆕 帳本新增'
+        });
+      }
+    });
+    return [...LIVE_STRATEGY_CATALOG, ...extras];
+  }, [unlockedLiveLedger]);
+
   const stockPriceMap = useMemo(() => {
     const map = {};
     if (data?.all_quotes) {
@@ -278,7 +314,7 @@ export default function App() {
         !isChipConcentrated &&
         s.chg >= -2.0 &&
         bs >= 1 &&
-        bs <= 4 &&
+        bs <= 3 &&
         (isSurgeVolWeak || bs === 2 || bs === 3 || isEarlyCrack);
 
       let blackKPriority = 0;
@@ -303,8 +339,8 @@ export default function App() {
         dynamicAdv = '🏦投信真金認養：機構連買且分點集中（沿月線操作）';
       } else if (sg === 1) {
         dynamicAdv = '▲主力吸籌集中：分點籌碼高度集中（觀察突破）';
-      } else if (bs >= 5) {
-        dynamicAdv = '⚠️極端惡化(5分防軋空)：禁空警戒 / 波段避開';
+      } else if (bs >= 4) {
+        dynamicAdv = '⚠️極端惡化(4~5分防軋空)：禁空警戒 / 波段避開';
       } else if (isSurgeVolWeak) {
         dynamicAdv = '🔥爆量轉弱(量縮空首選)：隔日預估量≤0.75x狙擊';
       } else if (isBlackKPrime && (bs === 2 || bs === 3)) {
@@ -400,11 +436,11 @@ export default function App() {
       evaluatedAllV7.find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw) ||
       evaluatedAllV7.find((s) => String(s.c).toLowerCase().includes(kw) || String(s.n).toLowerCase().includes(kw));
 
-    const breakoutHit = (data.sd_breakout || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
-    const volRedHit = (data.sd_vol_red || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
-    const shortHit = (data.sd_short || []).filter((s) => /^\d+$/.test(String(s.c || '').trim())).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
-    const streakHit = sortedItStreak.find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
-    const freshHit = (data.it_fresh || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase().includes(kw));
+    const breakoutHit = (data.sd_breakout || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw);
+    const volRedHit = (data.sd_vol_red || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw);
+    const shortHit = (data.sd_short || []).filter((s) => /^\d+$/.test(String(s.c || '').trim())).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw);
+    const streakHit = sortedItStreak.find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw);
+    const freshHit = (data.it_fresh || []).find((s) => String(s.c).toLowerCase() === kw || String(s.n).toLowerCase() === kw);
 
     let quoteEntry = null;
     if (!target && data.all_quotes) {
@@ -429,15 +465,9 @@ export default function App() {
     const revInfo = data.monthly_revenue?.stock_map?.[code];
 
     const badges = [];
-    if (isExcludedMegaCap(code)) {
-      badges.push({ label: '權值/金融股(不入選股榜)', tone: 'slate' });
-    }
-    if (target && !target.hasSingleChipData) {
-      badges.push({ label: '⏳盤後分點尚未完整更新', tone: 'amber' });
-    }
-    if (target?.news_risk && target.news_risk.length > 0) {
-      badges.push({ label: `⚠️突發利多防軋空(${target.news_risk.join('/')})`, tone: 'rose' });
-    }
+    if (isExcludedMegaCap(code)) badges.push({ label: '權值/金融股(不入選股榜)', tone: 'slate' });
+    if (target && !target.hasSingleChipData) badges.push({ label: '⏳盤後分點尚未完整更新', tone: 'amber' });
+    if (target?.news_risk && target.news_risk.length > 0) badges.push({ label: `⚠️突發利多防軋空(${target.news_risk.join('/')})`, tone: 'rose' });
     if (revInfo?.ath) {
       badges.push({ label: `🏆${revInfo.ym}營收創歷史新高`, tone: 'rose' });
     } else if (revInfo && Number(revInfo.yoy) >= 30) {
@@ -453,8 +483,8 @@ export default function App() {
     if (target?.vin === 1 || volRedHit) badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });
     if (shortHit) badges.push({ label: `⚡高券資比 ${fmtNum(shortHit.ratio, 1)}%`, tone: 'purple' });
 
-    if ((target?.bs || 0) >= 5) {
-      badges.push({ label: '⚠️極端惡化(5分防軋空)', tone: 'amber' });
+    if ((target?.bs || 0) >= 4) {
+      badges.push({ label: '⚠️極端惡化(4~5分防軋空)', tone: 'amber' });
     } else if ((target?.bs || 0) >= 1 && target?.isChipConcentrated) {
       badges.push({ label: `🛡️分點高度集中(${fmtNum(target.d1, 1)}%・防軋空)`, tone: 'amber' });
     } else if (target?.isSurgeVolWeak) {
@@ -476,16 +506,7 @@ export default function App() {
       badges.push({ label: '－籌碼與技術中性觀望', tone: 'slate' });
     }
 
-    return {
-      notFound: false,
-      code,
-      name,
-      price,
-      chg,
-      target,
-      quoteEntry,
-      badges
-    };
+    return { notFound: false, code, name, price, chg, target, quoteEntry, badges };
   }, [diagQuery, data, evaluatedAllV7, sortedItStreak]);
 
   const filteredLabExps = useMemo(() => {
@@ -562,6 +583,14 @@ export default function App() {
 
   const isVaultUnlocked = Boolean(unlockedLabData || unlockedLiveLedger || sharedVaultPwd);
 
+  // 讀取新版 0–100 市場溫度計（相容舊版欄位）
+  const latestRegime = regimeData?.latest || null;
+  const regimeTemp = latestRegime?.temperature ?? null;
+  const regimeExp = latestRegime?.target_exposure_pct ?? regimeData?.today?.max_exposure_pct ?? null;
+  const regimeCmd = latestRegime?.action_cmd || '';
+  const regimeOi = latestRegime?.f_oi_net;
+  const regimePc = latestRegime?.pc_ratio;
+
   const tabs = [
     { id: 'home', label: '首頁大盤總覽', icon: LayoutDashboard },
     { id: 'v7', label: '籌碼篩選', icon: Radar },
@@ -591,6 +620,7 @@ export default function App() {
   };
 
   const totalProductionCount = (unlockedLabData?.experiments || []).filter((x) => isExpProduction(x)).length;
+  const recentClosedTrades = [...(unlockedLiveLedger?.closed_trades || [])].reverse().slice(0, 20);
 
   return (
     <div className="min-h-screen bg-[#0B0F19] text-slate-100 pb-16">
@@ -899,17 +929,17 @@ export default function App() {
                   <button onClick={() => setActiveTab('live')} className="text-left p-3.5 rounded-xl bg-purple-950/30 border border-purple-500/30 hover:border-purple-400 transition">
                     <div className="flex justify-between items-center">
                       <span className="text-xs font-semibold text-purple-300">
-                        {isVaultUnlocked ? '📡 正式上線實盤策略帳本' : '🔒 私人量化策略與部位金庫'}
+                        {isVaultUnlocked ? '📡 正式上線 8 大精銳帳本' : '🔒 私人量化策略與部位金庫'}
                       </span>
                       <span className="text-sm font-bold font-mono text-amber-400">
                         {isVaultUnlocked
-                          ? `持有 ${(unlockedLiveLedger?.open_positions || []).length} 筆｜明日 ${(unlockedLiveLedger?.pending_signals || []).length} 訊號`
+                          ? `已平倉 ${(unlockedLiveLedger?.closed_trades || []).length}｜明日 ${(unlockedLiveLedger?.pending_signals || []).length}`
                           : 'AES-256 加密鎖定'}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">
                       {isVaultUnlocked
-                        ? '已解鎖：點擊檢視明日微台建議口數、動態停損與策略損益'
+                        ? '已解鎖：檢視 09:15 I2b-B / 09:30 I5-C 與日線實盤損益'
                         : '僅限本人輸入金庫密碼解鎖檢視策略訊號與真實部位'}
                     </p>
                   </button>
@@ -991,7 +1021,7 @@ export default function App() {
           </>
         )}
 
-        {/* TAB 2: 籌碼篩選（純公開當日籌碼雷達，所有回測與追蹤統計均已移入密碼鎖分頁） */}
+        {/* TAB 2: 籌碼篩選 */}
         {activeTab === 'v7' && (
           <>
             {!v7Stats.isChipDataComplete && (
@@ -1925,7 +1955,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 7: 正式上線實盤策略戰情室（受 AES-256-GCM 密碼鎖保護，包含所有回測與壓力認證報告） */}
+        {/* TAB 7: 正式上線實盤策略戰情室（8 大精銳＋0–100市場溫度計＋近期當沖/波段平倉明細） */}
         {activeTab === 'live' && (
           <div className="space-y-5">
             {!isVaultUnlocked ? (
@@ -1935,7 +1965,7 @@ export default function App() {
                 </div>
                 <h2 className="text-lg font-bold text-white text-center">正式上線策略與實盤訊號金庫</h2>
                 <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
-                  包含日夜盤台指期建議微台口數、ATR 動態停損點位、移動停利保護線、五關極端壓力認證報告與樣本外追蹤榜，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定，僅限本人解鎖檢視。
+                  包含 09:15 I2b-B / 09:30 I5-C 台指日內當沖實盤紀錄、日線微台建議口數、ATR 動態停損點位與樣本外追蹤榜，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定。
                 </p>
 
                 <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
@@ -1964,34 +1994,53 @@ export default function App() {
               </div>
             ) : (
               <>
-                <div className="bg-slate-900/90 border border-rose-500/35 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-base font-bold text-white flex items-center gap-2">
-                      <Radio className="w-5 h-5 text-rose-400" />
-                      正式上線策略庫實盤追蹤戰情室（100萬淨值 1.5% 動態風控）
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      帳本更新時間：<strong className="text-slate-200">{unlockedLiveLedger?.updated_at || '等待首次排程同步'}</strong>
-                      {' '}｜大盤體制：<strong className="text-amber-300">{regimeData?.today?.score ?? 4} / 16 分</strong>
-                      （建議總持股上限 {regimeData?.today?.max_exposure_pct ?? 45}%）
-                    </p>
+                <div className="bg-slate-900/90 border border-rose-500/35 rounded-xl p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-base font-bold text-white flex items-center gap-2">
+                        <Radio className="w-5 h-5 text-rose-400" />
+                        正式上線策略庫實盤追蹤戰情室（{dynamicLiveCatalog.length} 大精銳｜100萬動態風控）
+                      </h2>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        帳本更新：<strong className="text-slate-200">{unlockedLiveLedger?.updated_at || '等待首次同步'}</strong>
+                        {' '}｜市場溫度：<strong className="text-amber-300">{regimeTemp !== null ? `${regimeTemp} / 100` : '讀取中'}</strong>
+                        {regimeExp !== null && (
+                          <>（目標總曝險 <strong className={pctColor(regimeExp)}>{regimeExp > 0 ? `+${regimeExp}%` : `${regimeExp}%`}</strong>）</>
+                        )}
+                      </p>
+                    </div>
+                    <button
+                      onClick={handleLockVault}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                    >
+                      <Unlock className="w-3.5 h-3.5" /> 立即重新上鎖
+                    </button>
                   </div>
-                  <button
-                    onClick={handleLockVault}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                  >
-                    <Unlock className="w-3.5 h-3.5" /> 立即重新上鎖
-                  </button>
+                  {(regimeCmd || regimeOi !== undefined) && (
+                    <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-800/80 text-xs">
+                      {regimeCmd && <span className="text-amber-200 font-medium">{regimeCmd}</span>}
+                      {regimeOi !== undefined && (
+                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
+                          外資期貨淨OI：<strong className={pctColor(regimeOi)}>{regimeOi > 0 ? `+${fmtInt(regimeOi)}` : fmtInt(regimeOi)} 口</strong>
+                        </span>
+                      )}
+                      {regimePc !== undefined && (
+                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono">
+                          TXO P/C：<strong className="text-sky-300">{fmtNum(regimePc, 1)}%</strong>
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* 1. 明日進場指令看板 */}
                 <div className="bg-slate-900/90 border border-amber-500/35 rounded-xl p-4">
-                  <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-sm font-bold text-amber-300">🎯 下一交易日準備進場指令（依夏普優先權排隊）</h3>
-                    <span className="text-[11px] text-slate-400">期貨於夜盤 15:00 開盤執行・個股於次日 09:00 開盤執行</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <h3 className="text-sm font-bold text-amber-300">🎯 下一交易日準備進場指令（日線策略排隊）</h3>
+                    <span className="text-[11px] text-slate-400">日內當沖 09:15/09:30 即時推播・日線期貨隔日 08:45 進場・個股 09:00 開盤執行</span>
                   </div>
                   {(unlockedLiveLedger?.pending_signals || []).length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-400">目前無待執行之新觸發訊號（或尚未跑完今日晚間排程）</p>
+                    <p className="py-6 text-center text-xs text-slate-400">目前無待執行之日線新訊號（盤中請留意 09:15 I2b-B 與 09:30 I5-C 即時雷達）</p>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {(unlockedLiveLedger?.pending_signals || []).map((sig, idx) => (
@@ -2015,14 +2064,14 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 2. 目前持有中部位與動態保護線 */}
+                {/* 2. 目前持有中部位 */}
                 <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4">
                   <div className="flex items-center justify-between mb-3">
-                    <h3 className="text-sm font-bold text-sky-300">📦 目前持有中部位與動態移動停利保護線</h3>
-                    <span className="text-[11px] text-slate-400">全帳戶個股上限 5 檔</span>
+                    <h3 className="text-sm font-bold text-sky-300">📦 目前持有中波段部位與動態保護線</h3>
+                    <span className="text-[11px] text-slate-400">全帳戶個股上限 3 檔・日內當沖 13:30/11:30 準時平倉不留倉</span>
                   </div>
                   {(unlockedLiveLedger?.open_positions || []).length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-400">目前無持有中虛擬追蹤部位</p>
+                    <p className="py-6 text-center text-xs text-slate-400">目前無持有中波段追蹤部位</p>
                   ) : (
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs">
@@ -2060,13 +2109,13 @@ export default function App() {
                   )}
                 </div>
 
-                {/* 3. 正式策略庫累計績效與五關壓力認證總表 */}
+                {/* 3. 正式策略庫（8 大精銳）累計實盤總表 */}
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <h3 className="text-sm font-bold text-white">📊 正式上線策略庫（9 大主力）累計實盤追蹤 ＆ 五關壓力認證總表</h3>
+                    <h3 className="text-sm font-bold text-white">📊 正式上線策略庫（{dynamicLiveCatalog.length} 大精銳）累計實盤追蹤總表</h3>
                     {certReport?.updated_at && (
                       <span className="text-[11px] text-purple-300 font-mono">
-                        五關認證更新：{certReport.updated_at}
+                        認證紀錄：{certReport.updated_at}
                       </span>
                     )}
                   </div>
@@ -2077,18 +2126,19 @@ export default function App() {
                           <th className="py-2 text-left">策略名稱</th>
                           <th className="py-2 text-left">交易標的</th>
                           <th className="py-2 text-center">方向/週期</th>
-                          <th className="py-2 text-right">5年基準夏普</th>
-                          <th className="py-2 text-center">五關認證等級</th>
-                          <th className="py-2 text-right">MC 95%MDD</th>
+                          <th className="py-2 text-right">基準夏普</th>
+                          <th className="py-2 text-center">認證與風險分級</th>
                           <th className="py-2 text-right">上線平倉數</th>
                           <th className="py-2 text-right">上線累計損益</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
-                        {LIVE_STRATEGY_CATALOG.map((cat) => {
+                        {dynamicLiveCatalog.map((cat) => {
                           const closed = (unlockedLiveLedger?.closed_trades || []).filter((t) => t.strat_id === cat.id);
                           const cnt = closed.length;
+                          const wins = closed.filter((t) => Number(t.net_pnl || 0) > 0).length;
                           const tot = closed.reduce((acc, t) => acc + Number(t.net_pnl || 0), 0);
+                          const totNtd = closed.reduce((acc, t) => acc + Number(t.net_ntd || 0), 0);
                           const isFut = cat.asset.includes('台指期');
                           const certInfo = certReport?.strategies?.[cat.id];
                           return (
@@ -2102,22 +2152,27 @@ export default function App() {
                                   {cat.dir}・{cat.hold}
                                 </span>
                               </td>
-                              <td className="py-2.5 text-right font-mono text-amber-300">{cat.sharpe.toFixed(2)}</td>
+                              <td className="py-2.5 text-right font-mono text-amber-300">
+                                {cat.sharpe !== null && cat.sharpe !== undefined ? Number(cat.sharpe).toFixed(2) : '-'}
+                              </td>
                               <td className="py-2.5 text-center">
-                                {certInfo ? (
-                                  <span className="px-2 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40 text-[10px] font-semibold">
-                                    {certInfo.pass_count}/5關・{certInfo.tier.split('（')[0]}
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-500 text-[11px]">待執行認證</span>
-                                )}
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                  cat.id === 'I2b'
+                                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
+                                    : 'bg-purple-500/20 text-purple-200 border-purple-400/40'
+                                }`}>
+                                  {cat.tierTag || (certInfo ? `${certInfo.pass_count}/5關・${certInfo.tier.split('（')[0]}` : '監控中')}
+                                </span>
                               </td>
-                              <td className="py-2.5 text-right font-mono text-rose-300">
-                                {certInfo?.details?.mc?.p95_mdd ? `-${fmtInt(certInfo.details.mc.p95_mdd)}元` : '-'}
+                              <td className="py-2.5 text-right font-mono text-slate-300">
+                                {cnt > 0 ? `${cnt} 筆 (${Math.round((wins / cnt) * 100)}%)` : '0 筆'}
                               </td>
-                              <td className="py-2.5 text-right font-mono text-slate-300">{cnt} 筆</td>
                               <td className={`py-2.5 text-right font-mono font-bold ${cnt > 0 ? pctColor(tot) : 'text-slate-500'}`}>
-                                {cnt === 0 ? '監控中' : isFut ? `${tot > 0 ? '+' : ''}${fmtNum(tot, 1)} 點` : `${tot > 0 ? '+' : ''}${fmtNum(tot, 2)}%`}
+                                {cnt === 0
+                                  ? '監控中'
+                                  : isFut
+                                  ? `${tot > 0 ? '+' : ''}${fmtNum(tot, 1)} 點${totNtd !== 0 ? ` (${totNtd > 0 ? '+' : ''}${fmtInt(totNtd)}元)` : ''}`
+                                  : `${tot > 0 ? '+' : ''}${fmtNum(tot, 2)}%`}
                               </td>
                             </tr>
                           );
@@ -2127,7 +2182,51 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* 4. 歷史選股 T+1 / T+3 樣本外追蹤榜（僅解鎖後可見） */}
+                {/* 4. 近期實盤已平倉明細 */}
+                {recentClosedTrades.length > 0 && (
+                  <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-4">
+                    <h3 className="text-sm font-bold text-emerald-300 mb-3">🧾 近期實盤已結算明細（最近 {recentClosedTrades.length} 筆）</h3>
+                    <div className="overflow-x-auto max-h-64 overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="sticky top-0 bg-slate-900 text-slate-400 border-b border-slate-800 whitespace-nowrap">
+                          <tr>
+                            <th className="py-2 text-left">平倉日</th>
+                            <th className="py-2 text-left">策略</th>
+                            <th className="py-2 text-left">標的/口數</th>
+                            <th className="py-2 text-right">進場價</th>
+                            <th className="py-2 text-right">出場價</th>
+                            <th className="py-2 text-left pl-3">出場原因</th>
+                            <th className="py-2 text-right">淨損益</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/50">
+                          {recentClosedTrades.map((t, i) => {
+                            const isFut = t.asset === 'futures';
+                            return (
+                              <tr key={t.id || i} className="hover:bg-slate-800/40 whitespace-nowrap">
+                                <td className="py-1.5 font-mono text-slate-400">{t.exit_date || t.entry_date}</td>
+                                <td className="py-1.5 font-semibold text-amber-300">{t.strat_name}</td>
+                                <td className="py-1.5 text-slate-200">
+                                  {isFut ? `台指期 ${t.tmf_lots || 1}口微台` : `${t.code} ${t.name}`}
+                                </td>
+                                <td className="py-1.5 text-right font-mono text-slate-300">{fmtNum(t.entry_price, isFut ? 0 : 2)}</td>
+                                <td className="py-1.5 text-right font-mono text-slate-300">{fmtNum(t.exit_price, isFut ? 0 : 2)}</td>
+                                <td className="py-1.5 pl-3 text-slate-400">{t.exit_reason || '-'}</td>
+                                <td className={`py-1.5 text-right font-mono font-bold ${pctColor(t.net_pnl)}`}>
+                                  {isFut
+                                    ? `${Number(t.net_pnl) > 0 ? '+' : ''}${fmtNum(t.net_pnl, 1)}點${t.net_ntd ? ` (${Number(t.net_ntd) > 0 ? '+' : ''}${fmtInt(t.net_ntd)}元)` : ''}`
+                                    : pctSign(t.net_pnl)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* 5. 歷史選股 T+1 / T+3 樣本外追蹤榜 */}
                 <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -2208,7 +2307,7 @@ export default function App() {
                 </div>
                 <h2 className="text-lg font-bold text-white text-center">AI 量化策略研發實驗室金庫</h2>
                 <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
-                  本區策略假說、回測參數與研究心得均經 <strong className="text-purple-300">AES-256-GCM</strong> 端對端加密保護，僅在您的瀏覽器本地端輸入金庫密碼後即時解密顯示。
+                  本區策略假說、無偷看回測參數與研究心得均經 <strong className="text-purple-300">AES-256-GCM</strong> 端對端加密保護，僅在瀏覽器本地解密顯示。
                 </p>
 
                 <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
@@ -2250,12 +2349,22 @@ export default function App() {
                       <strong className="text-slate-200"> {(unlockedLabData.literature || []).length} 篇</strong>
                     </p>
                   </div>
-                  <button
-                    onClick={handleLockVault}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
-                  >
-                    <Unlock className="w-3.5 h-3.5" /> 立即重新上鎖
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {Object.keys(customProdMap).length > 0 && (
+                      <button
+                        onClick={resetCustomProdOverrides}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40"
+                      >
+                        ↺ 重置為後端預設主力
+                      </button>
+                    )}
+                    <button
+                      onClick={handleLockVault}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                    >
+                      <Unlock className="w-3.5 h-3.5" /> 立即重新上鎖
+                    </button>
+                  </div>
                 </div>
 
                 {(() => {
@@ -2322,7 +2431,7 @@ export default function App() {
                         type="text"
                         value={labSearch}
                         onChange={(e) => setLabSearch(e.target.value)}
-                        placeholder="搜尋假說關鍵字（如 爆量、乖離、外資、ORB）..."
+                        placeholder="搜尋假說關鍵字（如 I2b、台積、爆量、外資）..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
                       />
                     </div>
@@ -2379,7 +2488,7 @@ export default function App() {
                   <div className="space-y-3">
                     {filteredLabExps.length === 0 ? (
                       <div className="bg-slate-900/80 border border-slate-800 rounded-xl py-12 text-center text-xs text-slate-400">
-                        目前篩選條件下無符合的實驗策略（可點擊任一策略卡片上的「⭐ 設為正式定案」加入此清單）
+                        目前篩選條件下無符合的實驗策略（請先執行一次 rebacktest_all 或切換分類）
                       </div>
                     ) : (
                       filteredLabExps.map((item, idx) => {
@@ -2387,6 +2496,7 @@ export default function App() {
                         const isOpen = !!expandedCards[idx];
                         const isProd = isExpProduction(item);
                         const hLabel = item.hold_label || `抱${item.hold_days || 1}日`;
+                        const isV2 = String(item.engine_ver || '').startsWith('v2');
                         return (
                           <div
                             key={idx}
@@ -2408,6 +2518,11 @@ export default function App() {
                                   {item.version && (
                                     <span className="px-2 py-0.5 rounded bg-purple-500/25 text-purple-200 border border-purple-400/40 text-[11px] font-mono font-bold">
                                       {item.version}
+                                    </span>
+                                  )}
+                                  {isV2 && (
+                                    <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/40 text-[10px] font-mono font-bold">
+                                      {item.engine_ver === 'v2_intraday_1m' ? '✓ 1m逐棒認證' : '✓ v2無偷看重測'}
                                     </span>
                                   )}
                                   <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
@@ -2455,7 +2570,7 @@ export default function App() {
                                 <p className="text-xs text-slate-300">{item.hypothesis}</p>
                                 {item.delta_note && (
                                   <div className="inline-block px-2.5 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/30 text-[11px] text-emerald-300 font-medium">
-                                    📈 演進改善：{item.delta_note}
+                                    📈 校正/演進：{item.delta_note}
                                   </div>
                                 )}
                               </div>
@@ -2530,7 +2645,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 9 (最後一個分頁): 私人 AES-256 加密部位管理與實戰覆盤中心 */}
+        {/* TAB 9: 私人 AES-256 加密部位管理與實戰覆盤中心 */}
         {activeTab === 'risk' && (
           <RiskJournalVault
             sharedPassword={sharedVaultPwd}
@@ -2540,7 +2655,7 @@ export default function App() {
             }}
             regimeData={regimeData}
             stockPriceMap={stockPriceMap}
-            productionStrategies={LIVE_STRATEGY_CATALOG.map((s) => `${s.name}（${s.dir}）`)}
+            productionStrategies={dynamicLiveCatalog.map((s) => `${s.name}（${s.dir}）`)}
           />
         )}
       </main>
