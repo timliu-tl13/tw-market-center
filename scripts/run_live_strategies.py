@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import base64
+from glob import glob
 from datetime import datetime, timedelta
 import pandas as pd
 import numpy as np
@@ -13,7 +14,6 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from daily_alpha_lab import (
     sfloat,
     fetch_finmind,
-    get_stock_universe,
     send_telegram_text,
     DASHBOARD_DATA_PATH,
     ALPHA_LAB_PASSWORD,
@@ -24,6 +24,11 @@ try:
 except Exception:
     calc_parkinson_range_pts = None
 
+try:
+    from build_and_backtest_intraday_breadth import _clean_tx_1m_frame
+except Exception:
+    _clean_tx_1m_frame = None
+
 REGISTRY_PATH = "public/strategy_registry.json"
 LEDGER_PATH = "data/live_strategies_ledger.json"
 LEGACY_LEDGER_PATH = "data/live_7_strategies_ledger.json"
@@ -31,6 +36,8 @@ ENCRYPTED_LEDGER_VAULT_PATH = "public/live_strategies_vault.json"
 REGIME_PATH = "public/market_regime_backtest.json"
 TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 INTRADAY_FEAT_PATH = "data/intraday_breadth_features.parquet"
+STOCK_5M_DAILY_DIR = "data/stock_5m/daily"
+STOCK_5M_MONTHLY_DIR = "data/stock_5m/monthly"
 
 ACCOUNT_EQUITY = 1_000_000
 BASE_RISK_PCT = 0.015
@@ -45,11 +52,13 @@ HEAVY_EXCLUDE = {
 }
 
 DEFAULT_STRATEGIES = [
-    {"id": "I2b", "name": "⚡ 09:15 開高台積翻黑空 (Parkinson 1.5R)", "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "risk_mult": 0.67, "priority": 1.45, "active": True},
-    {"id": "I5",  "name": "⚡ 09:30 開低電金翻紅多 (11:30快閃)",        "asset_type": "futures", "tier": "B",  "risk_pct": 0.005, "risk_mult": 0.34, "priority": 1.15, "active": True},
-    {"id": "S7",  "name": "⑦ 法人賣超正價差空 (TXO濾網)",               "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "risk_mult": 0.67, "priority": 1.31, "active": True},
-    {"id": "S8",  "name": "⑧ 月結算日偏多順勢",                          "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "risk_mult": 0.67, "priority": 1.25, "active": True},
-    {"id": "S1",  "name": "① 隔日打黑K v5.0 (盤中量縮空)",               "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005, "risk_mult": 0.35, "priority": 0.95, "active": True},
+    {"id": "I2b", "name": "⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)", "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "risk_mult": 0.67, "priority": 1.45, "active": True},
+    {"id": "I6",  "name": "⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)",    "asset_type": "futures", "tier": "B",  "risk_pct": 0.005, "risk_mult": 0.34, "priority": 1.22, "active": True},
+    {"id": "I5",  "name": "⚡ 09:30 開低電金翻紅多 (11:30快閃)",           "asset_type": "futures", "tier": "B",  "risk_pct": 0.005, "risk_mult": 0.34, "priority": 1.15, "active": True},
+    {"id": "S7",  "name": "⑦ 法人賣超正價差空 (TXO濾網)",                  "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "risk_mult": 0.67, "priority": 1.31, "active": True},
+    {"id": "S8",  "name": "⑧ 月結算日偏多順勢",                             "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "risk_mult": 0.67, "priority": 1.25, "active": True},
+    {"id": "S1",  "name": "① 隔日打黑K v5.0 (09:15無量誘多空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005, "risk_mult": 0.35, "priority": 0.95, "active": True},
+    {"id": "S2",  "name": "② 隔日沖爆量破VWAP空 (09:15當沖空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005, "risk_mult": 0.35, "priority": 0.98, "active": True},
 ]
 
 
@@ -64,7 +73,7 @@ def load_active_strategy_config():
             if raw:
                 items = raw
         except Exception as e:
-            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 5 大精銳：{e}")
+            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 7 大精銳：{e}")
     return {x["id"]: x for x in items}, items
 
 
@@ -93,20 +102,38 @@ def has_single_stock_chip_data(s):
     )
 
 
-def extract_s1_candidates_from_dashboard():
+def extract_s1_and_s2_pool_from_dashboard():
     if not os.path.exists(DASHBOARD_DATA_PATH):
-        return "", []
+        return "", [], 0
     try:
         with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
             dash = json.load(f)
     except Exception as e:
         print(f"⚠️ 讀取 {DASHBOARD_DATA_PATH} 失敗：{e}")
-        return "", []
+        return "", [], 0
 
     chip_date = str(dash.get("v7_trade_date") or dash.get("trade_date") or "").strip()
     v7 = dash.get("v7_stocks", [])
-    candidates = []
+    quotes_map = dash.get("all_quotes", {})
+    v7_map = {str(s.get("c", "")).strip(): s for s in v7}
 
+    # 統計 S2 隔日沖觀察母體檔數（昨漲 ≥ +5.5% 且成交金額 ≥ 8,000 萬普通股）
+    s2_watch_cnt = 0
+    for raw_c in set(list(quotes_map.keys()) + list(v7_map.keys())):
+        c = str(raw_c).strip()
+        if len(c) != 4 or (not c.isdigit()) or c.startswith(("00", "28", "58", "60")):
+            continue
+        v_it = v7_map.get(c, {})
+        if v_it.get("news_risk"):
+            continue
+        q_it = quotes_map.get(c, {})
+        p_val = float(v_it.get("p") or q_it.get("p") or 0)
+        chg_val = float(v_it.get("chg") if v_it.get("chg") is not None else (q_it.get("chg") or 0))
+        vol_val = float(v_it.get("v") or q_it.get("v") or 0)
+        if p_val >= 15.0 and chg_val >= 5.5 and vol_val > 0 and (p_val * vol_val >= 80_000):
+            s2_watch_cnt += 1
+
+    candidates = []
     for s in v7:
         c = str(s.get("c", "")).strip()
         if is_excluded_black_k(c) or s.get("news_risk"):
@@ -143,7 +170,7 @@ def extract_s1_candidates_from_dashboard():
             candidates.append(s_copy)
 
     candidates.sort(key=lambda x: (-x.get("_s1_priority", 0), float(x.get("sc", 0) or 0)))
-    return chip_date, candidates[:30]
+    return chip_date, candidates[:30], s2_watch_cnt
 
 
 def is_third_wednesday(dt_obj):
@@ -294,8 +321,8 @@ def _calc_vol_from_daily_ohlc(ohlc_df):
 
 def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
     """
-    1. 計算今日戰備用 day_atr3 與 day_park5（含 latest_date 收盤）；
-    2. 嚴格以 < latest_date 之波動率計算停損，並以 1 分 K 結算 latest_date 之 I2b(週三SKIP避險) / I5-C 當沖紀錄。
+    1. 計算今日戰備用 day_atr3 與 day_park5；
+    2. 嚴格以 < latest_date 之波動率計算停損，並以 1 分 K 結算 latest_date 之 I2b(週三休兵) / I6(強電子順勢多) / I5-C(開低翻紅多)。
     """
     today_atr3, today_park5 = 350.0, 350.0
     intraday_settled_msgs = []
@@ -304,7 +331,8 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
         return today_atr3, today_park5, intraday_settled_msgs
 
     try:
-        m_df = pd.read_parquet(TX_1M_CACHE_PATH)
+        raw_1m = pd.read_parquet(TX_1M_CACHE_PATH)
+        m_df = _clean_tx_1m_frame(raw_1m) if _clean_tx_1m_frame is not None else raw_1m
         if m_df.empty or not {"date", "time", "open", "max", "min", "close"}.issubset(set(m_df.columns)):
             return today_atr3, today_park5, intraday_settled_msgs
 
@@ -332,6 +360,14 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
         prev_ohlc = daily_ohlc[daily_ohlc["date"] < latest_date]
         settle_atr3, settle_park5 = _calc_vol_from_daily_ohlc(prev_ohlc) if not prev_ohlc.empty else (today_atr3, today_park5)
 
+        g30 = tx_latest_1m[tx_latest_1m["t5"] <= "09:30"]
+        if not g30.empty:
+            p30 = float(g30.iloc[-1]["close"])
+            hi30, lo30 = float(g30["max"].max()), float(g30["min"].min())
+            pos30 = (p30 - lo30) / (hi30 - lo30) if hi30 > lo30 else 0.5
+        else:
+            pos30 = 0.5
+
         latest_wd = datetime.strptime(latest_date, "%Y-%m-%d").weekday()
         r = row_sub.iloc[-1].to_dict()
         existing_ids = {t.get("id") for t in ledger.get("closed_trades", [])}
@@ -345,11 +381,19 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
         intraday_rules = [
             {
                 "strat_id": "I2b",
-                "strat_name": strat_cfg.get("I2b", {}).get("name", "⚡ 09:15 開高台積翻黑空 (Parkinson 1.5R)"),
+                "strat_name": strat_cfg.get("I2b", {}).get("name", "⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)"),
                 "direction": "放空", "dir_code": "short",
                 "hit": (latest_wd != 2) and i2b_price_hit,
                 "entry_time": "09:16", "exit_time": "13:30",
                 "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5, "risk_pct": 0.010,
+            },
+            {
+                "strat_id": "I6",
+                "strat_name": strat_cfg.get("I6", {}).get("name", "⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)"),
+                "direction": "做多", "dir_code": "long",
+                "hit": (-0.25 < float(r["tx_gap_pct"]) <= 0.80) and (pos30 >= 0.65) and (float(r["s30_tech_ret"]) >= 0.35) and (float(r["s30_core_bk"]) <= 0.25),
+                "entry_time": "09:31", "exit_time": "13:30",
+                "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5, "risk_pct": 0.005,
             },
             {
                 "strat_id": "I5",
@@ -413,6 +457,159 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
         print(f"⚠️ 日內 1 分 K 結算與波動計算警告：{e}")
 
     return today_atr3, today_park5, intraday_settled_msgs
+
+
+def settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map):
+    """以本地全市場 5 分 K 快取自動結算 latest_date 之 S2（09:15 隔日沖爆量破VWAP空 ➔ 13:20 尾盤補，扣 0.30% 稅費滑價）"""
+    settled_msgs = []
+    if "S2" not in strat_cfg:
+        return settled_msgs
+
+    try:
+        daily_files = sorted(glob(os.path.join(STOCK_5M_DAILY_DIR, "*.parquet")))
+        recent_files = [fp for fp in daily_files if os.path.basename(fp).replace(".parquet", "") <= latest_date][-5:]
+        frames = [pd.read_parquet(fp) for fp in recent_files]
+
+        if len(recent_files) < 3:
+            monthly_files = sorted(glob(os.path.join(STOCK_5M_MONTHLY_DIR, "*.parquet")))[-1:]
+            for mfp in monthly_files:
+                mdf = pd.read_parquet(mfp)
+                mdf = mdf[mdf["date"].astype(str) <= latest_date]
+                last_m_dates = sorted(mdf["date"].astype(str).unique().tolist())[-4:]
+                frames.insert(0, mdf[mdf["date"].isin(last_m_dates)])
+
+        if not frames:
+            return settled_msgs
+
+        df = pd.concat(frames, ignore_index=True)
+        df["code"] = df["code"].astype(str).str.strip()
+        df["date"] = df["date"].astype(str).str.slice(0, 10)
+        df["time"] = df["time"].astype(str).str.slice(0, 5)
+        df = df[
+            (df["date"] <= latest_date)
+            & (df["code"].str.len() == 4)
+            & df["code"].str.isdigit()
+            & (~df["code"].str.startswith(("00", "28", "58", "60")))
+        ].copy()
+        if df.empty or (latest_date not in df["date"].values):
+            return settled_msgs
+
+        df = df.drop_duplicates(["code", "date", "time"], keep="last").sort_values(["code", "date", "time"]).reset_index(drop=True)
+        daily = df.groupby(["code", "date"], as_index=False).agg(
+            d_open=("open", "first"), d_close=("close", "last"), d_vol=("volume", "sum")
+        ).sort_values(["code", "date"]).reset_index(drop=True)
+
+        if daily["date"].nunique() < 3:
+            return settled_msgs
+
+        daily["prev_c"] = daily.groupby("code")["d_close"].shift(1)
+        daily["prev2_c"] = daily.groupby("code")["d_close"].shift(2)
+        daily["prev_vol"] = daily.groupby("code")["d_vol"].shift(1)
+        daily["prev_ret"] = (daily["prev_c"] - daily["prev2_c"]) / daily["prev2_c"] * 100.0
+        daily["prev_amt"] = daily["prev_c"] * daily["prev_vol"]
+
+        today_base = daily[
+            (daily["date"] == latest_date)
+            & (daily["prev_c"] >= 15.0)
+            & (daily["prev_amt"] >= 8e7)
+            & (daily["prev_vol"] > 0)
+            & (daily["prev_ret"] >= 5.5)
+        ].copy()
+        if today_base.empty:
+            return settled_msgs
+
+        df_today = df[(df["date"] == latest_date) & (df["code"].isin(today_base["code"].unique()))].copy()
+        df_today["tp_v"] = ((df_today["high"].astype(float) + df_today["low"].astype(float) + df_today["close"].astype(float)) / 3.0) * df_today["volume"].astype(float)
+
+        s15 = df_today[df_today["time"] <= "09:10"].groupby("code", as_index=False).agg(
+            op0900=("open", "first"), hi_s=("high", "max"), lo_s=("low", "min"),
+            cl_s=("close", "last"), vol_s=("volume", "sum"), pv_s=("tp_v", "sum")
+        )
+        s15["vwap_s"] = s15["pv_s"] / s15["vol_s"].replace(0, np.nan)
+        m15 = today_base.merge(s15, on="code", how="inner")
+        m15["gap_pct"] = (m15["op0900"] - m15["prev_c"]) / m15["prev_c"] * 100.0
+        m15["vol_share"] = m15["vol_s"] / m15["prev_vol"]
+
+        cands = m15[
+            (m15["gap_pct"] >= 1.0) & (m15["gap_pct"] <= 6.5)
+            & (m15["vol_share"] >= 0.20)
+            & (m15["cl_s"] < m15["vwap_s"])
+            & (m15["cl_s"] < m15["op0900"])
+        ].sort_values("vol_share", ascending=False).head(3)
+
+        if cands.empty:
+            return settled_msgs
+
+        existing_ids = {t.get("id") for t in ledger.get("closed_trades", [])}
+        sname = strat_cfg["S2"]["name"]
+
+        for _, r in cands.iterrows():
+            code = str(r["code"])
+            tid = f"S2_{latest_date}_{code}"
+            if tid in existing_ids:
+                continue
+
+            bars = df_today[(df_today["code"] == code) & (df_today["time"] >= "09:15") & (df_today["time"] <= "13:20")].sort_values("time")
+            if len(bars) < 3 or str(bars.iloc[0]["time"]) != "09:15":
+                continue
+
+            entry_p = float(bars.iloc[0]["open"])
+            prev_c = float(r["prev_c"])
+            if entry_p <= prev_c * 0.985 or entry_p >= prev_c * 1.090:
+                continue
+
+            sl_p = min(entry_p * 1.045, max(float(r["hi_s"]) * 1.008, entry_p * 1.015))
+            lu_p = prev_c * 1.098
+            hi_arr = bars["high"].to_numpy(dtype=float)
+            cl_arr = bars["close"].to_numpy(dtype=float)
+
+            raw_ret = None
+            exit_p = float(cl_arr[-1])
+            exit_reason = "13:20尾盤回補"
+            for idx_b in range(len(cl_arr)):
+                if hi_arr[idx_b] >= lu_p:
+                    raw_ret = -((lu_p - entry_p) / entry_p * 100.0 + 0.50)
+                    exit_p = round(lu_p, 2)
+                    exit_reason = "觸漲停回補懲罰"
+                    break
+                if hi_arr[idx_b] >= sl_p:
+                    raw_ret = -((sl_p - entry_p) / entry_p * 100.0)
+                    exit_p = round(sl_p, 2)
+                    exit_reason = "破早盤高點停損"
+                    break
+            if raw_ret is None:
+                raw_ret = (entry_p - exit_p) / entry_p * 100.0
+
+            net_pct = round(float(raw_ret - 0.30), 2)
+            nm = name_map.get(code, code)
+            rec = {
+                "id": tid,
+                "strat_id": "S2",
+                "strat_name": sname,
+                "asset": "stock",
+                "code": code,
+                "name": nm,
+                "direction": "放空",
+                "entry_date": latest_date,
+                "exit_date": latest_date,
+                "entry_price": round(entry_p, 2),
+                "exit_price": round(exit_p, 2),
+                "hold_days": 0,
+                "days_held": 0,
+                "alloc_ntd": 100_000,
+                "net_pnl": net_pct,
+                "unit": "%",
+                "exit_reason": exit_reason
+            }
+            ledger["closed_trades"].append(rec)
+            settled_msgs.append(
+                f"• <b>[{sname}]</b> {code} {nm} (09:15空 {entry_p:.2f} ➔ {exit_p:.2f} {exit_reason})：<b>{net_pct:+.2f}%</b>"
+            )
+            print(f"✅ S2 個股 5m 當沖自動結算入帳：{tid} -> {net_pct:+.2f}%")
+    except Exception as e:
+        print(f"⚠️ S2 個股 5 分 K 當沖結算警告：{e}")
+
+    return settled_msgs
 
 
 def decrypt_ledger_vault():
@@ -616,7 +813,7 @@ def run_live_strategies():
     name_map = get_stock_name_map()
     market_temp, target_exp_pct, temp_cmd_txt = get_today_temperature()
 
-    dash_chip_date, s1_dash_candidates = extract_s1_candidates_from_dashboard()
+    dash_chip_date, s1_dash_candidates, s2_watch_cnt = extract_s1_and_s2_pool_from_dashboard()
     target_codes = []
     for p in ledger["open_positions"]:
         if p.get("asset") == "stock" and p.get("code"):
@@ -652,9 +849,11 @@ def run_live_strategies():
     holding_msgs = []
     skipped_s1_msgs = []
 
-    # 步驟 0：以真實 1 分 K 結算前日 I2b (Parkinson＋週三避險) / I5-C (ATR3)，並取得今日戰備波動參數
+    # 步驟 0：以真實 1m / 5m 結算前日台指當沖 (I2b / I6 / I5-C) 與個股當沖 (S2)
     day_atr3, day_park5, intraday_settled_msgs = get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg)
     exited_today_msgs.extend(intraday_settled_msgs)
+    s2_settled_msgs = settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map)
+    exited_today_msgs.extend(s2_settled_msgs)
 
     # 步驟 1：處理 pending_signals
     remaining_pending = []
@@ -846,7 +1045,7 @@ def run_live_strategies():
 
     ledger["open_positions"] = still_open
 
-    # 步驟 3：掃描今日盤後最新數據（S1、S7、S8）
+    # 步驟 3：掃描今日盤後最新數據（日線排隊策略 S1、S7、S8）
     raw_candidates = []
 
     if "S1" in strat_cfg and s1_dash_candidates and (not dash_chip_date or dash_chip_date == latest_date):
@@ -934,7 +1133,7 @@ def run_live_strategies():
     ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     save_ledger(ledger)
 
-    # 步驟 4：組裝 5 大精銳晨間戰報（動態識別即將開盤日之星期：週二順風 / 週三SKIP休兵）
+    # 步驟 4：組裝 7 大精銳晨間戰報
     is_monday = now_tw.weekday() == 0
     today_tw_str = now_tw.strftime("%Y-%m-%d")
     prep_dt = now_tw if (today_tw_str > latest_date and now_tw.weekday() < 5) else get_next_trading_day_approx(dt_latest)
@@ -943,6 +1142,10 @@ def run_live_strategies():
     i2b_sl = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
     i2b_tp = round(i2b_sl * 1.5, 0)
     i2b_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.010) // (i2b_sl * TMF_POINT_VALUE))))
+
+    i6_sl = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
+    i6_tp = round(i6_sl * 1.5, 0)
+    i6_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.005) // (i6_sl * TMF_POINT_VALUE))))
 
     i5_sl = round(float(np.clip(day_atr3 * 0.60, 70.0, 900.0)), 0)
     i5_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.005) // (i5_sl * TMF_POINT_VALUE))))
@@ -956,6 +1159,8 @@ def run_live_strategies():
 
     intraday_ready_lines = [
         i2b_ready_line,
+        f"• <b>[09:15 S1無量空 ＋ S2隔日沖爆量空｜B級]</b> S1惡化候選 <b>{len(s1_dash_candidates)}檔</b>｜S2昨強勢母體 <b>{s2_watch_cnt}檔</b>（09:15即時掃描）",
+        f"• <b>[09:30 I6 平開強電子多｜B 0.5%]</b> Parkinson5={day_park5:.0f}點 ➔ 建議 <b>{i6_lots}口微台</b>｜停損 <b>{i6_sl:.0f}點</b>｜停利 <b>{i6_tp:.0f}點</b>（13:30平）",
         f"• <b>[09:30 I5-C 開低翻紅多｜B 0.5%]</b> 日盤ATR3={day_atr3:.0f}點 ➔ 建議 <b>{i5_lots}口微台</b>｜停損 <b>{i5_sl:.0f}點</b>（<b>11:30準時平倉</b>）"
     ]
 
