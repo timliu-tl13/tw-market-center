@@ -2,14 +2,14 @@ name: Daily AI Dual-Strategy Alpha Lab
 
 on:
   schedule:
-    # 1. 平日台灣時間晚上 23:00 自動執行 5年期策略發想與回測（UTC 15:00）
-    - cron: '0 15 * * 1-5'
+    # 1. 平日台灣時間晚上 22:17 錯峰執行 5年期策略發想與回測（UTC 14:17，避開整點排隊延遲）
+    - cron: '17 14 * * 1-5'
     # 2. 每週六台灣時間早上 09:00 自動發送「每週高管實戰週報」（UTC 01:00）
     - cron: '0 1 * * 6'
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '執行模式 (daily / rebacktest_all=全歷史無偷看重測 / weekly=新版高管週報 / sync_vault / fetch_options / audit / retest / wave_long / breadth / intraday_breadth / intraday_eval)'
+        description: '執行模式 (daily / rebacktest_all / weekly / sync_vault / fetch_options / audit / retest / wave_long / breadth / intraday_breadth / intraday_eval / audit_upgrades / red_black_test)'
         required: true
         default: 'daily'
         type: choice
@@ -103,14 +103,22 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git add -f data/alpha_lab_history.json 2>/dev/null || true
           git add public/alpha_lab_vault.json 2>/dev/null || true
+          git add public/strategy_certification_report.json 2>/dev/null || true
           git add -f data/tx_1m_5y.parquet 2>/dev/null || true
           git add -f data/txo_daily_raw_5y.parquet 2>/dev/null || true
           git add -f data/txo_features_5y.parquet 2>/dev/null || true
           git add -f data/audit_trade_log.csv 2>/dev/null || true
           git add -f data/stock_5y_cache.parquet 2>/dev/null || true
+          git add -f data/dealer_hedging_5y.parquet 2>/dev/null || true
           git add -f data/weight_breadth_raw_5y.parquet 2>/dev/null || true
           git add -f data/weight_breadth_5y.parquet 2>/dev/null || true
           git add -f data/kbar5m/*.parquet 2>/dev/null || true
           git add -f data/intraday_breadth_features.parquet 2>/dev/null || true
           git rm -f public/alpha_lab_history.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update encrypted AI alpha lab vault & audit log" && git pull --rebase --autostash origin main && git push origin main)
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update encrypted AI alpha lab vault & audit log"
+            git pull --rebase --autostash origin main
+            git push origin main
+          else
+            echo "ℹ️ 本次無已暫存之金庫或快取變更，安全略過 commit。"
+          fi
