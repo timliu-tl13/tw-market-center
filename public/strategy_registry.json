@@ -1,5 +1,5 @@
 {
-  "version": "2.1",
+  "version": "2.2",
   "updated_at": "2026-12-21",
   "account_equity": 1000000,
   "base_risk_pct": 0.015,
@@ -20,6 +20,24 @@
       "priority": 1.45,
       "bench_sharpe": 1.67,
       "bench_pf": 2.31,
+      "active": true
+    },
+    {
+      "id": "I6",
+      "name": "⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)",
+      "lab_keyword": "09:30 平開強電子擴散順勢多",
+      "asset": "台指期(1m日內)",
+      "asset_type": "futures",
+      "direction": "做多",
+      "hold_label": "09:31-13:30",
+      "hold_days": 0,
+      "tier": "B",
+      "tier_tag": "🔥 跨年全勝・B級(0.5%)",
+      "risk_pct": 0.005,
+      "risk_mult": 0.34,
+      "priority": 1.22,
+      "bench_sharpe": 1.16,
+      "bench_pf": 2.53,
       "active": true
     },
     {
@@ -78,9 +96,9 @@
     },
     {
       "id": "S1",
-      "name": "① 隔日打黑K v5.0 (盤中量縮空)",
+      "name": "① 隔日打黑K v5.0 (09:15無量誘多空)",
       "lab_keyword": "打黑K無量誘多終極版",
-      "asset": "個股量縮狙擊",
+      "asset": "個股當沖/隔日空",
       "asset_type": "stock",
       "direction": "放空",
       "hold_label": "1日",
@@ -92,6 +110,24 @@
       "priority": 0.95,
       "bench_sharpe": 0.95,
       "bench_pf": 1.50,
+      "active": true
+    },
+    {
+      "id": "S2",
+      "name": "② 隔日沖爆量破VWAP空 (09:15當沖空)",
+      "lab_keyword": "隔日沖爆量破VWAP閃電空",
+      "asset": "個股5m當沖空",
+      "asset_type": "stock",
+      "direction": "放空",
+      "hold_label": "09:15-13:20",
+      "hold_days": 0,
+      "tier": "B",
+      "tier_tag": "🔥 B級(5m實測PF 2.15)",
+      "risk_pct": 0.005,
+      "risk_mult": 0.35,
+      "priority": 0.98,
+      "bench_sharpe": 1.45,
+      "bench_pf": 2.15,
       "active": true
     }
   ]
