@@ -40,6 +40,7 @@ HEAVY_EXCLUDE = {
     "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
     "6505", "1301", "1303", "2002", "1216", "2633", "2912", "9904"
 }
+WEEKDAY_ZH = {0: "週一", 1: "週二", 2: "週三", 3: "週四", 4: "週五", 5: "週六", 6: "週日"}
 
 
 def is_manual_test_mode():
@@ -574,8 +575,8 @@ def fetch_live_bundle_with_retry(expected_date, retries=2, sleep_sec=30):
     return None, None
 
 
-def build_0915_kbar_tendency_lines(tx_q, snap):
-    """依據 3 年 736 日盲測實證輸出 09:15 紅黑 K 與剩餘盤中續航傾向"""
+def build_0915_kbar_tendency_lines(tx_q, snap, wd=None):
+    """依據 3 年 736 日盲測實證輸出 09:15 紅黑 K 與剩餘盤中續航傾向（含週二/週三日曆微結構）"""
     r15 = float(tx_q.get("ret_open_pct", 0.0))
     gap = float(tx_q.get("gap_pct", 0.0))
     tsmc_r = float(snap.get("tsmc_ret", 0.0))
@@ -588,7 +589,7 @@ def build_0915_kbar_tendency_lines(tx_q, snap):
     if gap >= 0.15 and tsmc_r <= 0.0 and tech_bk >= 0.65:
         lines.extend([
             "🟢 燈號：<b>開高翻黑誘多壓盤日</b>（3年盲測收黑K約 <b>81%</b>｜續跌率約 <b>67%</b>）",
-            "💡 建議：歷史盲測 09:15 後平均再跌約 78~162 點，利於空單與打黑K執行，現貨多單暫勿急接。"
+            "💡 建議：歷史盲測 09:15 後平均再跌約 78~162 點，利於空方訊號執行，現貨多單暫勿急接。"
         ])
     elif r15 <= -0.30 and tsmc_r <= 0.0 and tech_bk >= 0.65:
         lines.extend([
@@ -605,6 +606,11 @@ def build_0915_kbar_tendency_lines(tx_q, snap):
             "⚪ 燈號：<b>早盤中性拉鋸</b>（未觸發極端單邊條件，紅黑K接近常態五五波）",
             "💡 建議：盤中方向尚無顯著統計優勢，依個別策略點位紀律操作，不額外加減碼。"
         ])
+
+    if wd == 1:
+        lines.append("🖤 <b>週二日曆順風</b>：近3年盲測週二台指收黑K率 64.5%、個股5年黑K率 54.1% 均居全週最高，空單與打黑K順風。")
+    elif wd == 2:
+        lines.append("⚠️ <b>週三結算提醒</b>：週選結算日午盤易有莊家 Gamma 釘住支撐（台指黑K率僅 44%），個股打黑K若有獲利宜逢低分批落袋。")
     return lines
 
 
@@ -645,7 +651,15 @@ def build_0930_kbar_tendency_lines(tx_q, snap):
 def build_i2b_0915_block(today_str, expected_date):
     snap, tx_q = fetch_live_bundle_with_retry(expected_date, retries=2, sleep_sec=30)
     if snap is None or tx_q is None:
-        return None, None, None, False
+        return None, None, None, None, False
+
+    try:
+        wd = datetime.strptime(today_str, "%Y-%m-%d").weekday()
+    except Exception:
+        wd = (datetime.utcnow() + timedelta(hours=8)).weekday()
+    wd_name = WEEKDAY_ZH.get(wd, "")
+    is_wed_skip = (wd == 2)
+    is_tue_tailwind = (wd == 1)
 
     atr3, park5 = get_latest_day_vol_metrics(today_str)
     sl_pts = round(float(np.clip(park5 * 0.55, 70.0, 900.0)), 0)
@@ -663,15 +677,29 @@ def build_i2b_0915_block(today_str, expected_date):
     sl_price = round(tx_p + sl_pts)
     tp_price = round(tx_p - tp_pts)
 
+    if is_wed_skip:
+        wd_line = f"🗓️ 日曆風控：<b>🛑 {wd_name}週選結算 SKIP 避險日</b>（避開結算 Gamma 釘住逆風，I2b 例行休兵）"
+    elif is_tue_tailwind:
+        wd_line = f"🗓️ 日曆風控：<b>🖤 {wd_name}空方順風日</b>（3年週二勝率 65.2%・均 +124 點，AA級 1.0% 積極執行）"
+    else:
+        wd_line = f"🗓️ 日曆風控：{wd_name}常態交易日（AA級 1.0% 標準風控）"
+
     lines = [
-        "⚡ <b>【09:15 台指日內 I2b 雷達】（AA級・Parkinson 1.5R 升級版）</b>",
+        "⚡ <b>【09:15 台指日內 I2b 雷達】（AA級・Parkinson 1.5R＋週三避險版）</b>",
         f"📊 報價源：{tx_q['source']} / {snap['source']}",
+        wd_line,
         f"📐 5日Parkinson波動：<b>{park5:.0f} 點</b>（參考ATR3：{atr3:.0f} 點）",
         f"• 台指開盤跳空：<b>{tx_q['gap_pct']:+.2f}%</b> ({'✅' if gap_ok else '❌'} ≥+0.15%)｜現價 <b>{tx_p:,.0f}</b>",
         f"• 台積相對開盤：<b>{snap['tsmc_ret']:+.2f}%</b> ({'✅' if tsmc_ok else '❌'} ≤0.00%)",
         f"• 6大電子翻黑：<b>{snap['tech_bk_cnt']}/{snap['tech_total']} ({snap['tech_bk_ratio']*100:.0f}%)</b> ({'✅' if tech_ok else '❌'} ≥65%)",
     ]
-    if triggered:
+    if triggered and is_wed_skip:
+        lines.extend([
+            "🛑 <b>【方案B 風控閘門啟動：週三週選結算 SKIP 休兵】</b>",
+            "🎯 建議部位：<b>強制空手 0 口</b>（價量三條件雖達標，但週三歷史勝率僅 41.2%・累計 -2.1R，依紀律避開結算拉抬）",
+            f"📝 觀察參考點位：現價 {tx_p:,.0f}（原定停損 {sl_price:,} / 停利 {tp_price:,}，僅供覆盤不進場）"
+        ])
+    elif triggered:
         lines.extend([
             "🚨 <b>【I2b 訊號成立！建議 09:16~09:18 進場放空】</b>",
             f"🎯 建議部位：<b>放空微台 {tmf_lots} 口</b>（實際風險 {actual_risk_ntd:,}元 / 預算 {budget_ntd:,}元）",
@@ -679,13 +707,16 @@ def build_i2b_0915_block(today_str, expected_date):
             f"💰 停利設定：<b>{tp_price:,}</b>（-{tp_pts:.0f} 點｜1.5R 箱型）",
             "⏰ 未觸價則 <b>13:30</b> 準時收盤平倉（不留倉）"
         ])
+        if is_tue_tailwind:
+            lines.append("🖤 <b>週二順風加成</b>：歷史週二貢獻本策略過半獲利 (+10.2R)，請按紀律執行不漏單。")
     else:
-        lines.append("ℹ️ 09:15 未同時滿足 I2b 三條件，空手觀望。")
-    return lines, tx_q, snap, True
+        skip_note = "（且今日為週三週選結算 SKIP 避險日）" if is_wed_skip else ""
+        lines.append(f"ℹ️ 09:15 未同時滿足 I2b 三條件{skip_note}，空手觀望。")
+    return lines, tx_q, snap, wd, True
 
 
 def run_intraday_black_k_alert():
-    """早盤 09:15 雷達：I2b（Parkinson 1.5R）＋ 打黑K v5.0 預估量縮點名 ＋ 09:15 紅黑K續航傾向"""
+    """早盤 09:15 雷達：I2b（Parkinson 1.5R＋週三避險）＋ 打黑K v5.0 預估量縮點名 ＋ 09:15 紅黑K續航傾向"""
     manual_test = is_manual_test_mode()
     now_tw = wait_until_tw_time(9, 15, 5, max_wait_mins=16)
     today_str = now_tw.strftime("%Y-%m-%d")
@@ -702,12 +733,12 @@ def run_intraday_black_k_alert():
 
     expected_date = None if manual_test else today_str
 
-    i2b_lines, tx_q, snap, market_open_ok = build_i2b_0915_block(today_str, expected_date)
+    i2b_lines, tx_q, snap, wd, market_open_ok = build_i2b_0915_block(today_str, expected_date)
     if not market_open_ok:
         print(f"⏭️ {today_str} 台股休市或尚未取得當日即時報價，自動略過 09:15 雙雷達。")
         return
 
-    tendency_lines = build_0915_kbar_tendency_lines(tx_q, snap)
+    tendency_lines = build_0915_kbar_tendency_lines(tx_q, snap, wd=wd)
 
     bk_lines = [
         "━━━━━━━━━━━━━━━━━━",
@@ -811,7 +842,7 @@ def run_intraday_0930_alert():
             "🚨 <b>【I5-C 訊號成立！建議 09:31 立即進場做多】</b>",
             f"🎯 建議部位：<b>做多微台 {tmf_lots} 口</b>（實際風險 {actual_risk_ntd:,}元 / B級預算 {budget_ntd:,}元）",
             f"🛡️ 停損設定：<b>{sl_price:,}</b>（-{sl_pts:.0f} 點｜0.60×ATR3）",
-            "⏰ <b>【關鍵紀律】務必於 11:30 午盤前準時平倉，絕不抱過午盤！</b>"
+            "⏰ <b>【關鍵紀律】請於 11:30 午盤前準時平倉，切勿抱過午盤！</b>"
         ])
         if actual_risk_ntd > int(budget_ntd * 1.15):
             lines.append(f"ℹ️ 高波動備註：今日 1 口微台風險 {actual_risk_ntd:,}元 高於常態 5 千元（歷史回測顯示高波動日為本策略核心利潤源，保留照打）。")
