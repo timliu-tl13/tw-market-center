@@ -8,6 +8,11 @@ from datetime import datetime, timedelta
 import requests
 import numpy as np
 import pandas as pd
+try:
+    from quant_upgrades import build_antipattern_memory, deduplicate_literature
+except Exception:
+    build_antipattern_memory = None
+    deduplicate_literature = None
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -173,6 +178,9 @@ def save_encrypted_vault(history_data):
 
 
 def save_history(history_data):
+    if deduplicate_literature is not None and isinstance(history_data, dict) and "literature" in history_data:
+        history_data["literature"] = deduplicate_literature(history_data.get("literature", []))
+    # （以下保留你原本的存檔與加密金庫程式碼不動）
     os.makedirs(os.path.dirname(INTERNAL_HISTORY_PATH), exist_ok=True)
     with open(INTERNAL_HISTORY_PATH, "w", encoding="utf-8") as f:
         json.dump(history_data, f, ensure_ascii=False, indent=2, default=_json_default)
@@ -1429,6 +1437,8 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
   "pandas_expr": "合法的 Pandas 布林運算式（最多 3~4 個條件），只能使用基礎欄位與你在 derived_features 定義的新欄位"
 }}
 """
+        if build_antipattern_memory is not None:
+        prompt = build_antipattern_memory(load_history()) + "\n\n" + prompt
         idea = call_gemini_json(prompt)
         if not isinstance(idea, dict) or not idea.get("pandas_expr"):
             print(f"  ↳ [{role_desc}] 第 {attempt+1} 次回傳格式不正確")
