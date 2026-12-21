@@ -180,7 +180,6 @@ def save_encrypted_vault(history_data):
 def save_history(history_data):
     if deduplicate_literature is not None and isinstance(history_data, dict) and "literature" in history_data:
         history_data["literature"] = deduplicate_literature(history_data.get("literature", []))
-    # （以下保留你原本的存檔與加密金庫程式碼不動）
     os.makedirs(os.path.dirname(INTERNAL_HISTORY_PATH), exist_ok=True)
     with open(INTERNAL_HISTORY_PATH, "w", encoding="utf-8") as f:
         json.dump(history_data, f, ensure_ascii=False, indent=2, default=_json_default)
@@ -297,18 +296,15 @@ def calc_stock_trade_pnl(
         else:
             op_pnl, worst_pnl, best_pnl, cl_pnl = op_r, lo_r, hi_r, cl_r
 
-        # Day 2 起先檢核隔日開盤跳空貫穿停損/保護線
         if i > 1:
             gap_hit = active & (op_pnl <= cur_sl)
             exit_raw = np.where(gap_hit, op_pnl, exit_raw)
             active = active & (~gap_hit)
 
-        # 檢核當日盤中極值觸發停損/保護線
         sl_hit = active & (worst_pnl <= cur_sl)
         exit_raw = np.where(sl_hit, cur_sl, exit_raw)
         active = active & (~sl_hit)
 
-        # 唯有當日未被掃出場者，才更新有利極值供「隔日」啟動保本/移動停利（零同日順序偷看）
         if use_trailing and i < hold_days:
             best_prof = np.where(active, np.maximum(best_prof, best_pnl), best_prof)
             if not is_short:
@@ -362,7 +358,7 @@ def calc_futures_trade_pnl(
 
     atr3_arr = trades_df["atr3_pts"].fillna(250.0).to_numpy(dtype=float)
     active = np.ones(n, dtype=bool)
-    cur_sl = sl_arr.copy()  # 正數為停損距離；負數代表已鎖定獲利點數
+    cur_sl = sl_arr.copy()
     best_prof = np.zeros(n, dtype=float)
     exit_raw = np.zeros(n, dtype=float)
 
@@ -689,7 +685,6 @@ def build_stock_dataset(codes, start_date, end_date):
         return pd.DataFrame()
     combined = pd.concat(all_frames, ignore_index=True)
 
-    # 併入大盤環境濾網（T 日已知之加權指數季線與月線乖離）
     taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_date, end_date=end_date)
     if not taiex.empty:
         taiex["idx_c"] = taiex["close"].apply(sfloat)
@@ -887,7 +882,10 @@ def build_futures_dataset(start_date, end_date):
     df["atr5_pct"] = df["range_pct"].rolling(5).mean()
     df["foreign_3d_yi"] = df["foreign_yi"].rolling(3).sum()
 
-    # T+1 雙進場時點與合法隔早 08:45 開盤位置濾網 next_day_gap_pct
+    dt_f = pd.to_datetime(df["date"])
+    next_dt_f = dt_f.shift(-1)
+    df["next_is_3rd_wed"] = ((next_dt_f.dt.weekday == 2) & (next_dt_f.dt.day >= 15) & (next_dt_f.dt.day <= 21)).fillna(False).astype(int)
+
     df["next_open"] = df["open"].shift(-1)
     df["next_day_open"] = df["day_open"].shift(-1)
     df["next_close"] = df["close"].shift(-1)
@@ -895,13 +893,11 @@ def build_futures_dataset(start_date, end_date):
     df["next_day_gap_pct"] = (df["next_day_open"] - df["close"]) / df["close"] * 100.0
 
     for i in range(1, 6):
-        # A. 15:00 夜盤開盤進場之逐日相對點數路徑
         df[f"_fut_d{i}_op_full_pts"] = df["open"].shift(-i) - df["next_open"]
         df[f"_fut_d{i}_hi_full_pts"] = df["max"].shift(-i) - df["next_open"]
         df[f"_fut_d{i}_lo_full_pts"] = df["min"].shift(-i) - df["next_open"]
         df[f"_fut_d{i}_cl_full_pts"] = df["close"].shift(-i) - df["next_open"]
 
-        # B. 隔日 08:45 日盤開盤進場之逐日相對點數路徑（首日僅計入 08:45 後日盤高低點）
         op_s = df["day_open"].shift(-1) if i == 1 else df["open"].shift(-i)
         hi_s = df["day_max"].shift(-1) if i == 1 else df["max"].shift(-i)
         lo_s = df["day_min"].shift(-1) if i == 1 else df["min"].shift(-i)
@@ -1245,6 +1241,8 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
   "pandas_expr": "合法的 Pandas 布林運算式，只能使用基礎欄位與你在 derived_features 定義的新欄位"
 }}
 """
+        if build_antipattern_memory is not None:
+            prompt = build_antipattern_memory(load_history()) + "\n\n" + prompt
         idea = call_gemini_json(prompt)
         if not isinstance(idea, dict) or not idea.get("pandas_expr"):
             print(f"  ↳ [個股實驗] 第 {attempt+1} 次回傳格式不正確")
@@ -1277,7 +1275,6 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
             trades["net_ret"] = calc_stock_trade_pnl(
                 trades, hold_days, direction=direction, use_dynamic_atr=True, use_trailing=True
             )
-            # 多日持倉依 hold_days 分批輪動資金水位，還原真實組合 MDD
             daily_port_ret = trades.groupby("date")["net_ret"].mean().sort_index() / float(hold_days)
             max_dd_pct, _, pf_val, sharpe_val, payoff_val = calc_risk_metrics(daily_port_ret, all_dates, hold_days=hold_days)
             worst_trade_pct = round(float(trades["net_ret"].min()), 2)
@@ -1337,6 +1334,7 @@ def design_and_backtest_stock(df, past_titles, recent_lit, profile_text):
                 "tier": tier,
                 "score": score,
                 "tier_label": tier_label,
+                "engine_ver": "v2_no_lookahead",
                 "lesson": deep_lesson
             }
         except Exception as e:
@@ -1420,7 +1418,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 - 均線乖離與基差：bias_ma5, bias_ma20, basis_pct
 - 量能倍數：vr1, vr5
 - 現貨三大法人(億元)：foreign_yi, trust_yi, inst_total_yi, foreign_3d_yi
-- 隔早08:45開盤位置過濾（僅限 pandas_expr）：next_day_gap_pct{opt_line}{breadth_line}{extra_1m_fields}
+- 結算與隔早08:45開盤位置過濾（僅限 pandas_expr）：next_is_3rd_wed, next_day_gap_pct{opt_line}{breadth_line}{extra_1m_fields}
 
 {feedback_note}
 
@@ -1438,7 +1436,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 }}
 """
         if build_antipattern_memory is not None:
-        prompt = build_antipattern_memory(load_history()) + "\n\n" + prompt
+            prompt = build_antipattern_memory(load_history()) + "\n\n" + prompt
         idea = call_gemini_json(prompt)
         if not isinstance(idea, dict) or not idea.get("pandas_expr"):
             print(f"  ↳ [{role_desc}] 第 {attempt+1} 次回傳格式不正確")
@@ -1545,6 +1543,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 "win_rate": win_rate,
                 "payoff_ratio": payoff_val,
                 "avg_pts": avg_pts,
+                "avg_ret": avg_pts,
                 "total_pts": total_pts,
                 "max_dd": max_dd_pts,
                 "worst_trade": worst_trade_pts,
@@ -1554,6 +1553,7 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
                 "tier": tier,
                 "score": score,
                 "tier_label": tier_label,
+                "engine_ver": "v2_no_lookahead",
                 "lesson": deep_lesson
             }
         except Exception as e:
@@ -1567,7 +1567,27 @@ def design_and_backtest_futures(df, past_titles, recent_lit, profile_text, mode=
 def evolve_existing_production_strategy(
     stock_df, futures_df, past_experiments, past_literature, profile_text, today_str, target_idx=None
 ):
-    prod_list = [x for x in past_experiments if x.get("tier") == "production" and x.get("pandas_expr")]
+    raw_prods = [
+        x for x in past_experiments
+        if x.get("tier") == "production"
+        and x.get("pandas_expr")
+        and x.get("engine_ver") not in ("v2_intraday_1m", "v2_special_chip")
+    ]
+    prod_list = []
+    for p_item in raw_prods:
+        p_df_check = futures_df if p_item.get("type") == "futures" else stock_df
+        if p_df_check is None or p_df_check.empty:
+            continue
+        try:
+            w_chk, _ = apply_derived_features(
+                p_df_check, p_item.get("derived_features", []),
+                group_col=(None if p_item.get("type") == "futures" else "code")
+            )
+            _ = safe_eval_condition(w_chk, str(p_item.get("pandas_expr", "")))
+            prod_list.append(p_item)
+        except Exception:
+            continue
+
     if not prod_list:
         return None
 
@@ -1583,7 +1603,8 @@ def evolve_existing_production_strategy(
             "ret_1d", "ret_3d", "gap_pct", "night_ret_pct", "body_pct", "range_pct",
             "upper_shadow_pts", "lower_shadow_pts", "bias_ma5", "bias_ma20", "basis_pct",
             "vr1", "vr5", "atr3_pts", "atr20_pts", "atr3_over_atr20", "atr5_pct",
-            "foreign_yi", "trust_yi", "inst_total_yi", "foreign_3d_yi", "next_day_gap_pct",
+            "foreign_yi", "trust_yi", "inst_total_yi", "foreign_3d_yi",
+            "next_is_3rd_wed", "next_day_gap_pct",
             "txo_pc_ratio", "txo_pc_bias20", "dist_call_oi_pct", "dist_put_oi_pct",
             "tsmc_tech_div", "fin_tech_div", "tech_up_ratio", "core_bk_ratio",
             "tech_foreign_yi", "fin_foreign_yi", "cdf_basis_diff5"
@@ -1597,6 +1618,7 @@ def evolve_existing_production_strategy(
             "upper_shadow_ratio, vol_contraction_3d"
         )
 
+    min_opt_trades = min(40, max(12, int(int(target.get("trades", 40) or 40) * 0.6)))
     lit_context = "\n".join([f"- {x['title']}：{x['tw_application']}" for x in past_literature[-9:]])
     prompt = f"""
 {profile_text}
@@ -1604,12 +1626,12 @@ def evolve_existing_production_strategy(
 請針對我們目前正在實戰的正式定案主力策略進行「虧損交易屍檢與結構優化」：
 【目標主力策略】：{target.get('name')}
 【目前條件式】：{target.get('pandas_expr')}
-【目前 5 年績效】：勝率 {target.get('win_rate')}%｜賺賠比 {target.get('payoff_ratio')}:1｜夏普 {target.get('sharpe')}｜MDD {target.get('max_dd')}
+【目前 5 年績效】：{target.get('trades')}筆｜勝率 {target.get('win_rate')}%｜賺賠比 {target.get('payoff_ratio')}:1｜夏普 {target.get('sharpe')}｜MDD {target.get('max_dd')}
 
 【可用經典理論靈感】：
 {lit_context}
 
-請結合上述經典金融理論，提出 **1 個具體的濾網優化條件**（可視需要於 `derived_features` 自創 1～2 個新特徵公式，並於 `pandas_expr` 中使用）。
+請結合上述經典金融理論，提出 **1 個具體的濾網優化條件**（可視需要於 `derived_features` 自創 1～2 個新特徵公式，並於 `pandas_expr` 中使用；5 年觸發筆數至少需達 {min_opt_trades} 筆）。
 可用基礎欄位：{avail_fields}
 【重要限制】：只能使用上方明確列出的欄位名稱（或你在 derived_features 內自行定義的新名稱），嚴禁使用 txo_vix、day、month、weekday 等未列出欄位。
 
@@ -1641,9 +1663,9 @@ def evolve_existing_production_strategy(
             use_day_open = is_fut and requires_day_open_entry(new_expr, derived_list)
             ret_col = (f"fwd_{hold_days}d_dayopen_pts" if use_day_open else f"fwd_{hold_days}d_pts") if is_fut else f"fwd_{hold_days}d_oc"
             sub = work_df[mask].dropna(subset=[ret_col]).copy()
-            if len(sub) < 40:
-                print(f"  ↳ [主力優化] 第 {attempt+1} 次樣本不足（{len(sub)} 筆 低於 40）：{new_expr}")
-                feedback_note = f"⚠️ 上一次條件 `{new_expr}` 僅觸發 {len(sub)} 筆（至少需 40 筆），請適度放寬門檻。"
+            if len(sub) < min_opt_trades:
+                print(f"  ↳ [主力優化] 第 {attempt+1} 次樣本不足（{len(sub)} 筆 低於 {min_opt_trades}）：{new_expr}")
+                feedback_note = f"⚠️ 上一次條件 `{new_expr}` 僅觸發 {len(sub)} 筆（至少需 {min_opt_trades} 筆），請適度放寬門檻。"
                 continue
 
             is_short = target.get("direction") == "放空"
@@ -1655,7 +1677,7 @@ def evolve_existing_production_strategy(
             try:
                 base_mask = safe_eval_condition(df, str(target.get("pandas_expr", "")))
                 base_sub = df[base_mask].dropna(subset=[ret_col]).copy()
-                if len(base_sub) >= 20:
+                if len(base_sub) >= 12:
                     if is_fut:
                         b_sl = (base_sub["atr3_pts"] * 0.7).clip(lower=80.0, upper=600.0)
                         b_net = calc_futures_trade_pnl(base_sub, hold_days, is_long=(not is_short), dyn_sl_series=b_sl, use_day_open=use_day_open, use_trailing=True)
@@ -1709,6 +1731,7 @@ def evolve_existing_production_strategy(
                 "sharpe": sharpe,
                 "passed": improved,
                 "tier": "passed" if improved else "review",
+                "engine_ver": "v2_no_lookahead",
                 "lesson": f"【每日主力屍檢優化】針對「{target.get('name')}」套用「{idea.get('opt_theory')}」濾網後，同基準夏普值由 {base_sharpe} 變化為 {sharpe}，賺賠比由 {base_payoff}:1 變化為 {payoff}:1。"
             }
         except Exception as e:
@@ -1869,7 +1892,7 @@ def run_daily():
     history["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     history["literature"] = past_literature
     save_history(history)
-    print(f"📖 [1/4 經典文獻] 完成研讀 {len(new_lit)} 則新經典量化文獻（累計 {len(past_literature)} 篇）")
+    print(f"📖 [1/4 經典文獻] 完成研讀 {len(new_lit)} 則新經典量化文獻（累計 {len(history['literature'])} 篇）")
     time.sleep(3)
 
     universe = get_stock_universe()
@@ -1877,7 +1900,7 @@ def run_daily():
     stock_res = None
     if not stock_df.empty:
         try:
-            stock_res = design_and_backtest_stock(stock_df, past_titles, past_literature, profile_text)
+            stock_res = design_and_backtest_stock(stock_df, past_titles, history["literature"], profile_text)
             if stock_res:
                 stock_res["date"] = today_str
                 past_experiments.append(stock_res)
@@ -1902,7 +1925,7 @@ def run_daily():
         ]:
             try:
                 res = design_and_backtest_futures(
-                    futures_df, past_titles, past_literature, profile_text,
+                    futures_df, past_titles, history["literature"], profile_text,
                     mode=mode, direction=direction, has_1m=has_1m
                 )
                 if res:
@@ -1923,12 +1946,17 @@ def run_daily():
                 print(f"⚠️ {label}實驗暫時跳過（API 忙碌或異常）：{e}")
             time.sleep(3)
 
-    prod_count = len([x for x in past_experiments if x.get("tier") == "production" and x.get("pandas_expr")])
+    eligible_prods = [
+        x for x in past_experiments
+        if x.get("tier") == "production"
+        and x.get("pandas_expr")
+        and x.get("engine_ver") not in ("v2_intraday_1m", "v2_special_chip")
+    ]
     base_opt_idx = len(past_experiments)
-    opt_targets = min(2, prod_count)
+    opt_targets = min(2, len(eligible_prods))
     for k in range(opt_targets):
         opt_res = evolve_existing_production_strategy(
-            stock_df, futures_df, past_experiments, past_literature, profile_text, today_str,
+            stock_df, futures_df, past_experiments, history["literature"], profile_text, today_str,
             target_idx=base_opt_idx + k
         )
         if opt_res:
@@ -1951,7 +1979,7 @@ def run_daily():
 
     if new_lit or stock_res or fut_swing_res or fut_short_long_res or fut_short_short_res:
         send_daily_report(
-            today_str, len(past_experiments), len(past_literature),
+            today_str, len(past_experiments), len(history["literature"]),
             new_lit, stock_res, fut_swing_res, fut_short_long_res, fut_short_short_res
         )
 
