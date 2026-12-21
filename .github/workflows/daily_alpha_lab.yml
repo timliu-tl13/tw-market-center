@@ -26,6 +26,7 @@ on:
           - intraday_breadth
           - intraday_eval
           - audit_upgrades
+          - red_black_test
       audit_keyword:
         description: '當選擇 audit 模式時，輸入要抽查的策略名稱關鍵字'
         required: false
@@ -88,6 +89,8 @@ jobs:
             python -u scripts/build_and_backtest_intraday_breadth.py --eval-only
           elif [ "${{ github.event.inputs.task_mode }}" = "audit_upgrades" ]; then
             python -u scripts/audit_and_test_upgrades.py
+          elif [ "${{ github.event.inputs.task_mode }}" = "red_black_test" ]; then
+            python -u scripts/test_intraday_red_black_k.py
           else
             python -u scripts/fetch_options_features.py
             python -u scripts/backtest_weight_breadth.py --update-only
