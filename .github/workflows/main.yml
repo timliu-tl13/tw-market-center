@@ -29,7 +29,7 @@ on:
           - intraday_0930
           - cron_0915
           - cron_0930
-
+          - stock_5m_backfill60
 permissions:
   contents: write
 
@@ -94,6 +94,10 @@ jobs:
           if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ]; then
             python -u scripts/fetch_options_features.py
             python -u scripts/build_and_backtest_intraday_breadth.py --sync-only
+          if [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ]; then
+             python -u scripts/collect_daily_stock_5m.py daily
+           elif [ "$MODE" = "stock_5m_backfill60" ]; then
+             python -u scripts/collect_daily_stock_5m.py backfill_60d
           fi
 
       - name: Morning Regime & Live Strategies Report (06:00 TW)
@@ -141,5 +145,7 @@ jobs:
           git add -f data/tx_1m_5y.parquet 2>/dev/null || true
           git add -f data/kbar5m/*.parquet 2>/dev/null || true
           git add -f data/intraday_breadth_features.parquet 2>/dev/null || true
+          git add -u data/stock_5m/ 2>/dev/null || true
+          git add -f data/stock_5m/daily/*.parquet data/stock_5m/monthly/*.parquet data/stock_5m/*.json 2>/dev/null || true
           git reset -- data/live_strategies_ledger.json data/live_7_strategies_ledger.json 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update market dashboard data" && git pull --rebase --autostash origin main && git push origin main)
