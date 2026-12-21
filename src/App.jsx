@@ -120,6 +120,12 @@ export default function App() {
   const getExpKey = (item) => `${item.family_id || ''}_${item.version || ''}_${item.name || ''}`;
   const isV2Verified = (item) => String(item?.engine_ver || '').startsWith('v2');
 
+  const isExpCandidate = (item) =>
+    !isExpProduction(item) &&
+    isV2Verified(item) &&
+    item.engine_ver !== 'v2_unverifiable' &&
+    (Boolean(item.passed) || item.tier === 'candidate');
+  
   const isExpProduction = (item) => {
     const k = getExpKey(item);
     if (Object.prototype.hasOwnProperty.call(customProdMap, k)) {
@@ -510,7 +516,7 @@ export default function App() {
       .filter((item) => {
         if (labCategory === 'PRODUCTION' && !isExpProduction(item)) return false;
         if (labCategory === 'EVOLUTION' && !item.family_id) return false;
-        if (labCategory === 'PASSED' && !((isV2Verified(item) && item.passed) || isExpProduction(item))) return false;
+        if (labCategory === 'PASSED' && !isExpCandidate(item)) return false;
         if (labCategory === 'STOCK' && item.type !== 'stock') return false;
         if (labCategory === 'FUT_SWING' && !(item.type === 'futures' && item.subtype === '台指期波段')) return false;
         if (labCategory === 'FUT_SHORT' && !(item.type === 'futures' && item.subtype !== '台指期波段')) return false;
@@ -2362,7 +2368,10 @@ export default function App() {
                 {(() => {
                   const exps = unlockedLabData.experiments || [];
                   const validPool = exps.filter((x) => (isV2Verified(x) && x.passed) || isExpProduction(x));
-                  const strictV2Pool = validPool.filter((x) => isV2Verified(x) && Number(x.trades || 0) >= 20 && x.engine_ver !== 'v2_special_chip');
+                  const candidatePool = exps.filter((x) => isExpCandidate(x));
+                  const strictV2Pool = exps.filter(
+                    (x) => (isExpProduction(x) || isExpCandidate(x)) && isV2Verified(x) && Number(x.trades || 0) >= 20 && x.engine_ver !== 'v2_special_chip'
+                  );
                   const bestSharpe = strictV2Pool.reduce((mx, x) => Math.max(mx, Number(x.sharpe ?? -99)), -99);
                   const bestPf = strictV2Pool.reduce((mx, x) => Math.max(mx, Number(x.profit_factor ?? 0)), 0);
                   return (
@@ -2395,7 +2404,7 @@ export default function App() {
                       { id: 'PRODUCTION', label: `🏆 正式定案主力 (${totalProductionCount})` },
                       { id: 'ALL', label: '全部策略' },
                       { id: 'EVOLUTION', label: '🧬 核心策略演進樹' },
-                      { id: 'PASSED', label: '✅ 無偷看達標池' },
+                      { id: 'PASSED', label: '🔍 潛力候補池（不含主力）' },
                       { id: 'STOCK', label: '📈 個股短線/籌碼' },
                       { id: 'FUT_SWING', label: '🌊 台指期波段' },
                       { id: 'FUT_SHORT', label: '⚡ 台指期短線/日內' },
