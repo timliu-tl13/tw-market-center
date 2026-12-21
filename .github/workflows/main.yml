@@ -4,7 +4,7 @@ on:
   schedule:
     # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋實盤精銳戰報
     - cron: '0 22 * * 0-4'
-    # 1. 早盤 09:05 (UTC 01:05) 備援排程：精準等待至 09:15:05 推播【I2b-B ＋ 打黑K】雙雷達
+    # 1. 早盤 09:05 (UTC 01:05) 備援排程：精準等待至 09:15:05 推播【I2b ＋ 打黑K】雙雷達
     - cron: '5 1 * * 1-5'
     # 2. 早盤 09:20 (UTC 01:20) 備援排程：精準等待至 09:30:05 推播【I5-C 開低翻紅多】雷達
     - cron: '20 1 * * 1-5'
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '執行模式 (all / live_only / spider_only / intraday / intraday_0930 / cron_0915 / cron_0930)'
+        description: '執行模式 (all / live_only / spider_only / intraday / intraday_0930 / cron_0915 / cron_0930 / stock_5m_backfill60)'
         required: true
         default: 'all'
         type: choice
@@ -30,6 +30,7 @@ on:
           - cron_0915
           - cron_0930
           - stock_5m_backfill60
+
 permissions:
   contents: write
 
@@ -49,7 +50,7 @@ jobs:
       - name: Install dependencies
         run: pip install requests pandas numpy urllib3 pyarrow fastparquet cryptography
 
-      - name: Intraday 09:15 Dual Radar (I2b-B + Black K)
+      - name: Intraday 09:15 Dual Radar (I2b + Black K)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -94,10 +95,11 @@ jobs:
           if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ]; then
             python -u scripts/fetch_options_features.py
             python -u scripts/build_and_backtest_intraday_breadth.py --sync-only
+          fi
           if [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ]; then
-             python -u scripts/collect_daily_stock_5m.py daily
-           elif [ "$MODE" = "stock_5m_backfill60" ]; then
-             python -u scripts/collect_daily_stock_5m.py backfill_60d
+            python -u scripts/collect_daily_stock_5m.py daily
+          elif [ "$MODE" = "stock_5m_backfill60" ]; then
+            python -u scripts/collect_daily_stock_5m.py backfill_60d
           fi
 
       - name: Morning Regime & Live Strategies Report (06:00 TW)
@@ -145,7 +147,8 @@ jobs:
           git add -f data/tx_1m_5y.parquet 2>/dev/null || true
           git add -f data/kbar5m/*.parquet 2>/dev/null || true
           git add -f data/intraday_breadth_features.parquet 2>/dev/null || true
-          git add -u data/stock_5m/ 2>/dev/null || true
-          git add -f data/stock_5m/daily/*.parquet data/stock_5m/monthly/*.parquet data/stock_5m/*.json 2>/dev/null || true
+          if [ -d data/stock_5m ]; then
+            git add -f -A data/stock_5m 2>/dev/null || true
+          fi
           git reset -- data/live_strategies_ledger.json data/live_7_strategies_ledger.json 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update market dashboard data" && git pull --rebase --autostash origin main && git push origin main)
