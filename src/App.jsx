@@ -480,19 +480,23 @@ export default function App() {
     if (streakHit) badges.push({ label: `📈投信連買 ${streakHit.days}日`, tone: 'amber' });
     if (freshHit) badges.push({ label: '🎯投信近60日首度進場', tone: 'rose' });
     if (target?.pin === 1 || breakoutHit) badges.push({ label: '🏆帶量突破多均線', tone: 'rose' });
-    if (target?.vin === 1 || volRedHit) badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });
+    if ((target?.vin === 1 || volRedHit) && Number(chg ?? 0) > 0) { badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });}
     if (shortHit) badges.push({ label: `⚡高券資比 ${fmtNum(shortHit.ratio, 1)}%`, tone: 'purple' });
 
     if ((target?.bs || 0) >= 4) {
       badges.push({ label: '⚠️極端惡化(4~5分防軋空)', tone: 'amber' });
     } else if ((target?.bs || 0) >= 1 && target?.isChipConcentrated) {
       badges.push({ label: `🛡️分點高度集中(${fmtNum(target.d1, 1)}%・防軋空)`, tone: 'amber' });
+    } else if ((target?.bs || 0) >= 1 && target?.hasNewsRisk) {
+      badges.push({ label: `🛡️籌碼惡化(${target.bs}分・觸發防雷禁空)`, tone: 'amber' });
     } else if (target?.isSurgeVolWeak) {
       badges.push({ label: `🔥爆量轉弱(${target.bs}分・量縮空首選)`, tone: 'rose' });
     } else if (target?.isBlackKPrime) {
       badges.push({ label: `▼打黑K首選 (${target.bs}分・量縮空)`, tone: 'emerald' });
-    } else if ((target?.bs || 0) >= 2 && target?.hasSingleChipData) {
+    } else if ((target?.bs || 0) >= 2 && target?.hasSingleChipData && Number(chg ?? 0) < -2.0) {
       badges.push({ label: `▽籌碼惡化 (${target.bs}分・已跌不追空)`, tone: 'emerald' });
+    } else if ((target?.bs || 0) >= 2 && target?.hasSingleChipData) {
+      badges.push({ label: `△籌碼惡化 (${target.bs}分・多空拉鋸勿硬空)`, tone: 'amber' });
     }
     if (target?.sd === 1) badges.push({ label: '籌碼發散', tone: 'emerald' });
     if (target?.sdt === 1) badges.push({ label: '當沖過熱', tone: 'emerald' });
