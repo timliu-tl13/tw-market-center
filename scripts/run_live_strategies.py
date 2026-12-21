@@ -295,7 +295,7 @@ def _calc_vol_from_daily_ohlc(ohlc_df):
 def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
     """
     1. 計算今日戰備用 day_atr3 與 day_park5（含 latest_date 收盤）；
-    2. 嚴格以 < latest_date 之波動率計算停損，並以 1 分 K 結算 latest_date 之 I2b(Parkinson) / I5-C(ATR3) 當沖紀錄。
+    2. 嚴格以 < latest_date 之波動率計算停損，並以 1 分 K 結算 latest_date 之 I2b(週三SKIP避險) / I5-C 當沖紀錄。
     """
     today_atr3, today_park5 = 350.0, 350.0
     intraday_settled_msgs = []
@@ -329,19 +329,25 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
         if row_sub.empty or len(tx_latest_1m) < 30:
             return today_atr3, today_park5, intraday_settled_msgs
 
-        # 結算 latest_date 當日交易時，嚴格只用 < latest_date 之波動率（零偷看）
         prev_ohlc = daily_ohlc[daily_ohlc["date"] < latest_date]
         settle_atr3, settle_park5 = _calc_vol_from_daily_ohlc(prev_ohlc) if not prev_ohlc.empty else (today_atr3, today_park5)
 
+        latest_wd = datetime.strptime(latest_date, "%Y-%m-%d").weekday()
         r = row_sub.iloc[-1].to_dict()
         existing_ids = {t.get("id") for t in ledger.get("closed_trades", [])}
+
+        i2b_price_hit = (float(r["tx_gap_pct"]) >= 0.15) and (float(r["s15_tsmc_ret"]) <= 0.0) and (float(r["s15_tech_bk"]) >= 0.65)
+        if i2b_price_hit and latest_wd == 2:
+            intraday_settled_msgs.append(
+                f"• [方案B週三避險略過] {latest_date} 雖達 I2b 價量條件，因逢週三週選結算 SKIP 休兵未進場"
+            )
 
         intraday_rules = [
             {
                 "strat_id": "I2b",
                 "strat_name": strat_cfg.get("I2b", {}).get("name", "⚡ 09:15 開高台積翻黑空 (Parkinson 1.5R)"),
                 "direction": "放空", "dir_code": "short",
-                "hit": (float(r["tx_gap_pct"]) >= 0.15) and (float(r["s15_tsmc_ret"]) <= 0.0) and (float(r["s15_tech_bk"]) >= 0.65),
+                "hit": (latest_wd != 2) and i2b_price_hit,
                 "entry_time": "09:16", "exit_time": "13:30",
                 "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5, "risk_pct": 0.010,
             },
@@ -604,14 +610,13 @@ def run_live_strategies():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     strat_cfg, strat_list = load_active_strategy_config()
     active_count = len(strat_list)
-    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳：單一來源驅動）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【正式上線策略庫（{active_count} 大精銳：單一來源＋方案B週三避險）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
     market_temp, target_exp_pct, temp_cmd_txt = get_today_temperature()
 
     dash_chip_date, s1_dash_candidates = extract_s1_candidates_from_dashboard()
-    # 廢除 S3/S4/S5 後，只需抓取持有中部位＋待命部位＋打黑K前15檔之日K，大幅節省 API 並提速
     target_codes = []
     for p in ledger["open_positions"]:
         if p.get("asset") == "stock" and p.get("code"):
@@ -647,11 +652,11 @@ def run_live_strategies():
     holding_msgs = []
     skipped_s1_msgs = []
 
-    # 步驟 0：以真實 1 分 K 結算前日 I2b (Parkinson) / I5-C (ATR3)，並取得今日戰備波動參數
+    # 步驟 0：以真實 1 分 K 結算前日 I2b (Parkinson＋週三避險) / I5-C (ATR3)，並取得今日戰備波動參數
     day_atr3, day_park5, intraday_settled_msgs = get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg)
     exited_today_msgs.extend(intraday_settled_msgs)
 
-    # 步驟 1：處理 pending_signals（自動過濾已廢除策略如 S3/S4/S5）
+    # 步驟 1：處理 pending_signals
     remaining_pending = []
     active_stock_codes = {p["code"] for p in ledger["open_positions"] if p["asset"] == "stock"}
     already_entered_ids = {p["id"] for p in ledger["open_positions"]} | {t["id"] for t in ledger["closed_trades"] if "id" in t}
@@ -841,7 +846,7 @@ def run_live_strategies():
 
     ledger["open_positions"] = still_open
 
-    # 步驟 3：掃描今日盤後最新數據 -> 只掃描正式上線之日線精銳（S1、S7、S8）
+    # 步驟 3：掃描今日盤後最新數據（S1、S7、S8）
     raw_candidates = []
 
     if "S1" in strat_cfg and s1_dash_candidates and (not dash_chip_date or dash_chip_date == latest_date):
@@ -929,8 +934,12 @@ def run_live_strategies():
     ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     save_ledger(ledger)
 
-    # 步驟 4：組裝 5 大精銳晨間戰報（I2b 採 Parkinson 5日波動停損）
+    # 步驟 4：組裝 5 大精銳晨間戰報（動態識別即將開盤日之星期：週二順風 / 週三SKIP休兵）
     is_monday = now_tw.weekday() == 0
+    today_tw_str = now_tw.strftime("%Y-%m-%d")
+    prep_dt = now_tw if (today_tw_str > latest_date and now_tw.weekday() < 5) else get_next_trading_day_approx(dt_latest)
+    prep_wd = prep_dt.weekday()
+
     i2b_sl = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
     i2b_tp = round(i2b_sl * 1.5, 0)
     i2b_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.010) // (i2b_sl * TMF_POINT_VALUE))))
@@ -938,8 +947,15 @@ def run_live_strategies():
     i5_sl = round(float(np.clip(day_atr3 * 0.60, 70.0, 900.0)), 0)
     i5_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.005) // (i5_sl * TMF_POINT_VALUE))))
 
+    if prep_wd == 2:
+        i2b_ready_line = f"• <b>[09:15 I2b 開高翻黑空｜週三結算避險]</b> 🛑 <b>今日方案B例行 SKIP 休兵 (0口)</b>｜避開週選結算 Gamma 釘住逆風（Parkinson5={day_park5:.0f}點）"
+    elif prep_wd == 1:
+        i2b_ready_line = f"• <b>[09:15 I2b 開高翻黑空｜🖤週二順風 AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ 建議 <b>{i2b_lots}口微台</b>｜停損 <b>{i2b_sl:.0f}點</b>｜停利 <b>{i2b_tp:.0f}點</b>（13:30平）"
+    else:
+        i2b_ready_line = f"• <b>[09:15 I2b 開高翻黑空｜AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ 建議 <b>{i2b_lots}口微台</b>｜停損 <b>{i2b_sl:.0f}點</b>｜停利 <b>{i2b_tp:.0f}點</b>（13:30平）"
+
     intraday_ready_lines = [
-        f"• <b>[09:15 I2b 開高翻黑空｜AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ 建議 <b>{i2b_lots}口微台</b>｜停損 <b>{i2b_sl:.0f}點</b>｜停利 <b>{i2b_tp:.0f}點</b>（13:30平）",
+        i2b_ready_line,
         f"• <b>[09:30 I5-C 開低翻紅多｜B 0.5%]</b> 日盤ATR3={day_atr3:.0f}點 ➔ 建議 <b>{i5_lots}口微台</b>｜停損 <b>{i5_sl:.0f}點</b>（<b>11:30準時平倉</b>）"
     ]
 
