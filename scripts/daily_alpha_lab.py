@@ -925,6 +925,9 @@ def build_futures_dataset(start_date, end_date):
             intra_df = _extract_clean_1m_intraday_features(m_df)
             if not intra_df.empty:
                 df = df.merge(intra_df, on="date", how="left")
+                for _ic in ("orb30_pts", "orb30_ret_pct", "intraday_0915_1330_pts"):
+                    if _ic in df.columns:
+                        df[_ic] = df[_ic].shift(-1)
                 valid_1m_cnt = int(df["intraday_0915_1330_pts"].notna().sum())
                 max_1m_d = str(intra_df["date"].max())
                 max_tx_d = str(df["date"].max())
