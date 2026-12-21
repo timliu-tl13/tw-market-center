@@ -2,22 +2,22 @@ name: Daily Market Command Center Update
 
 on:
   schedule:
-    # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋實盤精銳戰報
+    # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋7大精銳實盤戰報
     - cron: '0 22 * * 0-4'
-    # 1. 早盤 09:05 (UTC 01:05) 備援排程：精準等待至 09:15:05 推播【I2b ＋ 打黑K】雙雷達
+    # 1. 早盤 09:05 (UTC 01:05) 備援排程：精準等待至 09:15:05 推播【I2b ＋ S1 ＋ S2】雷達
     - cron: '5 1 * * 1-5'
-    # 2. 早盤 09:20 (UTC 01:20) 備援排程：精準等待至 09:30:05 推播【I5-C 開低翻紅多】雷達
+    # 2. 早盤 09:20 (UTC 01:20) 備援排程：精準等待至 09:30:05 推播【I6 ＋ I5-C】雙多頭雷達
     - cron: '20 1 * * 1-5'
     # 3. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日「全部」打黑K勝率
     - cron: '15 8 * * 1-5'
     # 4. 晚間 19:30 (UTC 11:30)：補抓最新分點明細與單月營收
     - cron: '30 11 * * 1-5'
-    # 5. 晚間 22:30 (UTC 14:30)：更新完整分點、選擇權與當日 1m/5m 快取，推播【晚間選股總表】
+    # 5. 晚間 22:30 (UTC 14:30)：更新分點、選擇權、全市場5m與主動式ETF持股，推播【晚間選股總表】
     - cron: '30 14 * * 1-5'
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '執行模式 (all / live_only / spider_only / intraday / intraday_0930 / cron_0915 / cron_0930 / stock_5m_backfill60)'
+        description: '執行模式 (all / live_only / spider_only / intraday / intraday_0930 / cron_0915 / cron_0930 / stock_5m_backfill60 / active_etf_sync)'
         required: true
         default: 'all'
         type: choice
@@ -30,6 +30,7 @@ on:
           - cron_0915
           - cron_0930
           - stock_5m_backfill60
+          - active_etf_sync
 
 permissions:
   contents: write
@@ -50,7 +51,7 @@ jobs:
       - name: Install dependencies
         run: pip install requests pandas numpy urllib3 pyarrow fastparquet cryptography
 
-      - name: Intraday 09:15 Dual Radar (I2b + Black K)
+      - name: Intraday 09:15 Radar (I2b + S1 + S2)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -63,7 +64,7 @@ jobs:
             python -u scripts/telegram_notify.py intraday
           fi
 
-      - name: Intraday 09:30 Radar (I5-C)
+      - name: Intraday 09:30 Dual Long Radar (I6 + I5-C)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
@@ -86,9 +87,11 @@ jobs:
             python -u scripts/fetch_cloud_chip_data.py
           fi
 
-      - name: Update TXO & Daily 1m/5m Intraday Caches (Night 22:30 & Morning 06:00)
+      - name: Update TXO, Intraday 1m/5m, Full-Market 5m & Active ETF Holdings
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
           SCHED="${{ github.event.schedule }}"
           MODE="${{ github.event.inputs.task_mode }}"
@@ -98,8 +101,11 @@ jobs:
           fi
           if [ "$SCHED" = "30 14 * * 1-5" ] || [ "$MODE" = "all" ]; then
             python -u scripts/collect_daily_stock_5m.py daily
+            python -u -c "import sys; sys.path.append('scripts'); import track_active_etf_holdings as t; t.send_telegram_text = lambda *a, **k: True; t.run_active_etf_pipeline(run_backtest=False)"
           elif [ "$MODE" = "stock_5m_backfill60" ]; then
             python -u scripts/collect_daily_stock_5m.py backfill_60d
+          elif [ "$MODE" = "active_etf_sync" ]; then
+            python -u scripts/track_active_etf_holdings.py daily_only
           fi
 
       - name: Morning Regime & Live Strategies Report (06:00 TW)
@@ -149,6 +155,9 @@ jobs:
           git add -f data/intraday_breadth_features.parquet 2>/dev/null || true
           if [ -d data/stock_5m ]; then
             git add -f -A data/stock_5m 2>/dev/null || true
+          fi
+          if [ -d data/active_etf ]; then
+            git add -f -A data/active_etf 2>/dev/null || true
           fi
           git reset -- data/live_strategies_ledger.json data/live_7_strategies_ledger.json 2>/dev/null || true
           git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update market dashboard data" && git pull --rebase --autostash origin main && git push origin main)
