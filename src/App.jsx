@@ -30,11 +30,11 @@ const isExcludedMegaCap = (code) => {
 
 // 保底預設目錄（實際執行時優先動態讀取 /strategy_registry.json 單一來源）
 const FALLBACK_LIVE_CATALOG = [
-  { id: 'I2b', name: '⚡ 09:15 開高台積翻黑空 (Parkinson 1.5R)', asset: '台指期(1m日內)', dir: '放空', hold: '09:16-13:30', sharpe: 1.38, tierTag: '🏆 3/3關・AA級(1.0%)' },
-  { id: 'I5',  name: '⚡ 09:30 開低電金翻紅多 (11:30快閃)',       asset: '台指期(1m日內)', dir: '做多', hold: '09:31-11:30', sharpe: 0.56, tierTag: '✅ 對沖・B級(0.5%)' },
-  { id: 'S7',  name: '⑦ 法人賣超正價差空 (TXO濾網)',              asset: '台指期(08:45日盤)', dir: '放空', hold: '1日', sharpe: 0.78, tierTag: '✅ AA/AAA級(1.0~1.5%)' },
-  { id: 'S8',  name: '⑧ 月結算日偏多順勢',                         asset: '台指期(08:45日盤)', dir: '做多', hold: '1日', sharpe: 0.84, tierTag: '✅ AA級(1.0%)' },
-  { id: 'S1',  name: '① 隔日打黑K v5.0 (盤中量縮空)',              asset: '個股量縮狙擊',     dir: '放空', hold: '1日', sharpe: 0.95, tierTag: '✅ B級(樣本外59.4%)' }
+  { id: 'I2b', name: '⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)', asset: '台指期(1m日內)', dir: '放空', hold: '09:16-13:30(週三休)', sharpe: 1.67, tierTag: '🏆 週三避險・AA級(1.0%)' },
+  { id: 'I5',  name: '⚡ 09:30 開低電金翻紅多 (11:30快閃)',           asset: '台指期(1m日內)', dir: '做多', hold: '09:31-11:30',         sharpe: 0.56, tierTag: '✅ 對沖・B級(0.5%)' },
+  { id: 'S7',  name: '⑦ 法人賣超正價差空 (TXO濾網)',                  asset: '台指期(08:45日盤)', dir: '放空', hold: '1日',              sharpe: 0.78, tierTag: '✅ AA/AAA級(1.0~1.5%)' },
+  { id: 'S8',  name: '⑧ 月結算日偏多順勢',                             asset: '台指期(08:45日盤)', dir: '做多', hold: '1日',              sharpe: 0.84, tierTag: '✅ AA級(1.0%)' },
+  { id: 'S1',  name: '① 隔日打黑K v5.0 (盤中量縮空)',                  asset: '個股量縮狙擊',     dir: '放空', hold: '1日',              sharpe: 0.95, tierTag: '✅ B級(樣本外59.4%)' }
 ];
 
 function b64ToBytes(b64) {
@@ -120,12 +120,6 @@ export default function App() {
   const getExpKey = (item) => `${item.family_id || ''}_${item.version || ''}_${item.name || ''}`;
   const isV2Verified = (item) => String(item?.engine_ver || '').startsWith('v2');
 
-  const isExpCandidate = (item) =>
-    !isExpProduction(item) &&
-    isV2Verified(item) &&
-    item.engine_ver !== 'v2_unverifiable' &&
-    (Boolean(item.passed) || item.tier === 'candidate');
-  
   const isExpProduction = (item) => {
     const k = getExpKey(item);
     if (Object.prototype.hasOwnProperty.call(customProdMap, k)) {
@@ -133,6 +127,12 @@ export default function App() {
     }
     return item.tier === 'production';
   };
+
+  const isExpCandidate = (item) =>
+    !isExpProduction(item) &&
+    isV2Verified(item) &&
+    item.engine_ver !== 'v2_unverifiable' &&
+    (Boolean(item.passed) || item.tier === 'candidate');
 
   const toggleExpProduction = (e, item) => {
     e.stopPropagation();
@@ -619,6 +619,7 @@ export default function App() {
   };
 
   const totalProductionCount = (unlockedLabData?.experiments || []).filter((x) => isExpProduction(x)).length;
+  const totalCandidateCount = (unlockedLabData?.experiments || []).filter((x) => isExpCandidate(x)).length;
   const recentClosedTrades = [...(unlockedLiveLedger?.closed_trades || [])].reverse().slice(0, 20);
 
   return (
@@ -2342,7 +2343,8 @@ export default function App() {
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
                       最後更新：{unlockedLabData.updated_at || '-'} ｜ 正式定案主力：
-                      <strong className="text-amber-300"> {totalProductionCount} 支</strong> ｜ 累計不重複實驗：
+                      <strong className="text-amber-300"> {totalProductionCount} 支</strong> ｜ 潛力候補：
+                      <strong className="text-emerald-300"> {totalCandidateCount} 組</strong> ｜ 累計不重複實驗：
                       <strong className="text-slate-200"> {(unlockedLabData.experiments || []).length} 組</strong> ｜ 經典論文筆記：
                       <strong className="text-slate-200"> {(unlockedLabData.literature || []).length} 篇</strong>
                     </p>
@@ -2367,10 +2369,14 @@ export default function App() {
 
                 {(() => {
                   const exps = unlockedLabData.experiments || [];
-                  const validPool = exps.filter((x) => (isV2Verified(x) && x.passed) || isExpProduction(x));
                   const candidatePool = exps.filter((x) => isExpCandidate(x));
                   const strictV2Pool = exps.filter(
-                    (x) => (isExpProduction(x) || isExpCandidate(x)) && isV2Verified(x) && Number(x.trades || 0) >= 20 && x.engine_ver !== 'v2_special_chip'
+                    (x) =>
+                      (isExpProduction(x) || isExpCandidate(x)) &&
+                      isV2Verified(x) &&
+                      Number(x.trades || 0) >= 20 &&
+                      x.engine_ver !== 'v2_special_chip' &&
+                      x.engine_ver !== 'v2_unverifiable'
                   );
                   const bestSharpe = strictV2Pool.reduce((mx, x) => Math.max(mx, Number(x.sharpe ?? -99)), -99);
                   const bestPf = strictV2Pool.reduce((mx, x) => Math.max(mx, Number(x.profit_factor ?? 0)), 0);
@@ -2381,8 +2387,8 @@ export default function App() {
                         <div className="text-2xl font-bold font-mono text-amber-400 mt-1">{totalProductionCount} 支</div>
                       </div>
                       <div className="bg-slate-900/90 border border-emerald-500/30 rounded-xl p-3.5">
-                        <div className="text-xs text-emerald-300">✅ 無偷看達標池（主力＋觀察）</div>
-                        <div className="text-2xl font-bold font-mono text-emerald-400 mt-1">{validPool.length} 組</div>
+                        <div className="text-xs text-emerald-300">🔍 潛力候補池（不含主力）</div>
+                        <div className="text-2xl font-bold font-mono text-emerald-400 mt-1">{candidatePool.length} 組</div>
                       </div>
                       <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-3.5">
                         <div className="text-xs text-sky-300">v2 無偷看最高夏普 / PF</div>
@@ -2402,9 +2408,9 @@ export default function App() {
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     {[
                       { id: 'PRODUCTION', label: `🏆 正式定案主力 (${totalProductionCount})` },
+                      { id: 'PASSED', label: `🔍 潛力候補池（不含主力） (${totalCandidateCount})` },
                       { id: 'ALL', label: '全部策略' },
                       { id: 'EVOLUTION', label: '🧬 核心策略演進樹' },
-                      { id: 'PASSED', label: '🔍 潛力候補池（不含主力）' },
                       { id: 'STOCK', label: '📈 個股短線/籌碼' },
                       { id: 'FUT_SWING', label: '🌊 台指期波段' },
                       { id: 'FUT_SHORT', label: '⚡ 台指期短線/日內' },
@@ -2497,6 +2503,8 @@ export default function App() {
                         const isStock = item.type === 'stock';
                         const isOpen = !!expandedCards[idx];
                         const isProd = isExpProduction(item);
+                        const isCand = isExpCandidate(item);
+                        const isUnverifiable = item.engine_ver === 'v2_unverifiable';
                         const hLabel = item.hold_label || `抱${item.hold_days || 1}日`;
                         const isV2 = isV2Verified(item);
                         return (
@@ -2505,7 +2513,7 @@ export default function App() {
                             className={`rounded-xl p-4 transition border ${
                               isProd
                                 ? 'bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/25 border-amber-500/50 shadow-lg shadow-amber-950/20'
-                                : isV2 && item.passed
+                                : isCand
                                 ? 'bg-slate-900/95 border-emerald-500/40'
                                 : 'bg-slate-900/95 border-slate-800'
                             }`}
@@ -2523,8 +2531,18 @@ export default function App() {
                                     </span>
                                   )}
                                   {isV2 && (
-                                    <span className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/40 text-[10px] font-mono font-bold">
-                                      {item.engine_ver === 'v2_intraday_1m' ? '✓ 1m逐棒認證' : item.engine_ver === 'v2_special_chip' ? '✓ 樣本外籌碼實測' : '✓ v2無偷看重測'}
+                                    <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                      isUnverifiable
+                                        ? 'bg-slate-800 text-slate-300 border-slate-600'
+                                        : 'bg-sky-500/20 text-sky-300 border-sky-400/40'
+                                    }`}>
+                                      {item.engine_ver === 'v2_intraday_1m'
+                                        ? '✓ 1m逐棒認證'
+                                        : item.engine_ver === 'v2_special_chip'
+                                        ? '✓ 樣本外籌碼實測'
+                                        : isUnverifiable
+                                        ? '📦 缺5年分點封存'
+                                        : '✓ v2無偷看重測'}
                                     </span>
                                   )}
                                   <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
@@ -2557,9 +2575,17 @@ export default function App() {
                                   </button>
 
                                   {!isProd && (
-                                    isV2 && item.passed ? (
+                                    isCand ? (
                                       <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold">
-                                        ✅ 無偷看達標觀察
+                                        🔍 潛力候補
+                                      </span>
+                                    ) : isUnverifiable ? (
+                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300/80 border border-amber-500/30 text-[11px]">
+                                        📦 封存備查
+                                      </span>
+                                    ) : item.tier === 'review' ? (
+                                      <span className="px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-500/30 text-[11px]">
+                                        🧪 待優化
                                       </span>
                                     ) : (
                                       <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[11px]">
