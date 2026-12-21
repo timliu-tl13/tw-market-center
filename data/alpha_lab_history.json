@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-21 23:39",
+  "updated_at": "2026-12-22 00:05",
   "experiments": [
     {
       "type": "stock",
@@ -38,26 +38,26 @@
       "hypothesis": "外資與投信同步買超且站穩月線，籌碼集中易形成中期波段推升。",
       "condition_desc": "外資買超>40億、投信買超>5億、漲幅>0.1%且月線乖離介於0%至3%。",
       "pandas_expr": "(foreign_yi > 40) & (trust_yi > 5) & (ret_1d > 0.1) & (bias_ma20 >= 0) & (bias_ma20 <= 3.0)",
-      "trades": 106,
-      "win_rate": 55.7,
-      "avg_pts": 44.5,
+      "trades": 76,
+      "win_rate": 52.6,
+      "avg_pts": 26.4,
       "total_pts": 4721,
-      "passed": true,
+      "passed": false,
       "lesson": "雙法人籌碼合流且站穩月線，展現高勝率與大波段獲利的順勢操作優勢。",
       "date": "2026-12-13",
       "years": 5,
       "payoff_ratio": 1.14,
       "max_dd": 1734,
       "worst_trade": -606,
-      "profit_factor": 1.43,
+      "profit_factor": 1.12,
       "sharpe": 0.52,
-      "tier": "candidate",
+      "tier": "review",
       "score": 3,
-      "tier_label": "🔍 潛力候補（無偷看 PF 1.43 / 夏普 0.52）",
-      "avg_ret": 44.5,
+      "tier_label": "🧪 待優化（實盤不疊倉五關未過・隨機檢定 p=0.5257）",
+      "avg_ret": 26.4,
       "engine_ver": "v2_no_lookahead",
       "recalibrated_at": "2026-12-21",
-      "delta_note": "無偷看重測校正：夏普 2.03 ➔ 0.52｜PF 4.77 ➔ 1.43｜均 +44.5點"
+      "delta_note": "五關檢驗揭露原106筆含3日疊倉效應；實盤不疊倉76筆 R-PF 1.12，Parkinson+MA60調校版最高過3/5關(去Top4 PF=0.98, p=0.1798)，暫不升格。"
     },
     {
       "type": "stock",
@@ -866,8 +866,8 @@
       "passed": true,
       "tier": "production",
       "score": 2,
-      "tier_label": "✅ AA級（1.0%風險；VIX上升升為AAA 1.5%）",
-      "delta_note": "無偷看重測校正：夏普 1.65 ➔ 0.77｜PF 3.5 ➔ 1.82｜均 +96.5點",
+      "tier_label": "🟡 3/5關降倉主力（B級0.5% / VIX恐慌AA級1.0%）",
+      "delta_note": "五關檢定 p=0.0186 具選時顯著性，常態風險由1.0%調降至0.5%將 MC95 回撤壓回 ~6.1%",
       "lesson": "5年實測 107 次，勝率 55.1%、賺賠比 2.85:1、均賺 +142.8點、PF 3.5、夏普 1.65、MDD -1490點。",
       "avg_pts": 96.5,
       "total_pts": 7236,
@@ -2359,11 +2359,11 @@
       "passed": true,
       "tier": "production",
       "score": 5,
-      "tier_label": "🏆 AA級主攻（3/3關滿分通過・1.0%風險）",
+      "tier_label": "🏆 5/5關認證主力（AA級 1.0%風險・p=0.0044）",
       "engine_ver": "v2_intraday_1m",
       "recalibrated_at": "2026-12-20",
       "lesson": "【3年1分K實盤級壓力認證】2023-12-06~2026-12-18 共觸發 96 次，勝率 55.2%、均賺 +64.2 點、等風險 R-PF 1.69、R-夏普 1.22、MDD -3.3R（100萬淨值模擬累計 +139,914 元）。",
-      "delta_note": "Parkinson5停損＋方案B週三結算休兵：79筆｜勝率60.8%｜R-PF 2.31｜R-夏普1.67｜+21.9R"
+      "delta_note": "自營商五關三重蒙地卡羅 5/5 全過關：OOS-PF 4.38｜雙倍成本PF 2.06｜隨機置換 p=0.0044｜MC95 MDD -5.25%"
     },
     {
       "date": "2026-12-20",
@@ -2394,13 +2394,14 @@
       "max_dd": 1002,
       "profit_factor": 1.37,
       "sharpe": 0.56,
-      "passed": true,
-      "tier": "production",
+      "passed": false,
+      "tier": "rejected",
       "score": 4,
-      "tier_label": "✅ B級多方對沖（與I2b重疊0日・0.5%風險）",
+      "tier_label": "❌ 已退役（五關僅過 2/5：去Top3後PF=1.01、隨機置換 p=0.1358）",
       "engine_ver": "v2_intraday_1m",
       "recalibrated_at": "2026-12-20",
-      "lesson": "【3年1分K實盤級壓力認證】2023-12-06~2026-12-18 共觸發 60 次，勝率 55.0%、均賺 +44.7 點、等風險 R-PF 1.37、R-夏普 0.56、MDD -4.04R（100萬淨值模擬累計 +59,676 元）。"
+      "lesson": "【3年1分K實盤級壓力認證】2023-12-06~2026-12-18 共觸發 60 次，勝率 55.0%、均賺 +44.7 點、等風險 R-PF 1.37、R-夏普 0.56、MDD -4.04R（100萬淨值模擬累計 +59,676 元）。",
+      "delta_note": "五關三重蒙地卡羅淘汰：獲利高度依賴前3筆極端值，09:30時段交由 5/5 過關之 I6 接棒"
     },
     {
       "date": "2026-12-21",
@@ -2471,7 +2472,7 @@
       "passed": true,
       "tier": "production",
       "score": 5,
-      "tier_label": "🔥 B級（3年1m無偷看 R-PF 2.53・跨年正貢獻）",
+      "tier_label": "🏆 5/5關認證主力（A級 0.75%風險・p=0.0212）",
       "engine_ver": "v2_intraday_1m",
       "recalibrated_at": "2026-12-21",
       "lesson": "避開09:15拉積假突破陷阱，待09:30確認中大型電子同步擴散再順勢進場，搭配1.5R箱型鎖利顯著優於裸抱。"
