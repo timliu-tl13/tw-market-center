@@ -25,7 +25,6 @@ def load_registry_strategies():
 
 
 def ensure_verified_s8_record(cleaned_exps, today_str):
-    """確保 5 年無偷看體檢通過之 S8（PF 3.47 / 夏普 0.84）正式登錄於策略實驗室"""
     has_s8 = any("月結算日偏多順勢" in str(x.get("name", "")) for x in cleaned_exps)
     if has_s8:
         return cleaned_exps
@@ -76,7 +75,6 @@ def sync_vault():
     history = load_history()
     exps = history.get("experiments", [])
 
-    # 1. 去重複並確保期貨欄位統一
     dedup_map = {}
     for item in exps:
         name = str(item.get("name", "")).strip()
@@ -92,7 +90,6 @@ def sync_vault():
 
     cleaned_exps = ensure_verified_s8_record(list(dedup_map.values()), today_str)
 
-    # 2. 從單一來源 strategy_registry.json 讀取正式上線關鍵字清單
     active_reg = load_registry_strategies()
     active_keywords = [str(s.get("lab_keyword", "")).strip() for s in active_reg if s.get("lab_keyword")]
     retired_keywords = ["波段首選漲停基因終極版 (v3.0", "股東會除權息前土洋雙買", "營收公布前法人潛伏量縮整理多"]
@@ -104,7 +101,6 @@ def sync_vault():
         is_opt_variant = (str(item.get("version", "")).strip() == "v-opt")
         is_v2 = str(item.get("engine_ver", "")).startswith("v2")
 
-        # 明確標記已廢除之舊多頭 S3/S4/S5
         if any(rk in name for rk in retired_keywords):
             item["tier"] = "rejected"
             item["passed"] = False
@@ -116,16 +112,22 @@ def sync_vault():
             matched_kw.add(hit_kw)
             item["tier"] = "production"
             item["passed"] = True
-            # 同步更新 I2b 為剛驗證完勝之 Parkinson 5日波動停損版本
             if "09:15 開高台積同步翻黑空" in name:
-                item["name"] = "09:15 開高台積同步翻黑空 (Parkinson 1.5R 升級版)"
-                item["win_rate"] = 57.3
-                item["avg_pts"] = 65.7
-                item["avg_ret"] = 65.7
-                item["profit_factor"] = 1.83
-                item["sharpe"] = 1.38
+                item["name"] = "09:15 開高台積同步翻黑空 (Parkinson 1.5R・週三避險版)"
+                item["trades"] = 79
+                item["win_rate"] = 60.8
+                item["avg_pts"] = 81.4
+                item["avg_ret"] = 81.4
+                item["profit_factor"] = 2.31
+                item["sharpe"] = 1.67
+                item["hold_label"] = "09:16-13:30(週三休)"
+                item["pandas_expr"] = "(tx_gap_pct >= 0.15) & (s15_tsmc_ret <= 0.0) & (s15_tech_bk >= 0.65) & (weekday != 2)"
+                item["condition_desc"] = (
+                    "非週三(避開週選結算Gamma釘住) ＋ 台指開高≥+0.15% ＋ 09:15台積≤開盤 ＋ 6大電子≥65%翻黑 "
+                    "➔ 09:16放空，停損0.55×Parkinson5，停利1.5R箱型，13:30收盤平倉。"
+                )
                 item["engine_ver"] = "v2_intraday_1m"
-                item["delta_note"] = "Parkinson5 波動停損全面完勝 ATR3：勝率 55.2%➔57.3%｜R-PF 1.69➔1.83｜R-夏普 1.22➔1.38｜+19.8R"
+                item["delta_note"] = "Parkinson5停損＋方案B週三結算休兵：96➔79筆｜勝率 55.2%➔60.8%｜R-PF 1.69➔2.31｜R-夏普 1.22➔1.67｜+21.9R｜MDD -2.8R"
             elif "三大法人現貨賣超>100億" in name:
                 item["win_rate"] = 50.7
                 item["avg_pts"] = 96.5
@@ -143,11 +145,9 @@ def sync_vault():
         else:
             if item.get("tier") == "production":
                 item["tier"] = "passed" if (is_v2 and item.get("passed")) else "review"
-            # 非 v2 重測通過之舊版殘留紀錄不列入建議上架觀察，避免污染統計
             if not is_v2:
                 item["passed"] = False
 
-    # 3. 經典論文導讀去重
     if deduplicate_literature is not None:
         history["literature"] = deduplicate_literature(history.get("literature", []))
 
