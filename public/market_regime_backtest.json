@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-21 06:31",
+  "updated_at": "2026-12-22 06:28",
   "scale": "0-100",
   "weights": {
     "1_taiex_trend": 10,
@@ -13,67 +13,67 @@
   },
   "ic_stats": {
     "1_taiex_trend": {
-      "ic_5d": 0.0185,
-      "ic_20d": 0.0384,
-      "combined_ic": 0.0304,
+      "ic_5d": 0.0174,
+      "ic_20d": 0.0386,
+      "combined_ic": 0.0301,
       "edge_20d_pct": 0.7
     },
     "2_tpex_trend": {
       "ic_5d": -0.0095,
-      "ic_20d": -0.023,
-      "combined_ic": -0.0176,
+      "ic_20d": -0.0226,
+      "combined_ic": -0.0174,
       "edge_20d_pct": -0.66
     },
     "3_us_tech_sox_ixic": {
       "ic_5d": 0.1094,
-      "ic_20d": 0.0784,
-      "combined_ic": 0.0908,
+      "ic_20d": 0.0788,
+      "combined_ic": 0.091,
       "edge_20d_pct": 1.09
     },
     "4_market_breadth": {
-      "ic_5d": -0.0213,
-      "ic_20d": -0.1201,
-      "combined_ic": -0.0806,
-      "edge_20d_pct": -1.47
+      "ic_5d": -0.0214,
+      "ic_20d": -0.1155,
+      "combined_ic": -0.0779,
+      "edge_20d_pct": -1.42
     },
     "5_volume_price_health": {
       "ic_5d": 0.0063,
-      "ic_20d": 0.0343,
-      "combined_ic": 0.0231,
+      "ic_20d": 0.0349,
+      "combined_ic": 0.0235,
       "edge_20d_pct": -0.84
     },
     "6_spot_inst": {
-      "ic_5d": 0.0561,
-      "ic_20d": 0.0113,
-      "combined_ic": 0.0292,
+      "ic_5d": 0.0555,
+      "ic_20d": 0.0112,
+      "combined_ic": 0.0289,
       "edge_20d_pct": -0.17
     },
     "7_futures_oi_basis": {
-      "ic_5d": 0.0352,
-      "ic_20d": 0.1749,
-      "combined_ic": 0.119,
+      "ic_5d": 0.0351,
+      "ic_20d": 0.1746,
+      "combined_ic": 0.1188,
       "edge_20d_pct": 2.59
     },
     "8_option_pc_margin": {
       "ic_5d": 0.0242,
-      "ic_20d": 0.0244,
-      "combined_ic": 0.0243,
+      "ic_20d": 0.0249,
+      "combined_ic": 0.0246,
       "edge_20d_pct": 0.14
     }
   },
   "latest": {
-    "date": "2026-12-18",
-    "temperature": 40,
+    "date": "2026-12-21",
+    "temperature": 54,
     "max_temperature": 100,
-    "label": "31~45分｜🟠偏弱警戒",
-    "target_exposure_pct": 0,
-    "action_cmd": "🟠 偏弱警戒（降倉觀望、輕倉短空）",
-    "f_oi_net": -104631,
-    "pc_ratio": 56.12,
+    "label": "46~65分｜⚪中性震盪",
+    "target_exposure_pct": 50,
+    "action_cmd": "⚪ 中性震盪（多空雙向、嚴控筆數）",
+    "f_oi_net": -107488,
+    "pc_ratio": 56.04,
     "txo": {
-      "txo_vix": 37.52,
-      "txo_vix_chg": -0.06,
-      "txo_pc_bias20": -0.76
+      "txo_vix": 36.73,
+      "txo_vix_chg": -0.79,
+      "txo_pc_bias20": -2.1
     },
     "weights": {
       "1_taiex_trend": 10,
@@ -87,61 +87,61 @@
     },
     "ic_stats": {
       "1_taiex_trend": {
-        "ic_5d": 0.0185,
-        "ic_20d": 0.0384,
-        "combined_ic": 0.0304,
+        "ic_5d": 0.0174,
+        "ic_20d": 0.0386,
+        "combined_ic": 0.0301,
         "edge_20d_pct": 0.7
       },
       "2_tpex_trend": {
         "ic_5d": -0.0095,
-        "ic_20d": -0.023,
-        "combined_ic": -0.0176,
+        "ic_20d": -0.0226,
+        "combined_ic": -0.0174,
         "edge_20d_pct": -0.66
       },
       "3_us_tech_sox_ixic": {
         "ic_5d": 0.1094,
-        "ic_20d": 0.0784,
-        "combined_ic": 0.0908,
+        "ic_20d": 0.0788,
+        "combined_ic": 0.091,
         "edge_20d_pct": 1.09
       },
       "4_market_breadth": {
-        "ic_5d": -0.0213,
-        "ic_20d": -0.1201,
-        "combined_ic": -0.0806,
-        "edge_20d_pct": -1.47
+        "ic_5d": -0.0214,
+        "ic_20d": -0.1155,
+        "combined_ic": -0.0779,
+        "edge_20d_pct": -1.42
       },
       "5_volume_price_health": {
         "ic_5d": 0.0063,
-        "ic_20d": 0.0343,
-        "combined_ic": 0.0231,
+        "ic_20d": 0.0349,
+        "combined_ic": 0.0235,
         "edge_20d_pct": -0.84
       },
       "6_spot_inst": {
-        "ic_5d": 0.0561,
-        "ic_20d": 0.0113,
-        "combined_ic": 0.0292,
+        "ic_5d": 0.0555,
+        "ic_20d": 0.0112,
+        "combined_ic": 0.0289,
         "edge_20d_pct": -0.17
       },
       "7_futures_oi_basis": {
-        "ic_5d": 0.0352,
-        "ic_20d": 0.1749,
-        "combined_ic": 0.119,
+        "ic_5d": 0.0351,
+        "ic_20d": 0.1746,
+        "combined_ic": 0.1188,
         "edge_20d_pct": 2.59
       },
       "8_option_pc_margin": {
         "ic_5d": 0.0242,
-        "ic_20d": 0.0244,
-        "combined_ic": 0.0243,
+        "ic_20d": 0.0249,
+        "combined_ic": 0.0246,
         "edge_20d_pct": 0.14
       }
     },
     "breakdown_pts": {
-      "1_taiex_trend": 0.0,
+      "1_taiex_trend": 5.0,
       "2_tpex_trend": 2.0,
       "3_us_tech_sox_ixic": 24.0,
-      "4_market_breadth": 0.0,
+      "4_market_breadth": 4.0,
       "5_volume_price_health": 9.0,
-      "6_spot_inst": 5.0,
+      "6_spot_inst": 10.0,
       "7_futures_oi_basis": 0.0,
       "8_option_pc_margin": 0.0
     }
@@ -164,14 +164,14 @@
       "regime": "66~80分｜🟡偏多輪動",
       "exposure_range": "+120%",
       "target_exposure_pct": 120,
-      "days": 244,
-      "win_rate_5d": 58.2,
-      "avg_ret_5d": 0.52,
-      "win_rate_20d": 66.8,
-      "avg_ret_20d": 2.06,
-      "oos_days": 85,
-      "oos_win_rate_20d": 85.9,
-      "oos_avg_ret_20d": 5.44
+      "days": 242,
+      "win_rate_5d": 58.3,
+      "avg_ret_5d": 0.53,
+      "win_rate_20d": 67.4,
+      "avg_ret_20d": 2.1,
+      "oos_days": 84,
+      "oos_win_rate_20d": 85.7,
+      "oos_avg_ret_20d": 5.5
     },
     {
       "regime": "46~65分｜⚪中性震盪",
@@ -181,7 +181,7 @@
       "win_rate_5d": 57.8,
       "avg_ret_5d": 0.39,
       "win_rate_20d": 62.5,
-      "avg_ret_20d": 1.7,
+      "avg_ret_20d": 1.69,
       "oos_days": 124,
       "oos_win_rate_20d": 82.3,
       "oos_avg_ret_20d": 3.74
@@ -190,11 +190,11 @@
       "regime": "31~45分｜🟠偏弱警戒",
       "exposure_range": "+0%",
       "target_exposure_pct": 0,
-      "days": 190,
-      "win_rate_5d": 52.6,
-      "avg_ret_5d": 0.25,
-      "win_rate_20d": 61.1,
-      "avg_ret_20d": 1.69,
+      "days": 191,
+      "win_rate_5d": 52.9,
+      "avg_ret_5d": 0.26,
+      "win_rate_20d": 60.7,
+      "avg_ret_20d": 1.68,
       "oos_days": 53,
       "oos_win_rate_20d": 75.5,
       "oos_avg_ret_20d": 3.79
@@ -203,14 +203,14 @@
       "regime": "11~30分｜🔴悲觀偏空",
       "exposure_range": "-80%",
       "target_exposure_pct": -80,
-      "days": 151,
-      "win_rate_5d": 51.0,
-      "avg_ret_5d": -0.51,
-      "win_rate_20d": 53.6,
-      "avg_ret_20d": -0.52,
-      "oos_days": 45,
-      "oos_win_rate_20d": 62.2,
-      "oos_avg_ret_20d": -0.4
+      "days": 152,
+      "win_rate_5d": 51.3,
+      "avg_ret_5d": -0.43,
+      "win_rate_20d": 53.9,
+      "avg_ret_20d": -0.47,
+      "oos_days": 46,
+      "oos_win_rate_20d": 63.0,
+      "oos_avg_ret_20d": -0.23
     },
     {
       "regime": "0~10分｜🟣過度悲觀(醞釀反彈)",
