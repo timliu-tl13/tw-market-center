@@ -1,25 +1,25 @@
 {
-  "version": "2.0",
+  "version": "2.1",
   "updated_at": "2026-12-21",
   "account_equity": 1000000,
   "base_risk_pct": 0.015,
   "strategies": [
     {
       "id": "I2b",
-      "name": "⚡ 09:15 開高台積翻黑空 (Parkinson 1.5R)",
+      "name": "⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)",
       "lab_keyword": "09:15 開高台積同步翻黑空",
       "asset": "台指期(1m日內)",
       "asset_type": "futures",
       "direction": "放空",
-      "hold_label": "09:16-13:30",
+      "hold_label": "09:16-13:30(週三休)",
       "hold_days": 0,
       "tier": "AA",
-      "tier_tag": "🏆 3/3關・AA級(1.0%)",
+      "tier_tag": "🏆 週三避險・AA級(1.0%)",
       "risk_pct": 0.010,
       "risk_mult": 0.67,
       "priority": 1.45,
-      "bench_sharpe": 1.38,
-      "bench_pf": 1.83,
+      "bench_sharpe": 1.67,
+      "bench_pf": 2.31,
       "active": true
     },
     {
