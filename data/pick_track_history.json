@@ -8,12 +8,12 @@
       "n": "智邦",
       "signal_p": 1655.0,
       "entry_p": 1620.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": -2.41,
       "t3_ret": -2.41,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -23,12 +23,12 @@
       "n": "健策",
       "signal_p": 5025.0,
       "entry_p": 4990.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": -4.06,
       "t3_ret": -4.06,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -38,12 +38,12 @@
       "n": "穩懋",
       "signal_p": 506.0,
       "entry_p": 494.5,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 1.06,
       "t3_ret": 1.06,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -53,12 +53,12 @@
       "n": "啟碁",
       "signal_p": 204.5,
       "entry_p": 203.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 3.94,
       "t3_ret": 3.94,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -68,12 +68,12 @@
       "n": "研華",
       "signal_p": 676.0,
       "entry_p": 665.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": -1.0,
       "t3_ret": -1.0,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -83,12 +83,12 @@
       "n": "世芯-KY",
       "signal_p": 4040.0,
       "entry_p": 3965.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 2.9,
       "t3_ret": 2.9,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -98,12 +98,12 @@
       "n": "華航",
       "signal_p": 22.2,
       "entry_p": 21.8,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": -1.63,
       "t3_ret": -1.63,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -113,12 +113,12 @@
       "n": "盟立",
       "signal_p": 155.5,
       "entry_p": 155.5,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": -0.57,
       "t3_ret": -0.57,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -128,12 +128,12 @@
       "n": "致茂",
       "signal_p": 991.0,
       "entry_p": 981.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 3.83,
       "t3_ret": 3.83,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -143,12 +143,12 @@
       "n": "雙鴻",
       "signal_p": 808.0,
       "entry_p": 780.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 1.67,
       "t3_ret": 1.67,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -158,12 +158,12 @@
       "n": "金像電",
       "signal_p": 640.0,
       "entry_p": 630.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 0.86,
       "t3_ret": 0.86,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -173,12 +173,12 @@
       "n": "玉晶光",
       "signal_p": 622.0,
       "entry_p": 610.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": -1.56,
       "t3_ret": -1.56,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -188,12 +188,12 @@
       "n": "欣興",
       "signal_p": 605.0,
       "entry_p": 599.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 5.59,
       "t3_ret": 5.59,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -203,12 +203,12 @@
       "n": "貿聯-KY",
       "signal_p": 1315.0,
       "entry_p": 1285.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 4.03,
       "t3_ret": 4.03,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -218,12 +218,12 @@
       "n": "長榮航",
       "signal_p": 44.85,
       "entry_p": 43.55,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 0.21,
       "t3_ret": 0.21,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-14",
@@ -233,12 +233,12 @@
       "n": "愛普*",
       "signal_p": 430.0,
       "entry_p": 422.0,
-      "days_elapsed": 16,
+      "days_elapsed": 17,
       "t1_ret": 2.59,
       "t3_ret": 2.59,
       "t1_date": "2026-12-15",
       "t3_date": "2026-12-15",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -248,12 +248,12 @@
       "n": "智邦",
       "signal_p": 1585.0,
       "entry_p": 1560.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 8.72,
       "t3_ret": 17.06,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -263,12 +263,12 @@
       "n": "健策",
       "signal_p": 4800.0,
       "entry_p": 4745.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 5.23,
       "t3_ret": 15.77,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -278,12 +278,12 @@
       "n": "啟碁",
       "signal_p": 211.5,
       "entry_p": 210.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 10.46,
       "t3_ret": 21.42,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -293,12 +293,12 @@
       "n": "世芯-KY",
       "signal_p": 4090.0,
       "entry_p": 4065.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 10.33,
       "t3_ret": 9.96,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -308,12 +308,12 @@
       "n": "新代",
       "signal_p": 1335.0,
       "entry_p": 1350.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 4.56,
       "t3_ret": 11.97,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -323,12 +323,12 @@
       "n": "研華",
       "signal_p": 660.0,
       "entry_p": 651.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 5.28,
       "t3_ret": 8.2,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -338,12 +338,12 @@
       "n": "創意",
       "signal_p": 6005.0,
       "entry_p": 6000.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 9.83,
       "t3_ret": 14.67,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -353,12 +353,12 @@
       "n": "所羅門",
       "signal_p": 98.7,
       "entry_p": 99.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": -0.65,
       "t3_ret": 6.32,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -368,12 +368,12 @@
       "n": "正達",
       "signal_p": 64.6,
       "entry_p": 66.2,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 5.34,
       "t3_ret": 4.73,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -383,12 +383,12 @@
       "n": "漢達",
       "signal_p": 93.5,
       "entry_p": 92.6,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 1.15,
       "t3_ret": -8.03,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -398,12 +398,12 @@
       "n": "驊宏資",
       "signal_p": 48.65,
       "entry_p": 48.3,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": 3.89,
       "t3_ret": 0.68,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -413,12 +413,12 @@
       "n": "華城",
       "signal_p": 483.0,
       "entry_p": 478.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": -11.34,
       "t3_ret": -22.43,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -428,12 +428,12 @@
       "n": "國巨*",
       "signal_p": 330.0,
       "entry_p": 321.5,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": -4.92,
       "t3_ret": -9.43,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -443,12 +443,12 @@
       "n": "資通",
       "signal_p": 91.9,
       "entry_p": 97.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": -4.37,
       "t3_ret": -2.52,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -458,12 +458,12 @@
       "n": "長榮鋼",
       "signal_p": 70.0,
       "entry_p": 69.9,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": -3.25,
       "t3_ret": -8.98,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-15",
@@ -473,12 +473,12 @@
       "n": "緯穎",
       "signal_p": 1370.0,
       "entry_p": 1380.0,
-      "days_elapsed": 11,
+      "days_elapsed": 12,
       "t1_ret": -9.31,
       "t3_ret": -13.66,
       "t1_date": "2026-12-16",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -488,12 +488,12 @@
       "n": "智邦",
       "signal_p": 1700.0,
       "entry_p": 1750.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 4.32,
       "t3_ret": 4.32,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -503,12 +503,12 @@
       "n": "創見",
       "signal_p": 240.5,
       "entry_p": 254.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 3.88,
       "t3_ret": 3.88,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -518,12 +518,12 @@
       "n": "啟碁",
       "signal_p": 232.5,
       "entry_p": 246.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 3.61,
       "t3_ret": 3.61,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -533,12 +533,12 @@
       "n": "緯穎",
       "signal_p": 1505.0,
       "entry_p": 1545.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 1.04,
       "t3_ret": 1.04,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -548,12 +548,12 @@
       "n": "威剛",
       "signal_p": 290.5,
       "entry_p": 305.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 2.37,
       "t3_ret": 2.37,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -563,12 +563,12 @@
       "n": "宏碁",
       "signal_p": 28.3,
       "entry_p": 28.3,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": -0.78,
       "t3_ret": -0.78,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -578,12 +578,12 @@
       "n": "世芯-KY",
       "signal_p": 4495.0,
       "entry_p": 4715.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": -5.23,
       "t3_ret": -5.23,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -593,12 +593,12 @@
       "n": "文曄",
       "signal_p": 177.5,
       "entry_p": 178.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 4.24,
       "t3_ret": 4.24,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -608,12 +608,12 @@
       "n": "智伸科",
       "signal_p": 119.5,
       "entry_p": 122.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": -3.94,
       "t3_ret": -3.94,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -623,12 +623,12 @@
       "n": "豐興",
       "signal_p": 60.4,
       "entry_p": 59.8,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 1.42,
       "t3_ret": 1.42,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -638,12 +638,12 @@
       "n": "遠東新",
       "signal_p": 25.3,
       "entry_p": 25.35,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 0.34,
       "t3_ret": 0.34,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -653,12 +653,12 @@
       "n": "尖點",
       "signal_p": 212.5,
       "entry_p": 222.0,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": -4.3,
       "t3_ret": -4.3,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -668,12 +668,12 @@
       "n": "義隆",
       "signal_p": 106.0,
       "entry_p": 106.5,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": -1.19,
       "t3_ret": -1.19,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -683,12 +683,12 @@
       "n": "泰鼎-KY",
       "signal_p": 32.75,
       "entry_p": 33.85,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": -3.94,
       "t3_ret": -3.94,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -698,12 +698,12 @@
       "n": "遠百",
       "signal_p": 19.05,
       "entry_p": 19.05,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": 0.8,
       "t3_ret": 0.8,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-16",
@@ -713,12 +713,12 @@
       "n": "鉅祥",
       "signal_p": 80.9,
       "entry_p": 82.4,
-      "days_elapsed": 9,
+      "days_elapsed": 10,
       "t1_ret": -4.62,
       "t3_ret": -4.62,
       "t1_date": "2026-12-17",
       "t3_date": "2026-12-17",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -728,12 +728,12 @@
       "n": "健策",
       "signal_p": 5505.0,
       "entry_p": 5700.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -5.07,
       "t3_ret": -5.07,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -743,12 +743,12 @@
       "n": "啟碁",
       "signal_p": 255.5,
       "entry_p": 260.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -3.33,
       "t3_ret": -3.33,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -758,12 +758,12 @@
       "n": "創見",
       "signal_p": 264.5,
       "entry_p": 280.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -7.21,
       "t3_ret": -7.21,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -773,12 +773,12 @@
       "n": "智邦",
       "signal_p": 1830.0,
       "entry_p": 1875.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -2.12,
       "t3_ret": -2.12,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -788,12 +788,12 @@
       "n": "穩懋",
       "signal_p": 585.0,
       "entry_p": 621.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -5.89,
       "t3_ret": -5.89,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -803,12 +803,12 @@
       "n": "宏致",
       "signal_p": 112.5,
       "entry_p": 118.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -6.61,
       "t3_ret": -6.61,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -818,12 +818,12 @@
       "n": "大成鋼",
       "signal_p": 47.3,
       "entry_p": 47.5,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -0.99,
       "t3_ret": -0.99,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -833,12 +833,12 @@
       "n": "德宏",
       "signal_p": 169.0,
       "entry_p": 177.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -14.09,
       "t3_ret": -14.09,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -848,12 +848,12 @@
       "n": "友通",
       "signal_p": 64.6,
       "entry_p": 65.8,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": 0.66,
       "t3_ret": 0.66,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -863,12 +863,12 @@
       "n": "三一東林",
       "signal_p": 38.85,
       "entry_p": 38.85,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": 4.0,
       "t3_ret": 4.0,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -878,12 +878,12 @@
       "n": "宣德",
       "signal_p": 25.35,
       "entry_p": 25.75,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": 2.86,
       "t3_ret": 2.86,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -893,12 +893,12 @@
       "n": "欣銓",
       "signal_p": 153.5,
       "entry_p": 156.5,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": 5.5,
       "t3_ret": 5.5,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -908,12 +908,12 @@
       "n": "亞泥",
       "signal_p": 31.75,
       "entry_p": 32.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -1.19,
       "t3_ret": -1.19,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -923,12 +923,12 @@
       "n": "廣宇",
       "signal_p": 42.95,
       "entry_p": 42.5,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": -0.13,
       "t3_ret": -0.13,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -938,12 +938,12 @@
       "n": "帆宣",
       "signal_p": 303.0,
       "entry_p": 316.5,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": 3.23,
       "t3_ret": 3.23,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-17",
@@ -953,12 +953,12 @@
       "n": "鴻勁",
       "signal_p": 2840.0,
       "entry_p": 2980.0,
-      "days_elapsed": 5,
+      "days_elapsed": 6,
       "t1_ret": 7.47,
       "t3_ret": 7.47,
       "t1_date": "2026-12-18",
       "t3_date": "2026-12-18",
-      "last_eval_date": "2026-12-18"
+      "last_eval_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -967,10 +967,12 @@
       "c": "6669",
       "n": "緯穎",
       "signal_p": 1600.0,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 1620.0,
+      "days_elapsed": 1,
+      "t1_ret": 3.15,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -979,10 +981,12 @@
       "c": "2382",
       "n": "廣達",
       "signal_p": 281.0,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 281.0,
+      "days_elapsed": 1,
+      "t1_ret": 1.35,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -991,10 +995,12 @@
       "c": "3036",
       "n": "文曄",
       "signal_p": 194.0,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 193.5,
+      "days_elapsed": 1,
+      "t1_ret": -2.83,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1003,10 +1009,12 @@
       "c": "4526",
       "n": "東台",
       "signal_p": 40.15,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 40.15,
+      "days_elapsed": 1,
+      "t1_ret": -8.97,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1015,10 +1023,12 @@
       "c": "3260",
       "n": "威剛",
       "signal_p": 318.0,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 306.5,
+      "days_elapsed": 1,
+      "t1_ret": 7.25,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1027,10 +1037,12 @@
       "c": "2345",
       "n": "智邦",
       "signal_p": 1840.0,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 1815.0,
+      "days_elapsed": 1,
+      "t1_ret": 1.13,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1039,10 +1051,12 @@
       "c": "2317",
       "n": "鴻海",
       "signal_p": 222.5,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 222.0,
+      "days_elapsed": 1,
+      "t1_ret": 2.45,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1051,10 +1065,12 @@
       "c": "3653",
       "n": "健策",
       "signal_p": 5425.0,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 5615.0,
+      "days_elapsed": 1,
+      "t1_ret": -7.28,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1063,10 +1079,12 @@
       "c": "2105",
       "n": "正新",
       "signal_p": 28.2,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 28.4,
+      "days_elapsed": 1,
+      "t1_ret": 0.81,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1075,10 +1093,12 @@
       "c": "3048",
       "n": "益登",
       "signal_p": 40.9,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 41.3,
+      "days_elapsed": 1,
+      "t1_ret": -2.55,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1087,10 +1107,12 @@
       "c": "1216",
       "n": "統一",
       "signal_p": 77.2,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 77.0,
+      "days_elapsed": 1,
+      "t1_ret": -0.77,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1099,10 +1121,12 @@
       "c": "2404",
       "n": "漢唐",
       "signal_p": 907.0,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 912.0,
+      "days_elapsed": 1,
+      "t1_ret": -4.2,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1111,10 +1135,12 @@
       "c": "3045",
       "n": "台灣大",
       "signal_p": 128.5,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 129.0,
+      "days_elapsed": 1,
+      "t1_ret": 0.91,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1123,10 +1149,12 @@
       "c": "4904",
       "n": "遠傳",
       "signal_p": 103.5,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 104.5,
+      "days_elapsed": 1,
+      "t1_ret": 0.71,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1135,10 +1163,12 @@
       "c": "6239",
       "n": "力成",
       "signal_p": 192.5,
-      "entry_p": 0.0,
-      "days_elapsed": 0,
-      "t1_ret": null,
-      "t3_ret": null
+      "entry_p": 196.5,
+      "days_elapsed": 1,
+      "t1_ret": -2.29,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
     },
     {
       "date": "2026-12-18",
@@ -1147,8 +1177,218 @@
       "c": "5457",
       "n": "宣德",
       "signal_p": 24.95,
+      "entry_p": 24.95,
+      "days_elapsed": 1,
+      "t1_ret": 0.75,
+      "t3_ret": null,
+      "last_eval_date": "2026-12-21",
+      "t1_date": "2026-12-21"
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "6669",
+      "n": "緯穎",
+      "signal_p": 1675.0,
       "entry_p": 0.0,
       "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "2382",
+      "n": "廣達",
+      "signal_p": 285.5,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "2317",
+      "n": "鴻海",
+      "signal_p": 228.0,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "3260",
+      "n": "威剛",
+      "signal_p": 329.5,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "6285",
+      "n": "啟碁",
+      "signal_p": 277.0,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "1301",
+      "n": "台塑",
+      "signal_p": 61.1,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "2451",
+      "n": "創見",
+      "signal_p": 280.5,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "long",
+      "tag": "波段首選",
+      "c": "2303",
+      "n": "聯電",
+      "signal_p": 88.6,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "7819",
+      "n": "精誠金融",
+      "signal_p": 48.75,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "3062",
+      "n": "建漢",
+      "signal_p": 18.5,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "4912",
+      "n": "聯德控股-KY",
+      "signal_p": 87.0,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "8234",
+      "n": "新漢",
+      "signal_p": 82.8,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "1597",
+      "n": "直得",
+      "signal_p": 125.0,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "2359",
+      "n": "所羅門",
+      "signal_p": 120.0,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "7792",
+      "n": "安葆",
+      "signal_p": 236.5,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
+      "t1_ret": null,
+      "t3_ret": null
+    },
+    {
+      "date": "2026-12-21",
+      "side": "short",
+      "tag": "打黑K首選",
+      "c": "1409",
+      "n": "新纖",
+      "signal_p": 22.0,
+      "entry_p": 0.0,
+      "days_elapsed": 0,
+      "last_eval_date": "",
       "t1_ret": null,
       "t3_ret": null
     }
