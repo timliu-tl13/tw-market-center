@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-22 00:27",
+  "updated_at": "2026-12-22 11:39",
   "experiments": [
     {
       "type": "stock",
@@ -2751,6 +2751,35 @@
       "tier": "review",
       "engine_ver": "v2_no_lookahead",
       "lesson": "【每日主力屍檢優化】針對「台指期短線⑧：三大法人現貨賣超>100億＋期貨強拉正價差隔日空（當沖）」套用「Hou產業資訊跨期傳導模型(2007)」濾網後，同基準夏普值由 0.74 變化為 0.71，賺賠比由 1.64:1 變化為 1.67:1。"
+    },
+    {
+      "date": "2026-12-22",
+      "type": "stock",
+      "subtype": "個股波段多",
+      "family_id": "ml_m1_t20_trailing",
+      "family_name": "LightGBM 雙引擎波段選股",
+      "version": "v3.1",
+      "years": 3,
+      "name": "🤖 T+20 AI 雙引擎波段多單 (方案B吊燈防禦)",
+      "direction": "做多",
+      "hold_days": 20,
+      "hold_label": "最長20日(吊燈出)",
+      "hypothesis": "以去共線性 9 因子＋權證避險流訓練 LightGBM 雙引擎排序，採 5 槽×10萬補槽與首日起高點回檔 -1.8×ATR10 吊燈控管震盪回撤。",
+      "condition_desc": "Top 5 依序補槽(排除惡化≥2分與護盾減倉期) ➔ T+1 開盤進，首日起波段最高價回檔 -1.8×ATR10 吊燈出，停損後冷卻3交易日＋收紅才買回",
+      "pandas_expr": "lgb_top5_rank & (v7_bs < 2) & (shield_ok == 1)",
+      "trades": 355,
+      "win_rate": 44.5,
+      "payoff_ratio": 2.19,
+      "avg_ret": 3.1,
+      "total_ret": 110.1,
+      "max_dd": 23.9,
+      "profit_factor": 1.75,
+      "sharpe": 1.1,
+      "passed": true,
+      "tier": "production",
+      "tier_label": "🤖 3年盲測PF 1.75・上限50萬",
+      "engine_ver": "v2_ml_walkforward",
+      "delta_note": "2026H2 大震盪僅回吐 -3.8%；加入停損後冷卻 3 交易日＋收紅防呆，維持 5 槽×10萬。"
     }
   ],
   "literature": [
