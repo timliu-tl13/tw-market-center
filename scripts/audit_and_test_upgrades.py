@@ -646,4 +646,358 @@ def run_battle3_stock_5m_0lag_ml():
 
     pool["sl_s"] = np.minimum(pool["en_p"] * 1.045, np.maximum(pool["hi15"] * 1.008, pool["en_p"] * 1.015))
     pool["lu_p"] = pool["prev_c"] * 1.098
-    pool["sl_l"] = np.maximum(pool["en_p"] * 0.965, np.minimum(pool["vwap15"]
+    pool["sl_l"] = np.maximum(pool["en_p"] * 0.965, np.minimum(pool["vwap15"] * 0.992, pool["en_p"] * 0.985))
+    pool["ld_p"] = pool["prev_c"] * 0.902
+
+    b_chk = bars_after[["code", "date", "high", "low"]].merge(
+        pool[["code", "date", "sl_s", "lu_p", "sl_l", "ld_p"]], on=["code", "date"], how="inner"
+    )
+    hit_s = b_chk[b_chk["high"] >= np.minimum(b_chk["sl_s"], b_chk["lu_p"])].drop_duplicates(["code", "date"], keep="first").copy()
+    hit_s["s_is_lu"] = (hit_s["high"] >= hit_s["lu_p"]).astype(int)
+
+    hit_l = b_chk[b_chk["low"] <= np.maximum(b_chk["sl_l"], b_chk["ld_p"])].drop_duplicates(["code", "date"], keep="first").copy()
+    hit_l["l_is_ld"] = (hit_l["low"] <= hit_l["ld_p"]).astype(int)
+
+    pool = pool.merge(hit_s[["code", "date", "s_is_lu"]], on=["code", "date"], how="left")
+    pool = pool.merge(hit_l[["code", "date", "l_is_ld"]], on=["code", "date"], how="left")
+
+    raw_s = np.where(
+        pool["s_is_lu"] == 1, -((pool["lu_p"] - pool["en_p"]) / pool["en_p"] * 100.0 + 0.50),
+        np.where(pool["s_is_lu"] == 0, -((pool["sl_s"] - pool["en_p"]) / pool["en_p"] * 100.0), (pool["en_p"] - pool["ex_cl"]) / pool["en_p"] * 100.0)
+    )
+    raw_l = np.where(
+        pool["l_is_ld"] == 1, ((pool["ld_p"] - pool["en_p"]) / pool["en_p"] * 100.0 - 0.50),
+        np.where(pool["l_is_ld"] == 0, (pool["sl_l"] - pool["en_p"]) / pool["en_p"] * 100.0, (pool["ex_cl"] - pool["en_p"]) / pool["en_p"] * 100.0)
+    )
+    pool["net_short"] = raw_s - 0.30
+    pool["net_long"] = raw_l - 0.30
+
+    valid_dates = sorted(pool["date"].unique().tolist())
+    if len(valid_dates) < 30:
+        return lines + [f"⚠️ 有效 5m 天數不足 ({len(valid_dates)}日)。"]
+
+    # 前 22 日熱身訓練，後 ~34 日『每 5 個交易日滾動重訓・0天隔離帶』盲測
+    warmup_n = 22
+    oos_dates = valid_dates[warmup_n:]
+    feats_5m = [
+        "prev_ret", "prev_ret3", "prev_vol_r5", "gap_pct", "ret_open_15",
+        "diff_vwap15_pct", "pos15", "vol15_share", "vol15_r5", "mkt_gap", "mkt_bk15"
+    ]
+    pool = pool.dropna(subset=feats_5m).reset_index(drop=True)
+    pool["pred_s"], pool["gate_s"] = np.nan, 999.0
+    pool["pred_l"], pool["gate_l"] = np.nan, 999.0
+
+    for w_idx in range(0, len(oos_dates), 5):
+        wk_dates = oos_dates[w_idx:w_idx + 5]
+        wk_start = wk_dates[0]
+        tr = pool[pool["date"] < wk_start]
+        te_idx = pool[pool["date"].isin(wk_dates)].index
+        if len(tr) < 1500 or len(te_idx) == 0:
+            continue
+        sw = _time_decay_weights(tr["date"], wk_start, half_life_days=20.0, floor_w=0.35)
+
+        # 空方模型：僅在平盤附近或以上 (en_p > prev_c * 0.985) 具放空可行性之樣本上訓練
+        tr_s = tr[tr["en_p"] > tr["prev_c"] * 0.985]
+        ms = lgb.LGBMRegressor(**LGB_STOCK_PARAMS)
+        ms.fit(tr_s[feats_5m], np.clip(tr_s["net_short"].to_numpy(float), -5.0, 6.0), sample_weight=_time_decay_weights(tr_s["date"], wk_start, 20.0, 0.35))
+        ps_tr = ms.predict(tr_s[feats_5m])
+        pool.loc[te_idx, "pred_s"] = ms.predict(pool.loc[te_idx, feats_5m])
+        pool.loc[te_idx, "gate_s"] = max(0.35, float(np.percentile(ps_tr, 96)))
+
+        ml = lgb.LGBMRegressor(**LGB_STOCK_PARAMS)
+        ml.fit(tr[feats_5m], np.clip(tr["net_long"].to_numpy(float), -5.0, 6.0), sample_weight=sw)
+        pl_tr = ml.predict(tr[feats_5m])
+        pool.loc[te_idx, "pred_l"] = ml.predict(pool.loc[te_idx, feats_5m])
+        pool.loc[te_idx, "gate_l"] = max(0.35, float(np.percentile(pl_tr, 96)))
+
+    oos_p = pool[pool["date"].isin(oos_dates)].copy()
+    lines.append(f"📅 盲測視窗：<b>{oos_dates[0]} ~ {oos_dates[-1]}（共 {len(oos_dates)} 日｜每週滾動・0天隔離｜每日最多取3檔）</b>")
+
+    def _eval_5m_picks(label, sub_cands, sort_col, ret_col):
+        if sub_cands.empty:
+            return f"• {label}：0筆"
+        picked = sub_cands.sort_values(["date", sort_col], ascending=[True, False]).groupby("date").head(3)
+        ra = picked[ret_col].to_numpy(float)
+        dp = picked.groupby("date")[ret_col].mean()
+        return (
+            f"• <b>{label}</b>：{len(picked)}筆({picked['date'].nunique()}日)｜勝率 <b>{(ra>0).mean()*100:.1f}%</b>｜"
+            f"單筆均 <b>{ra.mean():+.2f}%</b>｜PF <b>{_calc_pf(ra)}</b>｜日均組合累計 <b>{dp.sum():+.1f}%</b> (MDD -{_calc_mdd(dp):.1f}%)"
+        )
+
+    s2_cands = oos_p[
+        (oos_p["en_p"] > oos_p["prev_c"] * 0.985)
+        & (oos_p["prev_ret"] >= 5.5) & (oos_p["gap_pct"] >= 1.0) & (oos_p["gap_pct"] <= 6.5)
+        & (oos_p["vol15_share"] >= 0.20) & (oos_p["diff_vwap15_pct"] < 0.0) & (oos_p["ret_open_15"] < 0.0)
+    ]
+    mls_cands = oos_p[(oos_p["en_p"] > oos_p["prev_c"] * 0.985) & (oos_p["pred_s"] >= oos_p["gate_s"])]
+    union_s = pd.concat([s2_cands, mls_cands]).drop_duplicates(["code", "date"])
+    inter_s = s2_cands[s2_cands["pred_s"] >= 0.20]
+    mll_cands = oos_p[oos_p["pred_l"] >= oos_p["gate_l"]]
+
+    lines.append(_eval_5m_picks("① 現役規則 S2 (爆量破VWAP空)", s2_cands, "vol15_share", "net_short"))
+    lines.append(_eval_5m_picks("② 純ML自學 09:15當沖空", mls_cands, "pred_s", "net_short"))
+    lines.append(_eval_5m_picks("③ 分開並存 (S2 ∪ ML空 Top3)", union_s, "pred_s", "net_short"))
+    lines.append(_eval_5m_picks("④ 合併過濾 (S2 ∩ ML期望≥+0.2%)", inter_s, "pred_s", "net_short"))
+    lines.append(_eval_5m_picks("⑤ 純ML自學 09:15當沖多", mll_cands, "pred_l", "net_long"))
+
+    return lines
+
+
+# ==============================================================================
+# 戰役四：個股日線波段 T+20 (舊版 vs 升級版) ＋ 短線 T+3 (3天隔離多空) ＋ 台指 T+1
+# ==============================================================================
+def _build_fast_stock_ml_dataset():
+    if not os.path.exists(STOCK_CACHE_PATH):
+        return pd.DataFrame(), []
+
+    df = pd.read_parquet(STOCK_CACHE_PATH)
+    id_c = "code" if "code" in df.columns else "stock_id"
+    df["code"] = df[id_c].astype(str).str.strip()
+    df["date"] = df["date"].astype(str).str.slice(0, 10)
+    for c in ["open", "max", "min", "close"]:
+        df[c] = df[c].apply(sfloat)
+    df = df[df["close"] > 0].sort_values(["code", "date"]).drop_duplicates(["code", "date"], keep="last").reset_index(drop=True)
+    df["vol_lots"] = df["vol_lots"].apply(sfloat) if "vol_lots" in df.columns else (df["Trading_Volume"].apply(sfloat) / 1000.0)
+
+    if os.path.exists(DEALER_HEDGE_PATH):
+        try:
+            dh = pd.read_parquet(DEALER_HEDGE_PATH)
+            dh["code"], dh["date"] = dh["code"].astype(str).str.strip(), dh["date"].astype(str).str.slice(0, 10)
+            df = df.merge(dh[["code", "date", "dh_lots"]].drop_duplicates(["code", "date"]), on=["code", "date"], how="left")
+        except Exception:
+            pass
+
+    g = df.groupby("code", group_keys=False)
+    df["prev_c"] = g["close"].shift(1)
+    df["ret_1d"] = (df["close"] - df["prev_c"]) / df["prev_c"].replace(0, np.nan)
+    df["range_pct"] = (df["max"] - df["min"]) / df["prev_c"].replace(0, np.nan)
+    df["up_vol"] = np.where(df["ret_1d"] > 0, df["vol_lots"], 0.0)
+    df["dn_vol"] = np.where(df["ret_1d"] < 0, df["vol_lots"], 0.0)
+    df["on_ret"] = (df["open"] - df["prev_c"]) / df["prev_c"].replace(0, np.nan)
+    df["in_ret"] = (df["close"] - df["open"]) / df["open"].replace(0, np.nan)
+    df["sh_asym"] = (
+        (df[["open", "close"]].min(axis=1) - df["min"]) - (df["max"] - df[["open", "close"]].max(axis=1))
+    ) / (df["max"] - df["min"]).replace(0, np.nan)
+
+    factors = []
+    for w in (3, 5, 10, 20, 60):
+        df[f"mom_{w}d"] = g["close"].transform(lambda s, win=w: s / s.shift(win) - 1.0)
+        factors.append(f"mom_{w}d")
+    df["mom_acc_5_20"] = df["mom_5d"] - df["mom_20d"] / 4.0
+    df["on_minus_in_10d"] = g["in_ret"].transform(lambda s: s.rolling(10).sum()) - g["on_ret"].transform(lambda s: s.rolling(10).sum())
+    df["ret_std_20d"] = g["ret_1d"].transform(lambda s: s.rolling(20).std())
+    df["ret_std_40d"] = g["ret_1d"].transform(lambda s: s.rolling(40).std())
+    df["vol_comp_5_20"] = g["range_pct"].transform(lambda s: s.rolling(5).mean()) / g["range_pct"].transform(lambda s: s.rolling(20).mean()).replace(0, np.nan)
+    df["vol_comp_10_60"] = g["range_pct"].transform(lambda s: s.rolling(10).mean()) / g["range_pct"].transform(lambda s: s.rolling(60).mean()).replace(0, np.nan)
+    df["up_dn_vol_20d"] = g["up_vol"].transform(lambda s: s.rolling(20).sum()) / g["dn_vol"].transform(lambda s: s.rolling(20).sum()).replace(0, np.nan)
+    df["sh_asym_10d"] = g["sh_asym"].transform(lambda s: s.rolling(10).mean())
+
+    ma20 = g["close"].transform(lambda s: s.rolling(20).mean()).replace(0, np.nan)
+    ma60 = g["close"].transform(lambda s: s.rolling(60).mean()).replace(0, np.nan)
+    hh60 = g["max"].transform(lambda s: s.rolling(60).max())
+    ll60 = g["min"].transform(lambda s: s.rolling(60).min())
+    df["bias_ma20"] = (df["close"] - ma20) / ma20
+    df["bias_ma60"] = (df["close"] - ma60) / ma60
+    df["pos_60d"] = (df["close"] - ll60) / (hh60 - ll60).replace(0, np.nan)
+    vol_m20 = g["vol_lots"].transform(lambda s: s.rolling(20).mean()).replace(0, np.nan)
+    df["vr1_20"] = df["vol_lots"] / vol_m20
+
+    factors.extend([
+        "mom_acc_5_20", "on_minus_in_10d", "ret_std_20d", "ret_std_40d",
+        "vol_comp_5_20", "vol_comp_10_60", "up_dn_vol_20d", "sh_asym_10d",
+        "bias_ma20", "bias_ma60", "pos_60d", "vr1_20"
+    ])
+
+    for col, pfx in [("foreign_lots", "f"), ("trust_lots", "t")]:
+        if col in df.columns:
+            df[col] = df[col].apply(sfloat)
+            df[f"{pfx}_5d_r"] = g[col].transform(lambda s: s.rolling(5).sum()) / vol_m20
+            df[f"{pfx}_20d_r"] = g[col].transform(lambda s: s.rolling(20).sum()) / vol_m20
+            factors.extend([f"{pfx}_5d_r", f"{pfx}_20d_r"])
+
+    if "dh_lots" in df.columns and df["dh_lots"].notna().sum() > 1000:
+        df["dh_lots"] = df["dh_lots"].apply(sfloat)
+        df["dh_3d_r"] = g["dh_lots"].transform(lambda s: s.rolling(3).sum()) / vol_m20
+        df["dh_20d_r"] = g["dh_lots"].transform(lambda s: s.rolling(20).sum()) / vol_m20
+        df["dh_z60"] = g["dh_lots"].transform(
+            lambda s: (s - s.rolling(60, min_periods=20).mean()) / s.rolling(60, min_periods=20).std().replace(0, np.nan)
+        ).fillna(0.0)
+        factors.extend(["dh_3d_r", "dh_20d_r", "dh_z60"])
+
+    # 大盤橫斷面廣度背景（當日全池收盤已知，零未來函數）
+    mkt_ctx = df.groupby("date", as_index=False).agg(
+        mkt_bias20=("bias_ma20", "mean"),
+        mkt_above60=("bias_ma60", lambda s: float((s > 0).mean()))
+    )
+    df = df.merge(mkt_ctx, on="date", how="left")
+    factors.extend(["mkt_bias20", "mkt_above60"])
+
+    # 真實 T+1 開盤進場 -> T+20 / T+3 收盤出場報酬與精確結算日 label_end_date（嚴格隔離帶）
+    en_op = g["open"].shift(-1)
+    df["ret_t20_oc"] = (g["close"].shift(-20) - en_op) / en_op.replace(0, np.nan) * 100.0 - 0.25
+    df["end_t20"] = g["date"].shift(-20)
+    med20 = df.groupby("date")["ret_t20_oc"].transform("median")
+    df["win_med20"] = np.where(df["ret_t20_oc"].notna(), (df["ret_t20_oc"] > med20).astype(float), np.nan)
+
+    df["ret_t3_long"] = (g["close"].shift(-3) - en_op) / en_op.replace(0, np.nan) * 100.0 - 0.25
+    df["ret_t3_short"] = (en_op - g["close"].shift(-3)) / en_op.replace(0, np.nan) * 100.0 - 0.30
+    df["end_t3"] = g["date"].shift(-3)
+
+    return df, factors
+
+
+def _sim_non_overlap_stock_slots(oos_df, score_col, gate_col, ret_col, end_col, max_slots=8, max_new_per_day=2):
+    cands = oos_df[(oos_df[score_col] >= oos_df[gate_col]) & oos_df[ret_col].notna() & oos_df[end_col].notna()].sort_values(
+        ["date", score_col], ascending=[True, False]
+    )
+    by_d = {d: grp for d, grp in cands.groupby("date", sort=False)}
+    all_d = sorted(oos_df["date"].unique().tolist())
+
+    active = {}
+    trades = []
+    for d in all_d:
+        active = {c: ex_d for c, ex_d in active.items() if ex_d > d}
+        if len(active) >= max_slots or d not in by_d:
+            continue
+        added = 0
+        for _, r in by_d[d].iterrows():
+            if len(active) >= max_slots or added >= max_new_per_day:
+                break
+            c = str(r["code"])
+            if c in active:
+                continue
+            active[c] = str(r[end_col])
+            added += 1
+            trades.append({"date": d, "exit_date": str(r[end_col]), "code": c, "net_ret": float(r[ret_col])})
+    return pd.DataFrame(trades), all_d
+
+
+def run_battle4_daily_swing_and_short_term():
+    lines = ["━━━━━━━━━━━━━━━━━━", "📈 <b>【戰役四：個股日線波段 T+20 (舊版vs升級版) ＆ 短線 T+3 (3天隔離) 純ML盲測】</b>"]
+    df, factors = _build_fast_stock_ml_dataset()
+    if df.empty:
+        return lines + ["⚠️ 找不到 stock_5y_cache.parquet。"]
+
+    base_factors = [f for f in factors if not f.startswith(("dh_", "mkt_"))]
+    oos_start = "2024-01-01"
+    df = df.dropna(subset=base_factors).reset_index(drop=True)
+    for f in factors:
+        df[f] = df[f].fillna(0.0)
+
+    # 預先計算每日橫斷面百分位秩，加速每季 ICIR 與去共線性篩選（僅使用同日橫斷面，零跨日偷看）
+    rank_f = df.groupby("date")[factors].rank(pct=True) - 0.5
+    rank_y20 = df.groupby("date")["ret_t20_oc"].rank(pct=True) - 0.5
+
+    df["_yq"] = pd.to_datetime(df["date"]).dt.to_period("Q").astype(str)
+    oos_quarters = sorted(df[df["date"] >= oos_start]["_yq"].unique().tolist())
+
+    df["p_old20"], df["g_old20"] = np.nan, 999.0
+    df["p_new20"], df["g_new20"] = np.nan, 999.0
+    df["p_t3l"], df["g_t3l"] = np.nan, 999.0
+    df["p_t3s"], df["g_t3s"] = np.nan, 999.0
+
+    for yq in oos_quarters:
+        q_idx = df[df["_yq"] == yq].index
+        q_start = str(df.loc[q_idx, "date"].min())
+
+        # --- A. T+20 嚴格 20 日隔離帶 (end_t20 < q_start) ---
+        tr20_mask = (df["end_t20"] < q_start) & df["ret_t20_oc"].notna()
+        tr20 = df[tr20_mask]
+        if len(tr20) >= 5000:
+            # 計算訓練期各因子 ICIR
+            rf_sub = rank_f.loc[tr20.index]
+            ry_sub = rank_y20.loc[tr20.index]
+            ic_by_day = rf_sub.multiply(ry_sub, axis=0).groupby(tr20["date"]).mean()
+            icir_s = (ic_by_day.mean() / ic_by_day.std().replace(0, np.nan)).abs().sort_values(ascending=False)
+
+            # 1. 舊版 T+20 (無去共線、無權證/大盤因子、等權重、預測大於中位數)
+            old_top9 = [f for f in icir_s.index if f in base_factors][:9]
+            m_old = lgb.LGBMClassifier(**LGB_OLD_T20_PARAMS)
+            m_old.fit(tr20[old_top9], tr20["win_med20"].astype(int))
+            df.loc[q_idx, "p_old20"] = m_old.predict_proba(df.loc[q_idx, old_top9])[:, 1]
+            df.loc[q_idx, "g_old20"] = 0.50  # 舊版無大盤空手門檻，每日皆選前茅
+
+            # 2. 升級版 T+20 (去共線 |corr|<0.72 ＋ 權證避險流/大盤廣度 ＋ 時間衰減 ＋ 預測真實扣除成本淨報酬)
+            recent_tr = tr20[tr20["date"] >= sorted(tr20["date"].unique())[-200:]]
+            cmat = recent_tr[icir_s.index].corr(method="spearman").abs()
+            new_top9 = []
+            for fn in icir_s.index:
+                if not any(float(cmat.loc[fn, sf]) >= 0.72 for sf in new_top9):
+                    new_top9.append(fn)
+                if len(new_top9) >= 9:
+                    break
+            sw20 = _time_decay_weights(tr20["date"], q_start, half_life_days=365.0, floor_w=0.30)
+            m_new = lgb.LGBMRegressor(**LGB_STOCK_PARAMS)
+            m_new.fit(tr20[new_top9], np.clip(tr20["ret_t20_oc"].to_numpy(float), -15.0, 25.0), sample_weight=sw20)
+            pn_tr = m_new.predict(tr20[new_top9])
+            df.loc[q_idx, "p_new20"] = m_new.predict(df.loc[q_idx, new_top9])
+            df.loc[q_idx, "g_new20"] = max(1.20, float(np.percentile(pn_tr, 85)))
+
+        # --- B. T+3 短線多空（僅 3 日隔離帶 end_t3 < q_start，緊貼近期市場風格） ---
+        tr3_mask = (df["end_t3"] < q_start) & df["ret_t3_long"].notna()
+        tr3 = df[tr3_mask]
+        if len(tr3) >= 5000:
+            sw3 = _time_decay_weights(tr3["date"], q_start, half_life_days=240.0, floor_w=0.25)
+            m3l = lgb.LGBMRegressor(**LGB_STOCK_PARAMS)
+            m3l.fit(tr3[factors], np.clip(tr3["ret_t3_long"].to_numpy(float), -9.0, 12.0), sample_weight=sw3)
+            p3l_tr = m3l.predict(tr3[factors])
+            df.loc[q_idx, "p_t3l"] = m3l.predict(df.loc[q_idx, factors])
+            df.loc[q_idx, "g_t3l"] = max(0.45, float(np.percentile(p3l_tr, 92)))
+
+            m3s = lgb.LGBMRegressor(**LGB_STOCK_PARAMS)
+            m3s.fit(tr3[factors], np.clip(tr3["ret_t3_short"].to_numpy(float), -9.0, 12.0), sample_weight=sw3)
+            p3s_tr = m3s.predict(tr3[factors])
+            df.loc[q_idx, "p_t3s"] = m3s.predict(df.loc[q_idx, factors])
+            df.loc[q_idx, "g_t3s"] = max(0.45, float(np.percentile(p3s_tr, 94)))
+
+    oos_df = df[df["date"] >= oos_start].copy()
+    lines.append("📅 盲測視窗：<b>2024-01 ~ 2026-12（3年每季滾動・T+1開盤進場・同股不疊倉組合模擬）</b>")
+
+    def _fmt_port(label, tdf, all_d, slot_w):
+        if tdf.empty:
+            return f"• {label}：0筆 (模型判定無高勝率機會自動空手)"
+        ra = tdf["net_ret"].to_numpy(float)
+        eq_s = (tdf.groupby("exit_date")["net_ret"].sum() * slot_w).reindex(all_d, fill_value=0.0)
+        return (
+            f"• <b>{label}</b>：{len(tdf)}筆｜勝率 <b>{(ra>0).mean()*100:.1f}%</b>｜單筆均 <b>{ra.mean():+.2f}%</b>｜"
+            f"PF <b>{_calc_pf(ra)}</b>｜組合淨值 <b>{eq_s.sum():+.1f}%</b> (MDD -{_calc_mdd(eq_s):.1f}%)"
+        )
+
+    t_old20, d_all = _sim_non_overlap_stock_slots(oos_df, "p_old20", "g_old20", "ret_t20_oc", "end_t20", max_slots=8, max_new_per_day=2)
+    t_new20, _ = _sim_non_overlap_stock_slots(oos_df, "p_new20", "g_new20", "ret_t20_oc", "end_t20", max_slots=8, max_new_per_day=2)
+    t_3l, _ = _sim_non_overlap_stock_slots(oos_df, "p_t3l", "g_t3l", "ret_t3_long", "end_t3", max_slots=5, max_new_per_day=2)
+    t_3s, _ = _sim_non_overlap_stock_slots(oos_df, "p_t3s", "g_t3s", "ret_t3_short", "end_t3", max_slots=5, max_new_per_day=2)
+
+    lines.append("<b>[A] 個股 T+20 波段多單（最多持倉8檔，單檔佔12.5%）：</b>")
+    lines.append(_fmt_port("① 現行舊版 T+20 (中位數標籤/無去重)", t_old20, d_all, 0.125))
+    lines.append(_fmt_port("② 升級版 T+20 (絕對報酬+去重+權證流)", t_new20, d_all, 0.125))
+    lines.append("<b>[B] 個股 T+3 短線多空（僅3天隔離帶，最多持倉5檔，單檔佔15%）：</b>")
+    lines.append(_fmt_port("③ 純ML自學 T+3 個股短多", t_3l, d_all, 0.15))
+    lines.append(_fmt_port("④ 純ML自學 T+3 個股短空 (含信心門檻)", t_3s, d_all, 0.15))
+
+    return lines
+
+
+def main():
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    today_str = now_tw.strftime("%Y-%m-%d")
+    start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
+    rng = np.random.default_rng(20261222)
+
+    tx_df = prepare_tx_daily_df(start_5y, today_str)
+
+    header = [
+        f"🤖 <b>【全週期純ML自學引擎 vs 現役規則主力・無偷看滾動盲測大對決】</b>（{today_str}）",
+        "🔬 嚴格 Walk-Forward 樣本外測試｜真實 T+1 / 09:15 進場扣成本｜並列『獨立雙軌 vs 合併共振』",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
+    sec1 = run_battle1_hedge_shield_and_ml(tx_df, rng)
+    sec2 = run_battle2_tx_intraday_0lag_ml(tx_df)
+    sec3 = run_battle3_stock_5m_0lag_ml()
+    sec4 = run_battle4_daily_swing_and_short_term()
+
+    send_chunked_telegram([header + sec1, sec2 + sec3, sec4])
+
+
+if __name__ == "__main__":
+    main()
