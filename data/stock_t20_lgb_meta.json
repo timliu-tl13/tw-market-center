@@ -1,73 +1,74 @@
 {
-  "retrain_date": "2026-12-17",
+  "retrain_date": "2026-12-21",
   "retrain_month": "2026-12",
-  "train_end_date": "2026-11-19",
-  "train_samples": 106191,
+  "train_end_date": "2026-11-23",
+  "train_samples": 113748,
+  "reg_high_conv_gate": 1.85,
   "active_factors": [
     "pos_60d_range",
-    "ret_std_40d",
     "up_dn_vol_ratio_20d",
-    "ret_std_20d",
-    "bias_ma60",
-    "mom_60d",
+    "f_20d_ratio",
+    "intraday_sum_20d",
     "f_5d_ratio",
     "vol_compress_10_60",
-    "f_20d_ratio"
+    "intraday_sum_10d",
+    "ret_std_40d",
+    "rv_corr_20d"
   ],
   "selected_factors": [
     {
       "factor": "pos_60d_range",
-      "ic": 0.0454,
-      "icir": 0.256,
-      "abs_icir": 0.256
-    },
-    {
-      "factor": "ret_std_40d",
-      "ic": 0.0635,
-      "icir": 0.253,
-      "abs_icir": 0.253
+      "ic": 0.0431,
+      "icir": 0.247,
+      "abs_icir": 0.247
     },
     {
       "factor": "up_dn_vol_ratio_20d",
-      "ic": 0.0376,
-      "icir": 0.24,
-      "abs_icir": 0.24
-    },
-    {
-      "factor": "ret_std_20d",
-      "ic": 0.0548,
-      "icir": 0.225,
-      "abs_icir": 0.225
-    },
-    {
-      "factor": "bias_ma60",
-      "ic": 0.0434,
-      "icir": 0.22,
-      "abs_icir": 0.22
-    },
-    {
-      "factor": "mom_60d",
-      "ic": 0.0418,
-      "icir": 0.214,
-      "abs_icir": 0.214
-    },
-    {
-      "factor": "f_5d_ratio",
-      "ic": 0.0291,
-      "icir": 0.212,
-      "abs_icir": 0.212
-    },
-    {
-      "factor": "vol_compress_10_60",
-      "ic": 0.0297,
-      "icir": 0.212,
-      "abs_icir": 0.212
+      "ic": 0.0341,
+      "icir": 0.226,
+      "abs_icir": 0.226
     },
     {
       "factor": "f_20d_ratio",
-      "ic": 0.0249,
-      "icir": 0.203,
-      "abs_icir": 0.203
+      "ic": 0.0264,
+      "icir": 0.222,
+      "abs_icir": 0.222
+    },
+    {
+      "factor": "intraday_sum_20d",
+      "ic": 0.034,
+      "icir": 0.218,
+      "abs_icir": 0.218
+    },
+    {
+      "factor": "f_5d_ratio",
+      "ic": 0.0258,
+      "icir": 0.196,
+      "abs_icir": 0.196
+    },
+    {
+      "factor": "vol_compress_10_60",
+      "ic": 0.0259,
+      "icir": 0.193,
+      "abs_icir": 0.193
+    },
+    {
+      "factor": "intraday_sum_10d",
+      "ic": 0.0297,
+      "icir": 0.192,
+      "abs_icir": 0.192
+    },
+    {
+      "factor": "ret_std_40d",
+      "ic": 0.0451,
+      "icir": 0.18,
+      "abs_icir": 0.18
+    },
+    {
+      "factor": "rv_corr_20d",
+      "ic": 0.0231,
+      "icir": 0.168,
+      "abs_icir": 0.168
     }
   ]
 }

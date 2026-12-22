@@ -1,60 +1,90 @@
 {
-  "updated_at": "2026-12-21 23:33",
+  "updated_at": "2026-12-22 10:30",
   "signal_date": "2026-12-21",
-  "retrained_today": false,
+  "retrained_today": true,
   "model_month": "2026-12",
+  "market_temperature": 54,
+  "market_avg_exp_ret20": 1.9,
+  "high_conv_breadth_pct": 57.9,
+  "defensive_shield_alert": false,
   "active_factors": [
     "pos_60d_range",
-    "ret_std_40d",
     "up_dn_vol_ratio_20d",
-    "ret_std_20d",
-    "bias_ma60",
-    "mom_60d",
+    "f_20d_ratio",
+    "intraday_sum_20d",
     "f_5d_ratio",
     "vol_compress_10_60",
-    "f_20d_ratio"
+    "intraday_sum_10d",
+    "ret_std_40d",
+    "rv_corr_20d"
   ],
   "top5": [
     {
       "rank": 1,
-      "code": "7765",
-      "prob_pct": 63.8,
-      "close": 567.0,
-      "atr10_pct": 10.6,
-      "tag": "續留3日"
+      "code": "2049",
+      "name": "上銀",
+      "prob_pct": 64.3,
+      "exp_ret_pct": 2.21,
+      "dual_resonance": true,
+      "close": 382.5,
+      "atr10_pct": 7.5,
+      "v7_bs": 0,
+      "tag": "新進"
     },
     {
       "rank": 2,
-      "code": "2368",
-      "prob_pct": 63.0,
-      "close": 664.0,
-      "atr10_pct": 8.5,
-      "tag": "續留2日"
+      "code": "3260",
+      "name": "威剛",
+      "prob_pct": 62.6,
+      "exp_ret_pct": 1.93,
+      "dual_resonance": true,
+      "close": 329.5,
+      "atr10_pct": 6.3,
+      "v7_bs": 0,
+      "tag": "新進"
     },
     {
       "rank": 3,
-      "code": "6223",
-      "prob_pct": 62.7,
-      "close": 3465.0,
-      "atr10_pct": 7.9,
-      "tag": "續留2日"
+      "code": "2395",
+      "name": "研華",
+      "prob_pct": 60.7,
+      "exp_ret_pct": 1.97,
+      "dual_resonance": true,
+      "close": 853.0,
+      "atr10_pct": 6.8,
+      "v7_bs": 0,
+      "tag": "新進"
     },
     {
       "rank": 4,
-      "code": "4958",
-      "prob_pct": 62.4,
-      "close": 295.0,
-      "atr10_pct": 8.2,
-      "tag": "續留3日"
+      "code": "2359",
+      "name": "所羅門",
+      "prob_pct": 60.0,
+      "exp_ret_pct": 1.97,
+      "dual_resonance": true,
+      "close": 120.0,
+      "atr10_pct": 8.9,
+      "v7_bs": 1,
+      "tag": "新進"
     },
     {
       "rank": 5,
-      "code": "3037",
-      "prob_pct": 62.1,
-      "close": 651.0,
-      "atr10_pct": 8.2,
-      "tag": "續留2日"
+      "code": "3443",
+      "name": "創意",
+      "prob_pct": 59.1,
+      "exp_ret_pct": 1.96,
+      "dual_resonance": true,
+      "close": 6800.0,
+      "atr10_pct": 8.4,
+      "v7_bs": 0,
+      "tag": "新進"
     }
   ],
-  "dropped_from_prev": []
+  "dropped_from_prev": [
+    "2368",
+    "3037",
+    "4958",
+    "6223",
+    "7765"
+  ]
 }
