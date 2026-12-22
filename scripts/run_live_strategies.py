@@ -1019,13 +1019,15 @@ def run_live_strategies():
         f"• <b>[M1 波段5槽×10萬]</b> 持有 <b>{len(active_m1_codes)}/{M1_MAX_SLOTS}槽</b>｜{'🛡️護盾減倉暫停開新倉' if t20_shield_alert else '🟢可依序補槽'}"
     ]
 
-    summary_lines, has_closed = [], False
+    summary_lines, has_closed, idle_count = [], False, 0
     for s_item in strat_list:
         sid, sname = s_item["id"], s_item["name"]
         unit = "點" if s_item.get("asset_type") == "futures" else "%"
         trs = [t for t in ledger["closed_trades"] if t["strat_id"] == sid]
         if not trs:
-            summary_lines.append(f"• {sname}：尚無已平倉紀錄（監控中）")
+            idle_count += 1
+            if is_monday:
+                summary_lines.append(f"• {sname}：尚無已平倉紀錄（監控中）")
         else:
             has_closed = True
             cnt = len(trs)
@@ -1036,13 +1038,8 @@ def run_live_strategies():
             fmt_tot = f"{tot:+.1f} 點" if unit == "點" else f"{tot:+.2f}%"
             summary_lines.append(f"• <b>{sname}</b>：{cnt}筆｜勝率 <b>{wr:.0f}%</b>｜累計 <b>{fmt_tot}</b>{ntd_tag}")
 
-    next_sig_lines = [
-        f"• <b>[{s['strat_name']}]</b> {'台指期 TX' if s['asset']=='futures' else f\"{s['code']} {s['name']}\"} ➔ {s['note']}"
-        for s in ledger["pending_signals"] if s["signal_date"] == latest_date
-    ]
-
-    regime_status_txt = f"<b>讀取失敗</b>（🟡 {temp_cmd_txt}）" if market_temp is None else f"<b>{market_temp} / 100</b>｜{temp_cmd_txt}"
-    entry_display = list(entered_today_msgs) + list(skipped_s1_msgs)
+    if (not is_monday) and idle_count > 0:
+        summary_lines.append(f"• 其餘 {idle_count} 支策略監控中（無已平倉）")
 
     report = [
         f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳）】</b>（{latest_date} 基準）",
@@ -1058,11 +1055,11 @@ def run_live_strategies():
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📦 持有中部位</b>", *holding_msgs])
     if next_sig_lines:
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🎯 今日開盤準備訊號</b>", *next_sig_lines])
-    if has_closed:
+    if summary_lines:
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
     send_telegram_text("\n".join(report), label="7大認證精銳戰報")
     print(f"🎉 正式上線 {active_count} 大認證精銳策略庫追蹤完成！")
-
+    
 
 if __name__ == "__main__":
     run_live_strategies()
