@@ -36,6 +36,7 @@ ENCRYPTED_LEDGER_VAULT_PATH = "public/live_strategies_vault.json"
 REGIME_PATH = "public/market_regime_backtest.json"
 TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 INTRADAY_FEAT_PATH = "data/intraday_breadth_features.parquet"
+T20_FORWARD_PATH = "public/t20_forward_latest.json"
 STOCK_5M_DAILY_DIR = "data/stock_5m/daily"
 STOCK_5M_MONTHLY_DIR = "data/stock_5m/monthly"
 
@@ -44,6 +45,10 @@ TMF_POINT_VALUE = 10
 MAX_TMF_LOTS = 15
 MAX_CONCURRENT_STOCKS = 3
 MAX_DAILY_SHORTS = 2
+M1_MAX_SLOTS = 5
+M1_SLOT_ALLOC_NTD = 100_000
+M1_MAX_NEW_PER_DAY = 2
+M1_STOP_COOLDOWN_DAYS = 3
 
 HEAVY_EXCLUDE = {
     "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
@@ -57,6 +62,7 @@ DEFAULT_STRATEGIES = [
     {"id": "S7",  "name": "⑦ 法人賣超正價差空 (TXO濾網)",                  "asset_type": "futures", "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.34, "priority": 1.18, "active": True},
     {"id": "S2",  "name": "② 隔日沖爆量破VWAP空 (09:15當沖空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.02, "active": True},
     {"id": "S1",  "name": "① 隔日打黑K v5.0 (09:15無量誘多空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 0.95, "active": True},
+    {"id": "M1",  "name": "🤖 AI自動選股波段多單 (T+20吊燈防禦)",          "asset_type": "stock",   "tier": "A",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.12, "active": True},
 ]
 
 
@@ -70,7 +76,7 @@ def load_active_strategy_config():
             if raw:
                 items = raw
         except Exception as e:
-            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 6 大認證精銳：{e}")
+            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 7 大認證精銳：{e}")
     return {x["id"]: x for x in items}, items
 
 
@@ -169,6 +175,17 @@ def extract_s1_and_s2_pool_from_dashboard():
     return chip_date, candidates[:30], s2_watch_cnt
 
 
+def load_t20_forward_payload():
+    if not os.path.exists(T20_FORWARD_PATH):
+        return None
+    try:
+        with open(T20_FORWARD_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"⚠️ 讀取 {T20_FORWARD_PATH} 失敗：{e}")
+        return None
+
+
 def is_third_wednesday(dt_obj):
     return dt_obj.weekday() == 2 and (15 <= dt_obj.day <= 21)
 
@@ -238,63 +255,35 @@ def _simulate_1m_bar_trade(day_tx_1m, entry_time_str, direction, sl_pts, tp_pts=
     sub = day_tx_1m[(day_tx_1m["t5"] >= entry_time_str) & (day_tx_1m["t5"] <= exit_time_str)]
     if len(sub) < 10:
         return None
-
     is_long = (direction == "long")
-    opens = sub["open"].to_numpy(dtype=float)
-    highs = sub["max"].to_numpy(dtype=float)
-    lows = sub["min"].to_numpy(dtype=float)
-    closes = sub["close"].to_numpy(dtype=float)
-    times = sub["t5"].to_numpy(dtype=str)
-
+    opens, highs, lows, closes = sub["open"].to_numpy(float), sub["max"].to_numpy(float), sub["min"].to_numpy(float), sub["close"].to_numpy(float)
+    times = sub["t5"].to_numpy(str)
     entry_p = float(opens[0])
     if entry_p <= 0:
         return None
-
     cur_sl = float(sl_pts)
-    exit_raw = None
-    exit_t = str(times[-1])
-    exit_reason = "收盤平倉"
-
+    exit_raw, exit_t, exit_reason = None, str(times[-1]), "收盤平倉"
     for idx in range(len(opens)):
         op_pnl = (opens[idx] - entry_p) if is_long else (entry_p - opens[idx])
         if idx > 0 and op_pnl <= -cur_sl:
-            exit_raw = op_pnl
-            exit_t = str(times[idx])
-            exit_reason = "跳空觸停損"
+            exit_raw, exit_t, exit_reason = op_pnl, str(times[idx]), "跳空觸停損"
             break
         if idx > 0 and tp_pts is not None and op_pnl >= tp_pts:
-            exit_raw = op_pnl
-            exit_t = str(times[idx])
-            exit_reason = "跳空觸停利"
+            exit_raw, exit_t, exit_reason = op_pnl, str(times[idx]), "跳空觸停利"
             break
-
         worst_pnl = (lows[idx] - entry_p) if is_long else (entry_p - highs[idx])
         if worst_pnl <= -cur_sl:
-            exit_raw = -cur_sl
-            exit_t = str(times[idx])
-            exit_reason = "盤中觸停損"
+            exit_raw, exit_t, exit_reason = -cur_sl, str(times[idx]), "盤中觸停損"
             break
-
         best_pnl = (highs[idx] - entry_p) if is_long else (entry_p - lows[idx])
         if tp_pts is not None and best_pnl >= tp_pts:
-            exit_raw = float(tp_pts)
-            exit_t = str(times[idx])
-            exit_reason = "觸及1.5R停利"
+            exit_raw, exit_t, exit_reason = float(tp_pts), str(times[idx]), "觸及1.5R停利"
             break
-
     if exit_raw is None:
         exit_raw = (closes[-1] - entry_p) if is_long else (entry_p - closes[-1])
-
     net_pts = round(float(exit_raw - cost_pts), 1)
     exit_p = round(entry_p + exit_raw, 1) if is_long else round(entry_p - exit_raw, 1)
-    return {
-        "entry_time": str(times[0]),
-        "exit_time": exit_t,
-        "entry_price": round(entry_p, 1),
-        "exit_price": exit_p,
-        "net_pts": net_pts,
-        "exit_reason": exit_reason
-    }
+    return {"entry_time": str(times[0]), "exit_time": exit_t, "entry_price": round(entry_p, 1), "exit_price": exit_p, "net_pts": net_pts, "exit_reason": exit_reason}
 
 
 def _calc_vol_from_daily_ohlc(ohlc_df):
@@ -304,145 +293,90 @@ def _calc_vol_from_daily_ohlc(ohlc_df):
     atr3 = round(float(rng.tail(3).mean()), 1)
     park5 = None
     if calc_parkinson_range_pts is not None and len(ohlc_df) >= 5:
-        park5 = calc_parkinson_range_pts(
-            ohlc_df["d_high"].to_numpy(dtype=float),
-            ohlc_df["d_low"].to_numpy(dtype=float),
-            ohlc_df["d_close"].to_numpy(dtype=float),
-            window=5
-        )
+        park5 = calc_parkinson_range_pts(ohlc_df["d_high"].to_numpy(float), ohlc_df["d_low"].to_numpy(float), ohlc_df["d_close"].to_numpy(float), window=5)
     if park5 is None or park5 <= 0:
         park5 = atr3
     return atr3, round(float(park5), 1)
 
 
 def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
-    """結算前日 5/5 關認證日內雙主力：09:15 I2b（週三休兵・AA 1.0%）與 09:30 I6（A 0.75%）"""
     today_atr3, today_park5 = 350.0, 350.0
     intraday_settled_msgs = []
-
     if not os.path.exists(TX_1M_CACHE_PATH):
         return today_atr3, today_park5, intraday_settled_msgs
-
     try:
         raw_1m = pd.read_parquet(TX_1M_CACHE_PATH)
         m_df = _clean_tx_1m_frame(raw_1m) if _clean_tx_1m_frame is not None else raw_1m
         if m_df.empty or not {"date", "time", "open", "max", "min", "close"}.issubset(set(m_df.columns)):
             return today_atr3, today_park5, intraday_settled_msgs
-
         m_df["date"] = m_df["date"].astype(str).str.slice(0, 10)
         m_df["t5"] = m_df["time"].astype(str).str.slice(0, 5)
         day_m = m_df[(m_df["date"] <= latest_date) & (m_df["t5"] >= "08:45") & (m_df["t5"] <= "13:45")].sort_values(["date", "t5"])
         if day_m.empty:
             return today_atr3, today_park5, intraday_settled_msgs
-
-        daily_ohlc = day_m.groupby("date", as_index=False).agg(
-            d_high=("max", "max"), d_low=("min", "min"), d_close=("close", "last")
-        ).sort_values("date")
+        daily_ohlc = day_m.groupby("date", as_index=False).agg(d_high=("max", "max"), d_low=("min", "min"), d_close=("close", "last")).sort_values("date")
         today_atr3, today_park5 = _calc_vol_from_daily_ohlc(daily_ohlc)
-
         if not os.path.exists(INTRADAY_FEAT_PATH):
             return today_atr3, today_park5, intraday_settled_msgs
-
         fdf = pd.read_parquet(INTRADAY_FEAT_PATH)
         fdf["date"] = fdf["date"].astype(str).str.slice(0, 10)
         row_sub = fdf[fdf["date"] == latest_date]
         tx_latest_1m = day_m[day_m["date"] == latest_date]
         if row_sub.empty or len(tx_latest_1m) < 30:
             return today_atr3, today_park5, intraday_settled_msgs
-
         prev_ohlc = daily_ohlc[daily_ohlc["date"] < latest_date]
         _, settle_park5 = _calc_vol_from_daily_ohlc(prev_ohlc) if not prev_ohlc.empty else (today_atr3, today_park5)
-
         g30 = tx_latest_1m[tx_latest_1m["t5"] <= "09:30"]
         if not g30.empty:
-            p30 = float(g30.iloc[-1]["close"])
-            hi30, lo30 = float(g30["max"].max()), float(g30["min"].min())
+            p30, hi30, lo30 = float(g30.iloc[-1]["close"]), float(g30["max"].max()), float(g30["min"].min())
             pos30 = (p30 - lo30) / (hi30 - lo30) if hi30 > lo30 else 0.5
         else:
             pos30 = 0.5
-
         latest_wd = datetime.strptime(latest_date, "%Y-%m-%d").weekday()
         r = row_sub.iloc[-1].to_dict()
         existing_ids = {t.get("id") for t in ledger.get("closed_trades", [])}
-
         i2b_price_hit = (float(r["tx_gap_pct"]) >= 0.15) and (float(r["s15_tsmc_ret"]) <= 0.0) and (float(r["s15_tech_bk"]) >= 0.65)
         if i2b_price_hit and latest_wd == 2:
-            intraday_settled_msgs.append(
-                f"• [方案B週三避險略過] {latest_date} 雖達 I2b 價量條件，因逢週三週選結算 SKIP 休兵未進場"
-            )
-
+            intraday_settled_msgs.append(f"• [方案B週三避險略過] {latest_date} 雖達 I2b 價量條件，因逢週三週選結算 SKIP 休兵未進場")
         intraday_rules = [
             {
-                "strat_id": "I2b",
-                "strat_name": strat_cfg.get("I2b", {}).get("name", "⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)"),
-                "direction": "放空", "dir_code": "short",
-                "hit": (latest_wd != 2) and i2b_price_hit,
-                "entry_time": "09:16", "exit_time": "13:30",
-                "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5,
+                "strat_id": "I2b", "strat_name": strat_cfg.get("I2b", {}).get("name", "I2b"),
+                "direction": "放空", "dir_code": "short", "hit": (latest_wd != 2) and i2b_price_hit,
+                "entry_time": "09:16", "exit_time": "13:30", "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5,
                 "risk_pct": float(strat_cfg.get("I2b", {}).get("risk_pct", 0.010)),
             },
             {
-                "strat_id": "I6",
-                "strat_name": strat_cfg.get("I6", {}).get("name", "⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)"),
+                "strat_id": "I6", "strat_name": strat_cfg.get("I6", {}).get("name", "I6"),
                 "direction": "做多", "dir_code": "long",
                 "hit": (-0.25 < float(r["tx_gap_pct"]) <= 0.80) and (pos30 >= 0.65) and (float(r["s30_tech_ret"]) >= 0.35) and (float(r["s30_core_bk"]) <= 0.25),
-                "entry_time": "09:31", "exit_time": "13:30",
-                "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5,
+                "entry_time": "09:31", "exit_time": "13:30", "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5,
                 "risk_pct": float(strat_cfg.get("I6", {}).get("risk_pct", 0.0075)),
             }
         ]
-
         for rule in intraday_rules:
             if (rule["strat_id"] not in strat_cfg) or (not rule["hit"]):
                 continue
             tid = f"{rule['strat_id']}_{latest_date}_TX"
             if tid in existing_ids:
                 continue
-
             sl_pts = round(float(np.clip(rule["vol_ref"] * rule["sl_mult"], 70.0, 900.0)), 0)
             tp_pts = round(sl_pts * rule["tp_r"], 0) if rule["tp_r"] is not None else None
             tmf_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * rule["risk_pct"]) // (sl_pts * TMF_POINT_VALUE))))
-
-            sim = _simulate_1m_bar_trade(
-                tx_latest_1m, rule["entry_time"], rule["dir_code"],
-                sl_pts=sl_pts, tp_pts=tp_pts, exit_time_str=rule["exit_time"], cost_pts=6.0
-            )
+            sim = _simulate_1m_bar_trade(tx_latest_1m, rule["entry_time"], rule["dir_code"], sl_pts=sl_pts, tp_pts=tp_pts, exit_time_str=rule["exit_time"], cost_pts=6.0)
             if sim is None:
                 continue
-
             net_ntd = int(round(sim["net_pts"] * TMF_POINT_VALUE * tmf_lots, 0))
-            rec = {
-                "id": tid,
-                "strat_id": rule["strat_id"],
-                "strat_name": rule["strat_name"],
-                "asset": "futures",
-                "code": "TX",
-                "name": "台指期(當沖)",
-                "direction": rule["direction"],
-                "entry_date": latest_date,
-                "exit_date": latest_date,
-                "entry_time": sim["entry_time"],
-                "exit_time": sim["exit_time"],
-                "entry_price": sim["entry_price"],
-                "exit_price": sim["exit_price"],
-                "hold_days": 0,
-                "days_held": 0,
-                "vol_ref": round(rule["vol_ref"], 1),
-                "stop_pts": sl_pts,
-                "tmf_lots": tmf_lots,
-                "net_pnl": sim["net_pts"],
-                "net_ntd": net_ntd,
-                "unit": "點",
-                "exit_reason": f"{sim['exit_reason']}({sim['exit_time']})"
-            }
-            ledger["closed_trades"].append(rec)
-            intraday_settled_msgs.append(
-                f"• <b>[{rule['strat_name']}]</b> {tmf_lots}口微台 ({sim['entry_time']}進 {sim['entry_price']:,.0f} ➔ {sim['exit_time']} {sim['exit_reason']})：<b>{sim['net_pts']:+.1f} 點（{net_ntd:+,}元）</b>"
-            )
-            print(f"✅ 日內當沖自動結算入帳：{tid} -> {sim['net_pts']:+.1f} 點 ({net_ntd:+,}元)")
+            ledger["closed_trades"].append({
+                "id": tid, "strat_id": rule["strat_id"], "strat_name": rule["strat_name"],
+                "asset": "futures", "code": "TX", "name": "台指期(當沖)", "direction": rule["direction"],
+                "entry_date": latest_date, "exit_date": latest_date, "entry_time": sim["entry_time"], "exit_time": sim["exit_time"],
+                "entry_price": sim["entry_price"], "exit_price": sim["exit_price"], "hold_days": 0, "days_held": 0,
+                "vol_ref": round(rule["vol_ref"], 1), "stop_pts": sl_pts, "tmf_lots": tmf_lots,
+                "net_pnl": sim["net_pts"], "net_ntd": net_ntd, "unit": "點", "exit_reason": f"{sim['exit_reason']}({sim['exit_time']})"
+            })
+            intraday_settled_msgs.append(f"• <b>[{rule['strat_name']}]</b> {tmf_lots}口微台：<b>{sim['net_pts']:+.1f} 點（{net_ntd:+,}元）</b>")
     except Exception as e:
-        print(f"⚠️ 日內 1 分 K 結算與波動計算警告：{e}")
-
+        print(f"⚠️ 日內 1 分 K 結算警告：{e}")
     return today_atr3, today_park5, intraday_settled_msgs
 
 
@@ -450,12 +384,10 @@ def settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map):
     settled_msgs = []
     if "S2" not in strat_cfg:
         return settled_msgs
-
     try:
         daily_files = sorted(glob(os.path.join(STOCK_5M_DAILY_DIR, "*.parquet")))
         recent_files = [fp for fp in daily_files if os.path.basename(fp).replace(".parquet", "") <= latest_date][-5:]
         frames = [pd.read_parquet(fp) for fp in recent_files]
-
         if len(recent_files) < 3:
             monthly_files = sorted(glob(os.path.join(STOCK_5M_MONTHLY_DIR, "*.parquet")))[-1:]
             for mfp in monthly_files:
@@ -463,138 +395,69 @@ def settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map):
                 mdf = mdf[mdf["date"].astype(str) <= latest_date]
                 last_m_dates = sorted(mdf["date"].astype(str).unique().tolist())[-4:]
                 frames.insert(0, mdf[mdf["date"].isin(last_m_dates)])
-
         if not frames:
             return settled_msgs
-
         df = pd.concat(frames, ignore_index=True)
-        df["code"] = df["code"].astype(str).str.strip()
-        df["date"] = df["date"].astype(str).str.slice(0, 10)
-        df["time"] = df["time"].astype(str).str.slice(0, 5)
-        df = df[
-            (df["date"] <= latest_date)
-            & (df["code"].str.len() == 4)
-            & df["code"].str.isdigit()
-            & (~df["code"].str.startswith(("00", "28", "58", "60")))
-        ].copy()
+        df["code"], df["date"], df["time"] = df["code"].astype(str).str.strip(), df["date"].astype(str).str.slice(0, 10), df["time"].astype(str).str.slice(0, 5)
+        df = df[(df["date"] <= latest_date) & (df["code"].str.len() == 4) & df["code"].str.isdigit() & (~df["code"].str.startswith(("00", "28", "58", "60")))].copy()
         if df.empty or (latest_date not in df["date"].values):
             return settled_msgs
-
         df = df.drop_duplicates(["code", "date", "time"], keep="last").sort_values(["code", "date", "time"]).reset_index(drop=True)
-        daily = df.groupby(["code", "date"], as_index=False).agg(
-            d_open=("open", "first"), d_close=("close", "last"), d_vol=("volume", "sum")
-        ).sort_values(["code", "date"]).reset_index(drop=True)
-
+        daily = df.groupby(["code", "date"], as_index=False).agg(d_open=("open", "first"), d_close=("close", "last"), d_vol=("volume", "sum")).sort_values(["code", "date"]).reset_index(drop=True)
         if daily["date"].nunique() < 3:
             return settled_msgs
-
         daily["prev_c"] = daily.groupby("code")["d_close"].shift(1)
         daily["prev2_c"] = daily.groupby("code")["d_close"].shift(2)
         daily["prev_vol"] = daily.groupby("code")["d_vol"].shift(1)
         daily["prev_ret"] = (daily["prev_c"] - daily["prev2_c"]) / daily["prev2_c"] * 100.0
         daily["prev_amt"] = daily["prev_c"] * daily["prev_vol"]
-
-        today_base = daily[
-            (daily["date"] == latest_date)
-            & (daily["prev_c"] >= 15.0)
-            & (daily["prev_amt"] >= 8e7)
-            & (daily["prev_vol"] > 0)
-            & (daily["prev_ret"] >= 5.5)
-        ].copy()
+        today_base = daily[(daily["date"] == latest_date) & (daily["prev_c"] >= 15.0) & (daily["prev_amt"] >= 8e7) & (daily["prev_vol"] > 0) & (daily["prev_ret"] >= 5.5)].copy()
         if today_base.empty:
             return settled_msgs
-
         df_today = df[(df["date"] == latest_date) & (df["code"].isin(today_base["code"].unique()))].copy()
         df_today["tp_v"] = ((df_today["high"].astype(float) + df_today["low"].astype(float) + df_today["close"].astype(float)) / 3.0) * df_today["volume"].astype(float)
-
-        s15 = df_today[df_today["time"] <= "09:10"].groupby("code", as_index=False).agg(
-            op0900=("open", "first"), hi_s=("high", "max"), lo_s=("low", "min"),
-            cl_s=("close", "last"), vol_s=("volume", "sum"), pv_s=("tp_v", "sum")
-        )
+        s15 = df_today[df_today["time"] <= "09:10"].groupby("code", as_index=False).agg(op0900=("open", "first"), hi_s=("high", "max"), lo_s=("low", "min"), cl_s=("close", "last"), vol_s=("volume", "sum"), pv_s=("tp_v", "sum"))
         s15["vwap_s"] = s15["pv_s"] / s15["vol_s"].replace(0, np.nan)
         m15 = today_base.merge(s15, on="code", how="inner")
         m15["gap_pct"] = (m15["op0900"] - m15["prev_c"]) / m15["prev_c"] * 100.0
         m15["vol_share"] = m15["vol_s"] / m15["prev_vol"]
-
-        cands = m15[
-            (m15["gap_pct"] >= 1.0) & (m15["gap_pct"] <= 6.5)
-            & (m15["vol_share"] >= 0.20)
-            & (m15["cl_s"] < m15["vwap_s"])
-            & (m15["cl_s"] < m15["op0900"])
-        ].sort_values("vol_share", ascending=False).head(3)
-
-        if cands.empty:
-            return settled_msgs
-
+        cands = m15[(m15["gap_pct"] >= 1.0) & (m15["gap_pct"] <= 6.5) & (m15["vol_share"] >= 0.20) & (m15["cl_s"] < m15["vwap_s"]) & (m15["cl_s"] < m15["op0900"])].sort_values("vol_share", ascending=False).head(3)
         existing_ids = {t.get("id") for t in ledger.get("closed_trades", [])}
         sname = strat_cfg["S2"]["name"]
-
         for _, r in cands.iterrows():
             code = str(r["code"])
             tid = f"S2_{latest_date}_{code}"
             if tid in existing_ids:
                 continue
-
             bars = df_today[(df_today["code"] == code) & (df_today["time"] >= "09:15") & (df_today["time"] <= "13:20")].sort_values("time")
             if len(bars) < 3 or str(bars.iloc[0]["time"]) != "09:15":
                 continue
-
-            entry_p = float(bars.iloc[0]["open"])
-            prev_c = float(r["prev_c"])
+            entry_p, prev_c = float(bars.iloc[0]["open"]), float(r["prev_c"])
             if entry_p <= prev_c * 0.985 or entry_p >= prev_c * 1.090:
                 continue
-
-            sl_p = min(entry_p * 1.045, max(float(r["hi_s"]) * 1.008, entry_p * 1.015))
-            lu_p = prev_c * 1.098
-            hi_arr = bars["high"].to_numpy(dtype=float)
-            cl_arr = bars["close"].to_numpy(dtype=float)
-
-            raw_ret = None
-            exit_p = float(cl_arr[-1])
-            exit_reason = "13:20尾盤回補"
-            for idx_b in range(len(cl_arr)):
-                if hi_arr[idx_b] >= lu_p:
-                    raw_ret = -((lu_p - entry_p) / entry_p * 100.0 + 0.50)
-                    exit_p = round(lu_p, 2)
-                    exit_reason = "觸漲停回補懲罰"
+            sl_p, lu_p = min(entry_p * 1.045, max(float(r["hi_s"]) * 1.008, entry_p * 1.015)), prev_c * 1.098
+            hi_arr, cl_arr = bars["high"].to_numpy(float), bars["close"].to_numpy(float)
+            raw_ret, exit_p, exit_reason = None, float(cl_arr[-1]), "13:20尾盤回補"
+            for hb in hi_arr:
+                if hb >= lu_p:
+                    raw_ret, exit_p, exit_reason = -((lu_p - entry_p) / entry_p * 100.0 + 0.50), round(lu_p, 2), "觸漲停回補懲罰"
                     break
-                if hi_arr[idx_b] >= sl_p:
-                    raw_ret = -((sl_p - entry_p) / entry_p * 100.0)
-                    exit_p = round(sl_p, 2)
-                    exit_reason = "破早盤高點停損"
+                if hb >= sl_p:
+                    raw_ret, exit_p, exit_reason = -((sl_p - entry_p) / entry_p * 100.0), round(sl_p, 2), "破早盤高點停損"
                     break
             if raw_ret is None:
                 raw_ret = (entry_p - exit_p) / entry_p * 100.0
-
             net_pct = round(float(raw_ret - 0.30), 2)
             nm = name_map.get(code, code)
-            rec = {
-                "id": tid,
-                "strat_id": "S2",
-                "strat_name": sname,
-                "asset": "stock",
-                "code": code,
-                "name": nm,
-                "direction": "放空",
-                "entry_date": latest_date,
-                "exit_date": latest_date,
-                "entry_price": round(entry_p, 2),
-                "exit_price": round(exit_p, 2),
-                "hold_days": 0,
-                "days_held": 0,
-                "alloc_ntd": 100_000,
-                "net_pnl": net_pct,
-                "unit": "%",
-                "exit_reason": exit_reason
-            }
-            ledger["closed_trades"].append(rec)
-            settled_msgs.append(
-                f"• <b>[{sname}]</b> {code} {nm} (09:15空 {entry_p:.2f} ➔ {exit_p:.2f} {exit_reason})：<b>{net_pct:+.2f}%</b>"
-            )
-            print(f"✅ S2 個股 5m 當沖自動結算入帳：{tid} -> {net_pct:+.2f}%")
+            ledger["closed_trades"].append({
+                "id": tid, "strat_id": "S2", "strat_name": sname, "asset": "stock", "code": code, "name": nm,
+                "direction": "放空", "entry_date": latest_date, "exit_date": latest_date, "entry_price": round(entry_p, 2),
+                "exit_price": round(exit_p, 2), "hold_days": 0, "days_held": 0, "alloc_ntd": 100_000,
+                "net_pnl": net_pct, "unit": "%", "exit_reason": exit_reason
+            })
+            settled_msgs.append(f"• <b>[{sname}]</b> {code} {nm}：<b>{net_pct:+.2f}%</b>")
     except Exception as e:
-        print(f"⚠️ S2 個股 5 分 K 當沖結算警告：{e}")
-
+        print(f"⚠️ S2 結算警告：{e}")
     return settled_msgs
 
 
@@ -604,22 +467,16 @@ def decrypt_ledger_vault():
     try:
         with open(ENCRYPTED_LEDGER_VAULT_PATH, "r", encoding="utf-8") as f:
             v = json.load(f)
-        salt = base64.b64decode(v["salt"])
-        iv = base64.b64decode(v["iv"])
-        ct = base64.b64decode(v["ct"])
-        iterations = int(v.get("iter", 150000))
-
-        kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
-        key = kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))
-        raw_bytes = AESGCM(key).decrypt(iv, ct, None)
-        data = json.loads(raw_bytes.decode("utf-8"))
+        salt, iv, ct = base64.b64decode(v["salt"]), base64.b64decode(v["iv"]), base64.b64decode(v["ct"])
+        kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=int(v.get("iter", 150000)))
+        data = json.loads(AESGCM(kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))).decrypt(iv, ct, None).decode("utf-8"))
         if isinstance(data, dict):
             data.setdefault("open_positions", [])
             data.setdefault("closed_trades", [])
             data.setdefault("pending_signals", [])
             return data
     except Exception as e:
-        print(f"⚠️ 解密 {ENCRYPTED_LEDGER_VAULT_PATH} 失敗：{e}")
+        print(f"⚠️ 解密金庫失敗：{e}")
     return None
 
 
@@ -646,24 +503,18 @@ def save_encrypted_ledger_vault(ledger_data):
     if not ALPHA_LAB_PASSWORD:
         return
     raw_bytes = json.dumps(ledger_data, ensure_ascii=False, default=_json_default).encode("utf-8")
-    salt = os.urandom(16)
-    iv = os.urandom(12)
-    iterations = 150000
-    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations)
-    key = kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))
-    ciphertext = AESGCM(key).encrypt(iv, raw_bytes, None)
-
+    salt, iv = os.urandom(16), os.urandom(12)
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=150000)
     vault_payload = {
-        "v": 1, "alg": "AES-256-GCM", "kdf": "PBKDF2-SHA256", "iter": iterations,
+        "v": 1, "alg": "AES-256-GCM", "kdf": "PBKDF2-SHA256", "iter": 150000,
         "salt": base64.b64encode(salt).decode("ascii"),
         "iv": base64.b64encode(iv).decode("ascii"),
-        "ct": base64.b64encode(ciphertext).decode("ascii"),
+        "ct": base64.b64encode(AESGCM(kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))).encrypt(iv, raw_bytes, None)).decode("ascii"),
         "updated_at": ledger_data.get("updated_at", "")
     }
     os.makedirs(os.path.dirname(ENCRYPTED_LEDGER_VAULT_PATH), exist_ok=True)
     with open(ENCRYPTED_LEDGER_VAULT_PATH, "w", encoding="utf-8") as f:
         json.dump(vault_payload, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"🔐 正式上線策略加密金庫已更新：{ENCRYPTED_LEDGER_VAULT_PATH}")
 
 
 def save_ledger(ledger):
@@ -690,8 +541,7 @@ def get_stock_name_map():
 
 def fetch_recent_stock_df(codes, days=90):
     now_tw = datetime.utcnow() + timedelta(hours=8)
-    end_str = now_tw.strftime("%Y-%m-%d")
-    start_str = (now_tw - timedelta(days=days)).strftime("%Y-%m-%d")
+    end_str, start_str = now_tw.strftime("%Y-%m-%d"), (now_tw - timedelta(days=days)).strftime("%Y-%m-%d")
     frames = []
     for code in codes:
         p_df = fetch_finmind("TaiwanStockPrice", data_id=code, start_date=start_str, end_date=end_str)
@@ -706,100 +556,114 @@ def fetch_recent_stock_df(codes, days=90):
         p_df["code"] = code
         p_df["vol_lots"] = p_df["Trading_Volume"] / 1000.0
         p_df["prev_close"] = p_df["close"].shift(1)
-        p_df["range_pct"] = (p_df["max"] - p_df["min"]) / p_df["prev_close"] * 100.0
+        p_df["chg_pct"] = (p_df["close"] - p_df["prev_close"]) / p_df["prev_close"].replace(0, np.nan) * 100.0
+        p_df["range_pct"] = (p_df["max"] - p_df["min"]) / p_df["prev_close"].replace(0, np.nan) * 100.0
         p_df["ma20"] = p_df["close"].rolling(20).mean()
         p_df["bias_ma20"] = (p_df["close"] - p_df["ma20"]) / p_df["ma20"] * 100.0
         p_df["vr1"] = p_df["vol_lots"] / p_df["vol_lots"].shift(1).replace(0, np.nan)
-        p_df["atr10_pct"] = p_df["range_pct"].rolling(10).mean().fillna(3.0)
+        p_df["atr10_pct"] = p_df["range_pct"].rolling(10).mean().fillna(5.0)
         frames.append(p_df)
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
 def fetch_recent_full_session_tx(days=120):
     now_tw = datetime.utcnow() + timedelta(hours=8)
-    end_str = now_tw.strftime("%Y-%m-%d")
-    start_str = (now_tw - timedelta(days=days)).strftime("%Y-%m-%d")
+    end_str, start_str = now_tw.strftime("%Y-%m-%d"), (now_tw - timedelta(days=days)).strftime("%Y-%m-%d")
     tx_raw = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_str, end_date=end_str)
     if tx_raw.empty:
         return pd.DataFrame()
-
     if "contract_date" in tx_raw.columns:
         c_ser = tx_raw["contract_date"].astype(str).str.strip()
         tx_raw = tx_raw[~c_ser.str.contains("/") & (c_ser.str.len() <= 6)].copy()
-
     for col in ["open", "max", "min", "close", "volume"]:
         if col in tx_raw.columns:
             tx_raw[col] = tx_raw[col].apply(sfloat)
     tx_raw = tx_raw[tx_raw["close"] > 0].copy()
-
     if "trading_session" in tx_raw.columns:
         day_df = tx_raw[tx_raw["trading_session"] == "position"].sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date")
         night_df = tx_raw[tx_raw["trading_session"] == "after_market"].sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date")
     else:
         day_df = tx_raw.sort_values(["date", "volume"], ascending=[True, False]).drop_duplicates("date")
         night_df = pd.DataFrame()
-
     day_df = day_df.sort_values("date").reset_index(drop=True)
     night_map = night_df.set_index("date")[["open", "max", "min", "close"]].to_dict("index") if not night_df.empty else {}
-
     full_rows = []
     for _, row in day_df.iterrows():
         d_str = str(row["date"])
-        n_bar = night_map.get(d_str)
-        sess_open = n_bar["open"] if n_bar and n_bar["open"] > 0 else row["open"]
-        sess_high = max(row["max"], n_bar["max"]) if n_bar and n_bar["max"] > 0 else row["max"]
-        sess_low = min(row["min"], n_bar["min"]) if n_bar and n_bar["min"] > 0 else row["min"]
+        nb = night_map.get(d_str)
         full_rows.append({
-            "date": d_str, "open": sess_open, "max": sess_high, "min": sess_low, "close": row["close"],
-            "day_open": row["open"], "day_max": row["max"], "day_min": row["min"],
-            "night_open": n_bar["open"] if n_bar else row["open"],
-            "night_max": n_bar["max"] if n_bar else row["max"],
-            "night_min": n_bar["min"] if n_bar else row["min"],
-            "night_close": n_bar["close"] if n_bar else row["open"]
+            "date": d_str,
+            "open": nb["open"] if nb and nb["open"] > 0 else row["open"],
+            "max": max(row["max"], nb["max"]) if nb and nb["max"] > 0 else row["max"],
+            "min": min(row["min"], nb["min"]) if nb and nb["min"] > 0 else row["min"],
+            "close": row["close"], "day_open": row["open"], "day_max": row["max"], "day_min": row["min"],
+            "night_open": nb["open"] if nb else row["open"], "night_max": nb["max"] if nb else row["max"],
+            "night_min": nb["min"] if nb else row["min"], "night_close": nb["close"] if nb else row["open"]
         })
-
     tx = pd.DataFrame(full_rows)
     prev_c = tx["close"].shift(1)
     tr = pd.concat([tx["max"] - tx["min"], (tx["max"] - prev_c).abs(), (tx["min"] - prev_c).abs()], axis=1).max(axis=1)
     tx["atr_3"] = tr.rolling(3).mean().fillna(250.0)
-
     taiex = fetch_finmind("TaiwanStockPrice", data_id="TAIEX", start_date=start_str, end_date=end_str)
     if not taiex.empty:
         taiex["idx_c"] = taiex["close"].apply(sfloat)
-        taiex = taiex.sort_values("date").drop_duplicates("date")
-        tx = tx.merge(taiex[["date", "idx_c"]], on="date", how="left")
+        tx = tx.merge(taiex.sort_values("date").drop_duplicates("date")[["date", "idx_c"]], on="date", how="left")
         tx["basis_pct"] = (tx["close"] - tx["idx_c"]) / tx["idx_c"] * 100.0
     else:
         tx["basis_pct"] = 0.0
-
     inst = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=start_str, end_date=end_str)
     if not inst.empty:
         inst["diff_yi"] = (inst["buy"].apply(sfloat) - inst["sell"].apply(sfloat)) / 1e8
-        tot_s = inst.groupby("date")["diff_yi"].sum().rename("inst_total_yi")
-        f_s = inst[inst["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum().rename("foreign_yi")
-        tx = tx.merge(tot_s, on="date", how="left").merge(f_s, on="date", how="left")
+        tx = tx.merge(inst.groupby("date")["diff_yi"].sum().rename("inst_total_yi"), on="date", how="left")
+        tx = tx.merge(inst[inst["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum().rename("foreign_yi"), on="date", how="left")
     else:
-        tx["inst_total_yi"] = 0.0
-        tx["foreign_yi"] = 0.0
-
-    tx["inst_total_yi"] = tx["inst_total_yi"].fillna(0.0)
-    tx["foreign_yi"] = tx["foreign_yi"].fillna(0.0)
+        tx["inst_total_yi"], tx["foreign_yi"] = 0.0, 0.0
+    tx["inst_total_yi"], tx["foreign_yi"] = tx["inst_total_yi"].fillna(0.0), tx["foreign_yi"].fillna(0.0)
     tx["ma20"] = tx["close"].rolling(20).mean()
     tx["bias_ma20"] = (tx["close"] - tx["ma20"]) / tx["ma20"] * 100.0
     return tx
+
+
+def _build_m1_cooldown_map(ledger, cal_dates_sorted):
+    """回傳 code -> 最近一次停損/吊燈出場日（用於計算冷卻交易日數）"""
+    stop_map = {}
+    for t in ledger.get("closed_trades", []):
+        if t.get("strat_id") == "M1" and str(t.get("exit_reason", "")).startswith(("吊燈", "停損")):
+            c = str(t.get("code", "")).strip()
+            ed = str(t.get("exit_date", "")).strip()
+            if c and ed and ed > stop_map.get(c, ""):
+                stop_map[c] = ed
+    return stop_map
+
+
+def _is_m1_in_cooldown(code, signal_date, stop_map, cal_dates_sorted):
+    last_stop_d = stop_map.get(str(code).strip())
+    if not last_stop_d:
+        return False, 0
+    if cal_dates_sorted:
+        # 計算 last_stop_d 之後至 signal_date 之間經過幾個交易日
+        past_after_stop = [d for d in cal_dates_sorted if last_stop_d < d <= signal_date]
+        elapsed_td = len(past_after_stop)
+        if elapsed_td < M1_STOP_COOLDOWN_DAYS:
+            return True, elapsed_td
+    return False, M1_STOP_COOLDOWN_DAYS
 
 
 def run_live_strategies():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     strat_cfg, strat_list = load_active_strategy_config()
     active_count = len(strat_list)
-    print(f"📡 啟動【正式上線策略庫（{active_count} 大五關認證精銳）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【正式上線策略庫（{active_count} 大認證精銳）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
     market_temp, target_exp_pct, temp_cmd_txt = get_today_temperature()
 
     dash_chip_date, s1_dash_candidates, s2_watch_cnt = extract_s1_and_s2_pool_from_dashboard()
+    t20_payload = load_t20_forward_payload()
+    t20_top5 = (t20_payload or {}).get("top5", [])
+    t20_shield_alert = bool((t20_payload or {}).get("defensive_shield_alert", False))
+
     target_codes = []
     for p in ledger["open_positions"]:
         if p.get("asset") == "stock" and p.get("code"):
@@ -808,9 +672,11 @@ def run_live_strategies():
         if s.get("asset") == "stock" and s.get("code") and s.get("strat_id") in strat_cfg:
             target_codes.append(str(s["code"]).strip())
     for s in s1_dash_candidates[:15]:
-        c_str = str(s.get("c", "")).strip()
-        if len(c_str) == 4:
-            target_codes.append(c_str)
+        if len(str(s.get("c", "")).strip()) == 4:
+            target_codes.append(str(s["c"]).strip())
+    for x in t20_top5:
+        if len(str(x.get("code", "")).strip()) == 4:
+            target_codes.append(str(x["code"]).strip())
     target_codes = list(dict.fromkeys(target_codes))
 
     sdf = fetch_recent_stock_df(target_codes, days=90) if target_codes else pd.DataFrame()
@@ -822,6 +688,7 @@ def run_live_strategies():
 
     latest_date = str(tx["date"].max()) if not tx.empty else str(sdf["date"].max())
     dt_latest = datetime.strptime(latest_date, "%Y-%m-%d")
+    cal_dates_sorted = sorted(sdf["date"].astype(str).unique().tolist()) if not sdf.empty else []
 
     stock_today = {}
     if not sdf.empty:
@@ -830,18 +697,15 @@ def run_live_strategies():
 
     tx_today = tx[tx["date"] == latest_date].iloc[-1].to_dict() if (not tx.empty and latest_date in tx["date"].values) else None
 
-    entered_today_msgs = []
-    exited_today_msgs = []
-    holding_msgs = []
-    skipped_s1_msgs = []
+    entered_today_msgs, exited_today_msgs, holding_msgs, skipped_s1_msgs = [], [], [], []
 
     day_atr3, day_park5, intraday_settled_msgs = get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg)
     exited_today_msgs.extend(intraday_settled_msgs)
-    s2_settled_msgs = settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map)
-    exited_today_msgs.extend(s2_settled_msgs)
+    exited_today_msgs.extend(settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map))
 
     remaining_pending = []
-    active_stock_codes = {p["code"] for p in ledger["open_positions"] if p["asset"] == "stock"}
+    active_s1_codes = {p["code"] for p in ledger["open_positions"] if p.get("asset") == "stock" and p.get("strat_id") != "M1"}
+    active_m1_codes = {p["code"] for p in ledger["open_positions"] if p.get("asset") == "stock" and p.get("strat_id") == "M1"}
     already_entered_ids = {p["id"] for p in ledger["open_positions"]} | {t["id"] for t in ledger["closed_trades"] if "id" in t}
 
     for sig in ledger["pending_signals"]:
@@ -851,7 +715,7 @@ def run_live_strategies():
             remaining_pending.append(sig)
             continue
 
-        code = sig["code"]
+        code = str(sig["code"]).strip()
         pos_id = f"{sig['strat_id']}_{latest_date}_{code}"
         if pos_id in already_entered_ids:
             continue
@@ -861,7 +725,7 @@ def run_live_strategies():
             entry_sess = sig.get("entry_session", "day_open")
             open_p = float(tx_today["day_open"]) if entry_sess == "day_open" else float(tx_today["open"])
             tmf_lots = int(sig.get("tmf_lots", 1))
-            pos = {
+            ledger["open_positions"].append({
                 "id": pos_id, "strat_id": sig["strat_id"], "strat_name": sig["strat_name"],
                 "asset": "futures", "code": "TX", "name": "台指期",
                 "direction": sig["direction"], "entry_date": latest_date, "entry_session": entry_sess,
@@ -869,40 +733,51 @@ def run_live_strategies():
                 "atr3_ref": float(sig.get("atr3_ref", 250.0)), "stop_pts": float(sig.get("stop_pts", 250.0)),
                 "be_trig_pts": sig.get("be_trig_pts"), "trail_trig_pts": sig.get("trail_trig_pts"),
                 "trail_back_pts": sig.get("trail_back_pts"), "best_profit_pts": 0.0, "tmf_lots": tmf_lots
-            }
-            ledger["open_positions"].append(pos)
+            })
             entered_today_msgs.append(
-                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']}・<b>{tmf_lots}口微台</b>)｜日盤08:45進場 <b>{open_p:,.0f}</b>（停損 {pos['stop_pts']:.0f}點）"
+                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']}・<b>{tmf_lots}口微台</b>)｜08:45進場 <b>{open_p:,.0f}</b>"
             )
         elif (not is_fut) and code in stock_today:
-            if len(active_stock_codes) >= MAX_CONCURRENT_STOCKS or code in active_stock_codes:
-                continue
             q = stock_today[code]
             open_p = float(q["open"])
-            prev_c = float(sig["signal_close"]) if float(sig.get("signal_close", 0) or 0) > 0 else float(q["prev_close"])
-            gap_pct = (open_p - prev_c) / prev_c * 100.0 if prev_c > 0 else 0.0
-
-            if sig["strat_id"] == "S1":
-                if not (0.5 <= gap_pct <= 3.0 and q["vr1"] <= 0.85 and q["atr10_pct"] <= 6.0):
-                    nm_s1 = sig.get("name") or name_map.get(code, code)
-                    skipped_s1_msgs.append(
-                        f"• [S1紀律略過] {code} {nm_s1}：開盤 {gap_pct:+.2f}%｜量比 {q['vr1']:.2f}x｜ATR10 {q['atr10_pct']:.1f}%"
-                    )
+            if sig["strat_id"] == "M1":
+                if len(active_m1_codes) >= M1_MAX_SLOTS or code in active_m1_codes:
                     continue
-
-            active_stock_codes.add(code)
-            pos = {
-                "id": pos_id, "strat_id": sig["strat_id"], "strat_name": sig["strat_name"],
-                "asset": "stock", "code": code, "name": sig.get("name") or name_map.get(code, code),
-                "direction": sig["direction"], "entry_date": latest_date, "entry_price": open_p,
-                "hold_days": sig["hold_days"], "days_held": 0,
-                "alloc_ntd": int(sig.get("alloc_ntd", 100_000)),
-                "stop_pct": float(sig.get("stop_pct", -4.0)), "best_profit_pct": 0.0
-            }
-            ledger["open_positions"].append(pos)
-            entered_today_msgs.append(
-                f"• <b>[{sig['strat_name']}]</b> {code} {pos['name']} ({sig['direction']}・配置{pos['alloc_ntd']/10000:.1f}萬)｜開盤進場 <b>{open_p:.2f}</b>"
-            )
+                atr10_v = float(q.get("atr10_pct", 5.0) or 5.0)
+                sl_pct = -float(np.clip(1.8 * atr10_v, 8.0, 14.0))
+                active_m1_codes.add(code)
+                ledger["open_positions"].append({
+                    "id": pos_id, "strat_id": "M1", "strat_name": sig["strat_name"],
+                    "asset": "stock", "code": code, "name": sig.get("name") or name_map.get(code, code),
+                    "direction": "做多", "entry_date": latest_date, "entry_price": open_p,
+                    "peak_price": open_p, "atr10_ref": round(atr10_v, 2),
+                    "hold_days": 20, "days_held": 0,
+                    "alloc_ntd": int(sig.get("alloc_ntd", M1_SLOT_ALLOC_NTD)),
+                    "stop_pct": round(sl_pct, 2), "best_profit_pct": 0.0
+                })
+                entered_today_msgs.append(
+                    f"• <b>[{sig['strat_name']}]</b> {code} {name_map.get(code, code)} (5槽×10萬)｜09:00進場 <b>{open_p:.2f}</b> (吊燈 -{abs(sl_pct):.1f}%)"
+                )
+            else:
+                if len(active_s1_codes) >= MAX_CONCURRENT_STOCKS or code in active_s1_codes:
+                    continue
+                prev_c = float(sig["signal_close"]) if float(sig.get("signal_close", 0) or 0) > 0 else float(q["prev_close"])
+                gap_pct = (open_p - prev_c) / prev_c * 100.0 if prev_c > 0 else 0.0
+                if sig["strat_id"] == "S1" and not (0.5 <= gap_pct <= 3.0 and q["vr1"] <= 0.85 and q["atr10_pct"] <= 6.0):
+                    skipped_s1_msgs.append(f"• [S1紀律略過] {code} {name_map.get(code, code)}：跳空 {gap_pct:+.2f}%｜量比 {q['vr1']:.2f}x")
+                    continue
+                active_s1_codes.add(code)
+                ledger["open_positions"].append({
+                    "id": pos_id, "strat_id": sig["strat_id"], "strat_name": sig["strat_name"],
+                    "asset": "stock", "code": code, "name": sig.get("name") or name_map.get(code, code),
+                    "direction": sig["direction"], "entry_date": latest_date, "entry_price": open_p,
+                    "hold_days": sig["hold_days"], "days_held": 0,
+                    "alloc_ntd": int(sig.get("alloc_ntd", 100_000)),
+                    "stop_pct": float(sig.get("stop_pct", -4.0)), "best_profit_pct": 0.0
+                })
+                entered_today_msgs.append(
+                    f"• <b>[{sig['strat_name']}]</b> {code} {name_map.get(code, code)}｜開盤進場 <b>{open_p:.2f}</b>"
+                )
 
     ledger["pending_signals"] = remaining_pending
 
@@ -916,113 +791,97 @@ def run_live_strategies():
             pos["last_eval_date"] = latest_date
 
         if is_fut and tx_today:
-            entry_p = float(pos["entry_price"])
-            close_p = float(tx_today["close"])
-            tmf_lots = int(pos.get("tmf_lots", 1))
-
+            entry_p, close_p, tmf_lots = float(pos["entry_price"]), float(tx_today["close"]), int(pos.get("tmf_lots", 1))
             if already_evaluated_today:
                 unreal_pts = round(((close_p - entry_p) if is_long else (entry_p - close_p)) - 6.0, 1)
                 still_open.append(pos)
-                holding_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口微台（第 {pos['days_held']}/{pos['hold_days']} 日）：進 {entry_p:,.0f}｜現 {close_p:,.0f}｜浮動 <b>{unreal_pts:+.1f} 點</b>"
-                )
+                holding_msgs.append(f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口 ({pos['days_held']}/{pos['hold_days']}日)：浮動 <b>{unreal_pts:+.1f} 點</b>")
                 continue
-
-            atr3_ref = float(pos.get("atr3_ref", 250.0))
-            current_sl = float(pos.get("stop_pts", 250.0))
-            best_prof = float(pos.get("best_profit_pts", 0.0))
-            be_trig = pos.get("be_trig_pts")
-            tr_trig = pos.get("trail_trig_pts")
-            tr_back = pos.get("trail_back_pts")
-
-            is_day1_dayopen = (pos["entry_date"] == latest_date) and (pos.get("entry_session", "day_open") == "day_open")
-            segments = [("日盤", float(tx_today["day_open"]), float(tx_today["day_max"]), float(tx_today["day_min"]))] if is_day1_dayopen else [
+            atr3_ref, current_sl, best_prof = float(pos.get("atr3_ref", 250.0)), float(pos.get("stop_pts", 250.0)), float(pos.get("best_profit_pts", 0.0))
+            be_trig, tr_trig, tr_back = pos.get("be_trig_pts"), pos.get("trail_trig_pts"), pos.get("trail_back_pts")
+            is_day1 = (pos["entry_date"] == latest_date) and (pos.get("entry_session", "day_open") == "day_open")
+            segments = [("日盤", float(tx_today["day_open"]), float(tx_today["day_max"]), float(tx_today["day_min"]))] if is_day1 else [
                 ("夜盤", float(tx_today["night_open"]), float(tx_today["night_max"]), float(tx_today["night_min"])),
                 ("日盤", float(tx_today["day_open"]), float(tx_today["day_max"]), float(tx_today["day_min"]))
             ]
-
-            exited = False
-            exit_raw_pts = 0.0
-            exit_reason = ""
+            exited, exit_raw_pts, exit_reason = False, 0.0, ""
             for seg_name, s_open, s_hi, s_lo in segments:
                 open_pnl = (s_open - entry_p) if is_long else (entry_p - s_open)
                 if open_pnl <= -current_sl:
                     exited, exit_raw_pts, exit_reason = True, open_pnl, f"{seg_name}跳空觸價停損"
                     break
-                worst_pnl = (s_lo - entry_p) if is_long else (entry_p - s_hi)
-                best_pnl = (s_hi - entry_p) if is_long else (entry_p - s_lo)
+                worst_pnl, best_pnl = ((s_lo - entry_p) if is_long else (entry_p - s_hi)), ((s_hi - entry_p) if is_long else (entry_p - s_lo))
                 if worst_pnl <= -current_sl:
-                    exited, exit_raw_pts = True, -current_sl
-                    exit_reason = f"{seg_name}觸及{'移動停利' if current_sl < 0 else 'ATR動態停損'}"
+                    exited, exit_raw_pts, exit_reason = True, -current_sl, f"{seg_name}觸及停損"
                     break
                 if best_pnl > best_prof:
                     best_prof = best_pnl
                 if be_trig is not None and best_prof >= float(be_trig):
                     current_sl = min(current_sl, -20.0)
                 if tr_trig is not None and tr_back is not None and best_prof >= float(tr_trig):
-                    eff_back = float(tr_back)
-                    if (not is_long) and best_prof >= atr3_ref * 1.5:
-                        eff_back = min(eff_back, atr3_ref * 0.35)
+                    eff_back = min(float(tr_back), atr3_ref * 0.35) if ((not is_long) and best_prof >= atr3_ref * 1.5) else float(tr_back)
                     current_sl = min(current_sl, -(best_prof - eff_back))
-
-            pos["stop_pts"] = round(current_sl, 1)
-            pos["best_profit_pts"] = round(best_prof, 1)
-
+            pos["stop_pts"], pos["best_profit_pts"] = round(current_sl, 1), round(best_prof, 1)
             if not exited and pos["days_held"] >= pos["hold_days"]:
-                exited = True
-                exit_raw_pts = (close_p - entry_p) if is_long else (entry_p - close_p)
-                exit_reason = f"抱滿{pos['hold_days']}日日盤收盤平倉"
-
+                exited, exit_raw_pts, exit_reason = True, ((close_p - entry_p) if is_long else (entry_p - close_p)), f"抱滿{pos['hold_days']}日平倉"
             if exited:
                 net_pts = round(exit_raw_pts - 6.0, 1)
                 net_ntd = int(round(net_pts * TMF_POINT_VALUE * tmf_lots, 0))
-                ledger["closed_trades"].append({
-                    **pos, "exit_date": latest_date, "exit_price": close_p,
-                    "net_pnl": net_pts, "net_ntd": net_ntd, "unit": "點", "exit_reason": exit_reason
-                })
-                exited_today_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口微台 ({exit_reason})：<b>{net_pts:+.1f} 點（{net_ntd:+,}元）</b>"
-                )
+                ledger["closed_trades"].append({**pos, "exit_date": latest_date, "exit_price": close_p, "net_pnl": net_pts, "net_ntd": net_ntd, "unit": "點", "exit_reason": exit_reason})
+                exited_today_msgs.append(f"• <b>[{pos['strat_name']}]</b> {tmf_lots}口 ({exit_reason})：<b>{net_pts:+.1f} 點（{net_ntd:+,}元）</b>")
             else:
                 unreal_pts = round(((close_p - entry_p) if is_long else (entry_p - close_p)) - 6.0, 1)
                 still_open.append(pos)
-                holding_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口微台（第 {pos['days_held']}/{pos['hold_days']} 日）：進 {entry_p:,.0f}｜現 {close_p:,.0f}｜浮動 <b>{unreal_pts:+.1f} 點</b>"
-                )
+                holding_msgs.append(f"• <b>[{pos['strat_name']}]</b> 台指期 {tmf_lots}口 ({pos['days_held']}/{pos['hold_days']}日)：浮動 <b>{unreal_pts:+.1f} 點</b>")
         elif (not is_fut) and pos["code"] in stock_today:
             q = stock_today[pos["code"]]
-            close_p = float(q["close"])
-            stop_pct = float(pos.get("stop_pct", -4.0))
-            if already_evaluated_today:
-                unreal_pct = round((((close_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - close_p) / pos["entry_price"] * 100.0)) - 0.25, 2)
-                still_open.append(pos)
-                holding_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']}（第 {pos['days_held']}/{pos['hold_days']} 日）：成本 {pos['entry_price']:.2f}｜現價 {close_p:.2f}（浮動 <b>{unreal_pct:+.2f}%</b>）"
-                )
-                continue
-
-            worst_p = float(q["min"]) if is_long else float(q["max"])
-            worst_ret = ((worst_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - worst_p) / pos["entry_price"] * 100.0)
-            hit_stop = worst_ret <= stop_pct
-            hit_time = pos["days_held"] >= pos["hold_days"]
-
-            if hit_stop or hit_time:
-                raw_pct = stop_pct if hit_stop else (((close_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - close_p) / pos["entry_price"] * 100.0))
-                net_pct = round(raw_pct - 0.25, 2)
-                reason = "觸發停損" if hit_stop else f"抱滿{pos['hold_days']}日到期出場"
-                ledger["closed_trades"].append({
-                    **pos, "exit_date": latest_date, "exit_price": close_p,
-                    "net_pnl": net_pct, "unit": "%", "exit_reason": reason
-                })
-                exited_today_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']} ({reason})：進 {pos['entry_price']:.2f} ➔ 出 {close_p:.2f}｜<b>{net_pct:+.2f}%</b>"
-                )
+            entry_p, close_p = float(pos["entry_price"]), float(q["close"])
+            if pos.get("strat_id") == "M1":
+                atr10_ref = float(pos.get("atr10_ref") or q.get("atr10_pct") or 5.0)
+                sl_w = float(np.clip(1.8 * atr10_ref, 8.0, 14.0)) / 100.0
+                prev_peak = float(pos.get("peak_price") or entry_p)
+                cur_stop_p = float(pos.get("trail_stop_price") or entry_p * (1.0 - sl_w))
+                if already_evaluated_today:
+                    unreal_pct = round((close_p - entry_p) / entry_p * 100.0 - 0.25, 2)
+                    still_open.append(pos)
+                    holding_msgs.append(f"• <b>[M1波段]</b> {pos['code']} {pos['name']} ({pos['days_held']}/20日)：現 {close_p:.2f}｜吊燈 {cur_stop_p:.2f}｜<b>{unreal_pct:+.2f}%</b>")
+                    continue
+                hit_stop = float(q["min"]) <= cur_stop_p
+                hit_time = pos["days_held"] >= int(pos.get("hold_days", 20))
+                if hit_stop or hit_time:
+                    ex_p = cur_stop_p if hit_stop else close_p
+                    net_pct = round((ex_p - entry_p) / entry_p * 100.0 - 0.25, 2)
+                    reason = "吊燈停損出場" if hit_stop else "抱滿20日到期出場"
+                    ledger["closed_trades"].append({**pos, "exit_date": latest_date, "exit_price": round(ex_p, 2), "net_pnl": net_pct, "unit": "%", "exit_reason": reason})
+                    exited_today_msgs.append(f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']} ({reason})：<b>{net_pct:+.2f}%</b>")
+                else:
+                    new_peak = max(prev_peak, float(q["max"]))
+                    pos["peak_price"] = round(new_peak, 2)
+                    pos["trail_stop_price"] = round(max(cur_stop_p, new_peak * (1.0 - sl_w)), 2)
+                    pos["stop_pct"] = round((pos["trail_stop_price"] - entry_p) / entry_p * 100.0, 2)
+                    still_open.append(pos)
+                    unreal_pct = round((close_p - entry_p) / entry_p * 100.0 - 0.25, 2)
+                    holding_msgs.append(f"• <b>[M1波段]</b> {pos['code']} {pos['name']} ({pos['days_held']}/20日)：現 {close_p:.2f}｜吊燈 {pos['trail_stop_price']:.2f}｜<b>{unreal_pct:+.2f}%</b>")
             else:
-                still_open.append(pos)
-                unreal_pct = round((((close_p - pos["entry_price"]) / pos["entry_price"] * 100.0) if is_long else ((pos["entry_price"] - close_p) / pos["entry_price"] * 100.0)) - 0.25, 2)
-                holding_msgs.append(
-                    f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']}（第 {pos['days_held']}/{pos['hold_days']} 日）：成本 {pos['entry_price']:.2f}｜現價 {close_p:.2f}（浮動 <b>{unreal_pct:+.2f}%</b>）"
-                )
+                stop_pct = float(pos.get("stop_pct", -4.0))
+                if already_evaluated_today:
+                    unreal_pct = round((((close_p - entry_p) / entry_p * 100.0) if is_long else ((entry_p - close_p) / entry_p * 100.0)) - 0.25, 2)
+                    still_open.append(pos)
+                    holding_msgs.append(f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']} ({pos['days_held']}/{pos['hold_days']}日)：<b>{unreal_pct:+.2f}%</b>")
+                    continue
+                worst_p = float(q["min"]) if is_long else float(q["max"])
+                worst_ret = ((worst_p - entry_p) / entry_p * 100.0) if is_long else ((entry_p - worst_p) / entry_p * 100.0)
+                hit_stop, hit_time = (worst_ret <= stop_pct), (pos["days_held"] >= pos["hold_days"])
+                if hit_stop or hit_time:
+                    raw_pct = stop_pct if hit_stop else (((close_p - entry_p) / entry_p * 100.0) if is_long else ((entry_p - close_p) / entry_p * 100.0))
+                    net_pct = round(raw_pct - 0.25, 2)
+                    reason = "觸發停損" if hit_stop else f"抱滿{pos['hold_days']}日到期出場"
+                    ledger["closed_trades"].append({**pos, "exit_date": latest_date, "exit_price": close_p, "net_pnl": net_pct, "unit": "%", "exit_reason": reason})
+                    exited_today_msgs.append(f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']} ({reason})：<b>{net_pct:+.2f}%</b>")
+                else:
+                    still_open.append(pos)
+                    unreal_pct = round((((close_p - entry_p) / entry_p * 100.0) if is_long else ((entry_p - close_p) / entry_p * 100.0)) - 0.25, 2)
+                    holding_msgs.append(f"• <b>[{pos['strat_name']}]</b> {pos['code']} {pos['name']} ({pos['days_held']}/{pos['hold_days']}日)：<b>{unreal_pct:+.2f}%</b>")
         else:
             still_open.append(pos)
 
@@ -1030,6 +889,44 @@ def run_live_strategies():
 
     raw_candidates = []
 
+    # 1. M1 AI 自動選股波段多單（5槽 × 10萬・同股停損後冷卻3日＋收紅防呆・護盾警示暫停開新倉）
+    m1_queued_count = 0
+    if "M1" in strat_cfg and t20_top5 and (not t20_shield_alert) and (market_temp is None or market_temp >= 45):
+        v7_bs_map = {str(s.get("c", "")).strip(): int(s.get("bs", 0) or 0) for s in (json.load(open(DASHBOARD_DATA_PATH, "r", encoding="utf-8")).get("v7_stocks", []) if os.path.exists(DASHBOARD_DATA_PATH) else [])}
+        stop_map = _build_m1_cooldown_map(ledger, cal_dates_sorted)
+        occupied_m1 = active_m1_codes | {str(x["code"]).strip() for x in ledger["pending_signals"] if x.get("strat_id") == "M1"}
+        cur_m1_slots = len(occupied_m1)
+
+        for item in t20_top5:
+            if cur_m1_slots >= M1_MAX_SLOTS or m1_queued_count >= M1_MAX_NEW_PER_DAY:
+                break
+            c = str(item.get("code", "")).strip()
+            if not c or c in occupied_m1:
+                continue
+            if v7_bs_map.get(c, 0) >= 2:
+                continue
+            in_cd, elapsed_td = _is_m1_in_cooldown(c, latest_date, stop_map, cal_dates_sorted)
+            if in_cd:
+                print(f"⏸️ [M1防呆冷卻] {c} 停損後僅隔 {elapsed_td}/{M1_STOP_COOLDOWN_DAYS} 交易日，暫不買回。")
+                continue
+            q_row = stock_today.get(c, {})
+            if stop_map.get(c) and q_row and float(q_row.get("chg_pct", 0.0) or 0.0) <= 0.0:
+                print(f"⏸️ [M1防呆收紅] {c} 停損後重返榜單但當日未收紅，暫不接刀。")
+                continue
+            nm = str(item.get("name") or name_map.get(c, c))
+            raw_candidates.append({
+                "strat_id": "M1", "strat_name": strat_cfg["M1"]["name"],
+                "priority": float(strat_cfg["M1"].get("priority", 1.12)) - m1_queued_count * 0.001,
+                "asset": "stock", "code": c, "name": nm,
+                "direction": "做多", "hold_days": 20, "alloc_ntd": M1_SLOT_ALLOC_NTD,
+                "signal_date": latest_date, "signal_close": float(item.get("close", 0) or 0),
+                "note": f"M1波段5槽×10萬｜勝率{item.get('prob_pct')}%｜吊燈-1.8×ATR10(冷卻3日+收紅防呆)"
+            })
+            occupied_m1.add(c)
+            cur_m1_slots += 1
+            m1_queued_count += 1
+
+    # 2. S1 打黑K v5.0
     if "S1" in strat_cfg and s1_dash_candidates and (not dash_chip_date or dash_chip_date == latest_date):
         for idx_s1, s in enumerate(s1_dash_candidates):
             c = str(s.get("c", "")).strip()
@@ -1045,66 +942,52 @@ def run_live_strategies():
                 "asset": "stock", "code": c, "name": s.get("n", c),
                 "direction": "放空", "hold_days": 1, "stop_pct": -4.0, "alloc_ntd": eff_s1_alloc,
                 "signal_date": latest_date, "signal_close": float(s.get("p", 0) or (r_row.get("close", 0) if r_row else 0)),
-                "note": f"B級({eff_s1_alloc/10000:.1f}萬｜惡化{bs_val}分/量比{vr_val:.2f}x)｜明早跳空0.5~3.0%、ATR10≤6.0%且量縮≤0.85x才空｜{risk_tags}"
+                "note": f"B級({eff_s1_alloc/10000:.1f}萬｜惡化{bs_val}分/量比{vr_val:.2f}x)｜{risk_tags}"
             })
 
+    # 3. S7 & S8 日線台指
     if tx_today:
-        c_tx = float(tx_today["close"])
-        atr3 = float(tx_today["atr_3"])
+        c_tx, atr3 = float(tx_today["close"]), float(tx_today["atr_3"])
         nxt_td = get_next_trading_day_approx(dt_latest)
         txo_latest = load_latest_txo_features()
         txo_is_fresh = bool(txo_latest and txo_latest.get("date") == latest_date)
         pc_bias20 = txo_latest["txo_pc_bias20"] if txo_is_fresh else None
         vix_chg = txo_latest["txo_vix_chg"] if txo_is_fresh else None
 
-        # S7 經五關蒙地卡羅校準：常態降為 B 級 0.5% (壓低 MC95 回撤至 ~6.1%)，VIX 上升時加碼至 AA 級 1.0%
         if "S7" in strat_cfg and (tx_today["inst_total_yi"] < -100.0) and (tx_today["basis_pct"] > 0.25) and (pc_bias20 is not None) and (pc_bias20 < 0.0):
             is_high_conv = (vix_chg is not None) and (vix_chg > 0.0)
             s7_risk_pct = 0.010 if is_high_conv else 0.005
-            bud_s7 = max(3000.0, ACCOUNT_EQUITY * s7_risk_pct)
-            s7_tier_tag = (
-                f"🔥 AA恐慌加碼(1.0%風險｜VIX上升 {vix_chg:+.2f})"
-                if is_high_conv else f"🟡 B級降倉(0.5%風險｜P/C乖離 {pc_bias20:+.2f})"
-            )
             sl_s7 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
-            be_s7, tr_t7, tr_b7 = round(atr3 * 0.45, 0), round(atr3 * 0.90, 0), round(atr3 * 0.45, 0)
-            lots_s7 = max(1, min(MAX_TMF_LOTS, int(bud_s7 // (sl_s7 * TMF_POINT_VALUE))))
+            lots_s7 = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * s7_risk_pct) // (sl_s7 * TMF_POINT_VALUE))))
             raw_candidates.append({
-                "strat_id": "S7", "strat_name": strat_cfg["S7"]["name"],
-                "priority": float(strat_cfg["S7"].get("priority", 1.18)),
-                "asset": "futures", "code": "TX", "name": "台指期",
-                "direction": "放空", "hold_days": 1, "entry_session": "day_open",
-                "atr3_ref": atr3, "stop_pts": sl_s7, "be_trig_pts": be_s7, "trail_trig_pts": tr_t7, "trail_back_pts": tr_b7,
+                "strat_id": "S7", "strat_name": strat_cfg["S7"]["name"], "priority": float(strat_cfg["S7"].get("priority", 1.18)),
+                "asset": "futures", "code": "TX", "name": "台指期", "direction": "放空", "hold_days": 1, "entry_session": "day_open",
+                "atr3_ref": atr3, "stop_pts": sl_s7, "be_trig_pts": round(atr3 * 0.45, 0), "trail_trig_pts": round(atr3 * 0.90, 0), "trail_back_pts": round(atr3 * 0.45, 0),
                 "tmf_lots": lots_s7, "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"{s7_tier_tag}｜明早08:45日盤進 {lots_s7}口微台｜停損 {sl_s7:.0f}點｜賺{be_s7:.0f}保本｜賺{tr_t7:.0f}回吐{tr_b7:.0f}停利"
+                "note": f"{'AA恐慌1.0%' if is_high_conv else 'B級降倉0.5%'}｜08:45進 {lots_s7}口微台｜停損 {sl_s7:.0f}點"
             })
 
         if "S8" in strat_cfg and is_third_wednesday(nxt_td) and tx_today["bias_ma20"] > 0 and tx_today["foreign_yi"] > 0:
             sl_s8 = round(float(np.clip(min(atr3 * 0.6, 500.0), 80.0, 500.0)), 0)
-            tr_t8, tr_b8 = round(atr3 * 0.90, 0), round(atr3 * 0.45, 0)
-            bud_s8 = ACCOUNT_EQUITY * 0.010
-            lots_s8 = max(1, min(MAX_TMF_LOTS, int(bud_s8 // (sl_s8 * TMF_POINT_VALUE))))
+            lots_s8 = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.010) // (sl_s8 * TMF_POINT_VALUE))))
             raw_candidates.append({
-                "strat_id": "S8", "strat_name": strat_cfg["S8"]["name"],
-                "priority": float(strat_cfg["S8"].get("priority", 1.28)),
-                "asset": "futures", "code": "TX", "name": "台指期",
-                "direction": "做多", "hold_days": 1, "entry_session": "day_open",
-                "atr3_ref": atr3, "stop_pts": sl_s8, "be_trig_pts": None, "trail_trig_pts": tr_t8, "trail_back_pts": tr_b8,
+                "strat_id": "S8", "strat_name": strat_cfg["S8"]["name"], "priority": float(strat_cfg["S8"].get("priority", 1.28)),
+                "asset": "futures", "code": "TX", "name": "台指期", "direction": "做多", "hold_days": 1, "entry_session": "day_open",
+                "atr3_ref": atr3, "stop_pts": sl_s8, "be_trig_pts": None, "trail_trig_pts": round(atr3 * 0.90, 0), "trail_back_pts": round(atr3 * 0.45, 0),
                 "tmf_lots": lots_s8, "signal_date": latest_date, "signal_close": c_tx,
-                "note": f"🏆5/5關 AA級1.0%風險｜明早08:45日盤進 {lots_s8}口微台｜停損 {sl_s8:.0f}點｜賺{tr_t8:.0f}回吐{tr_b8:.0f}停利"
+                "note": f"AA級1.0%｜08:45進 {lots_s8}口微台｜停損 {sl_s8:.0f}點"
             })
 
     raw_candidates.sort(key=lambda x: x["priority"], reverse=True)
-    seen_codes = {p["code"] for p in still_open if p["asset"] == "stock"}
-    selected_signals = []
-    short_added = 0
+    seen_s1_codes = {p["code"] for p in still_open if p.get("asset") == "stock" and p.get("strat_id") != "M1"}
+    selected_signals, short_added = [], 0
     for cand in raw_candidates:
-        if cand["asset"] == "futures":
+        if cand["asset"] == "futures" or cand["strat_id"] == "M1":
             selected_signals.append(cand)
         else:
-            if cand["code"] in seen_codes or short_added >= MAX_DAILY_SHORTS:
+            if cand["code"] in seen_s1_codes or short_added >= MAX_DAILY_SHORTS:
                 continue
-            seen_codes.add(cand["code"])
+            seen_s1_codes.add(cand["code"])
             short_added += 1
             selected_signals.append(cand)
 
@@ -1116,39 +999,29 @@ def run_live_strategies():
     ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
     save_ledger(ledger)
 
-    # 組裝 6 大認證精銳晨間戰報
-    is_monday = now_tw.weekday() == 0
     today_tw_str = now_tw.strftime("%Y-%m-%d")
     prep_dt = now_tw if (today_tw_str > latest_date and now_tw.weekday() < 5) else get_next_trading_day_approx(dt_latest)
     prep_wd = prep_dt.weekday()
-
     i2b_sl = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
-    i2b_tp = round(i2b_sl * 1.5, 0)
     i2b_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.010) // (i2b_sl * TMF_POINT_VALUE))))
-
     i6_risk_p = float(strat_cfg.get("I6", {}).get("risk_pct", 0.0075))
     i6_sl = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
-    i6_tp = round(i6_sl * 1.5, 0)
     i6_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * i6_risk_p) // (i6_sl * TMF_POINT_VALUE))))
 
-    if prep_wd == 2:
-        i2b_ready_line = f"• <b>[09:15 I2b 開高翻黑空｜週三結算避險]</b> 🛑 <b>今日方案B例行 SKIP 休兵 (0口)</b>｜避開週選結算 Gamma 釘住逆風（Parkinson5={day_park5:.0f}點）"
-    elif prep_wd == 1:
-        i2b_ready_line = f"• <b>[09:15 I2b 開高翻黑空｜🖤週二順風 AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ 建議 <b>{i2b_lots}口微台</b>｜停損 <b>{i2b_sl:.0f}點</b>｜停利 <b>{i2b_tp:.0f}點</b>（13:30平）"
-    else:
-        i2b_ready_line = f"• <b>[09:15 I2b 開高翻黑空｜AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ 建議 <b>{i2b_lots}口微台</b>｜停損 <b>{i2b_sl:.0f}點</b>｜停利 <b>{i2b_tp:.0f}點</b>（13:30平）"
-
+    i2b_line = (
+        f"• <b>[09:15 I2b 週三避險]</b> 🛑 SKIP 休兵 (0口)" if prep_wd == 2
+        else f"• <b>[09:15 I2b AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ <b>{i2b_lots}口微台</b> (SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
+    )
     intraday_ready_lines = [
-        i2b_ready_line,
-        f"• <b>[09:15 S1無量空 ＋ S2隔日沖爆量空｜B級]</b> S1惡化候選 <b>{len(s1_dash_candidates)}檔</b>｜S2昨強勢母體 <b>{s2_watch_cnt}檔</b>（09:15即時掃描）",
-        f"• <b>[09:30 I6 平開強電子擴散多｜🏆A級 {i6_risk_p*100:.2f}%]</b> Parkinson5={day_park5:.0f}點 ➔ 建議 <b>{i6_lots}口微台</b>｜停損 <b>{i6_sl:.0f}點</b>｜停利 <b>{i6_tp:.0f}點</b>（13:30平）"
+        i2b_line,
+        f"• <b>[09:15 S1/S2 B級]</b> S1 <b>{len(s1_dash_candidates)}檔</b>｜S2 <b>{s2_watch_cnt}檔</b>",
+        f"• <b>[09:30 I6 A {i6_risk_p*100:.2f}%]</b> Parkinson5={day_park5:.0f}點 ➔ <b>{i6_lots}口微台</b> (SL {i6_sl:.0f}/TP {round(i6_sl*1.5):.0f})",
+        f"• <b>[M1 波段5槽×10萬]</b> 持有 <b>{len(active_m1_codes)}/{M1_MAX_SLOTS}槽</b>｜{'🛡️護盾減倉暫停開新倉' if t20_shield_alert else '🟢可依序補槽'}"
     ]
 
-    summary_lines = []
-    has_closed = False
+    summary_lines, has_closed = [], False
     for s_item in strat_list:
-        sid = s_item["id"]
-        sname = s_item["name"]
+        sid, sname = s_item["id"], s_item["name"]
         unit = "點" if s_item.get("asset_type") == "futures" else "%"
         trs = [t for t in ledger["closed_trades"] if t["strat_id"] == sid]
         if not trs:
@@ -1158,73 +1031,37 @@ def run_live_strategies():
             cnt = len(trs)
             wr = sum(1 for t in trs if t["net_pnl"] > 0) / cnt * 100.0
             tot = sum(t["net_pnl"] for t in trs)
-            fmt_tot = f"{tot:+.1f} 點" if unit == "點" else f"{tot:+.2f}%"
             ntd_sum = sum(int(t.get("net_ntd", 0) or 0) for t in trs)
             ntd_tag = f"（{ntd_sum:+,}元）" if (unit == "點" and ntd_sum != 0) else ""
+            fmt_tot = f"{tot:+.1f} 點" if unit == "點" else f"{tot:+.2f}%"
             summary_lines.append(f"• <b>{sname}</b>：{cnt}筆｜勝率 <b>{wr:.0f}%</b>｜累計 <b>{fmt_tot}</b>{ntd_tag}")
 
-    next_sig_lines = []
-    for s in [x for x in ledger["pending_signals"] if x["signal_date"] == latest_date]:
-        label_target = "台指期 TX (08:45日盤)" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
-        next_sig_lines.append(f"• <b>[{s['strat_name']}]</b> {label_target}（{s['direction']}）➔ {s['note']}")
+    next_sig_lines = [
+        f"• <b>[{s['strat_name']}]</b> {'台指期 TX' if s['asset']=='futures' else f\"{s['code']} {s['name']}\"} ➔ {s['note']}"
+        for s in ledger["pending_signals"] if s["signal_date"] == latest_date
+    ]
 
-    if market_temp is None:
-        regime_status_txt = f"<b>讀取失敗</b>（🟡 {temp_cmd_txt}）"
-    else:
-        exp_str = f"｜目標曝險 <b>{target_exp_pct:+}%</b>" if target_exp_pct is not None else ""
-        regime_status_txt = f"<b>{market_temp} / 100</b>{exp_str}｜{temp_cmd_txt}"
-    vol_txt = f"｜Parkinson5：<b>{day_park5:.0f}點</b>｜日盤ATR3：<b>{day_atr3:.0f}點</b>"
-
+    regime_status_txt = f"<b>讀取失敗</b>（🟡 {temp_cmd_txt}）" if market_temp is None else f"<b>{market_temp} / 100</b>｜{temp_cmd_txt}"
     entry_display = list(entered_today_msgs) + list(skipped_s1_msgs)
 
-    if is_monday:
-        report = [
-            f"📡 <b>【正式上線策略庫（{active_count} 大五關認證精銳・週一完整戰報）】</b>（{latest_date} 基準）",
-            f"🌡️ 市場溫度：{regime_status_txt}{vol_txt}",
-            "━━━━━━━━━━━━━━━━━━",
-            "<b>⚡ 零、今日盤中當沖戰備參數（09:15 / 09:30 自動推播）</b>",
-            *intraday_ready_lines,
-            "━━━━━━━━━━━━━━━━━━",
-            "<b>💰 一、前日到期／當沖結算（已實現損益）</b>",
-            *(exited_today_msgs or ["• 前日無到期、觸停損或當沖結算部位"]),
-            "━━━━━━━━━━━━━━━━━━",
-            "<b>🚀 二、日線新進場與檢核</b>",
-            *(entry_display or ["• 前日無日線新成交進場部位"]),
-            "━━━━━━━━━━━━━━━━━━",
-            "<b>📦 三、目前持有中波段部位</b>",
-            *(holding_msgs or ["• 目前無持有中波段部位"]),
-            "━━━━━━━━━━━━━━━━━━",
-            "<b>🎯 四、今日開盤準備進場訊號</b>",
-            *(next_sig_lines or ["• 前日盤後無符合條件之日線新觸發訊號"]),
-            "━━━━━━━━━━━━━━━━━━",
-            f"<b>📊 五、{active_count} 大認證精銳累計虛擬實盤總表</b>",
-            *summary_lines
-        ]
-        send_telegram_text("\n".join(report), label="正式上線策略週一完整戰報")
-    else:
-        report = [
-            f"🌅 <b>【晨間戰情與 {active_count} 大認證精銳】</b>（{latest_date} 基準）",
-            f"🌡️ 市場溫度：{regime_status_txt}{vol_txt}",
-            "━━━━━━━━━━━━━━━━━━",
-            "<b>⚡ 今日盤中當沖戰備（09:15 / 09:30）</b>",
-            *intraday_ready_lines,
-        ]
-        if exited_today_msgs:
-            report.extend(["━━━━━━━━━━━━━━━━━━", "<b>💰 前日結算／當沖入帳</b>", *exited_today_msgs])
-        if entry_display:
-            report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🚀 日線新進場與檢核</b>", *entry_display])
-        if holding_msgs:
-            report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📦 持有中部位</b>", *holding_msgs])
-        if next_sig_lines:
-            report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🎯 今日開盤準備訊號</b>", *next_sig_lines])
-        if has_closed:
-            report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
-        else:
-            report.append(f"📊 累計實盤：{active_count} 支認證精銳持續監控中")
-
-        send_telegram_text("\n".join(report), label="正式上線策略晨間精簡戰報")
-
-    print(f"🎉 正式上線 {active_count} 大認證精銳策略庫追蹤與加密輸出完成！")
+    report = [
+        f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳）】</b>（{latest_date} 基準）",
+        f"🌡️ 市場溫度：{regime_status_txt}｜Parkinson5：<b>{day_park5:.0f}點</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        "<b>⚡ 盤中與波段戰備</b>", *intraday_ready_lines,
+    ]
+    if exited_today_msgs:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>💰 前日結算／當沖入帳</b>", *exited_today_msgs])
+    if entry_display:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🚀 日線新進場與檢核</b>", *entry_display])
+    if holding_msgs:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📦 持有中部位</b>", *holding_msgs])
+    if next_sig_lines:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🎯 今日開盤準備訊號</b>", *next_sig_lines])
+    if has_closed:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
+    send_telegram_text("\n".join(report), label="7大認證精銳戰報")
+    print(f"🎉 正式上線 {active_count} 大認證精銳策略庫追蹤完成！")
 
 
 if __name__ == "__main__":
