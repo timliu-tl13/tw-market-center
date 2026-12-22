@@ -30,11 +30,13 @@ const isExcludedMegaCap = (code) => {
 
 // 保底預設目錄（實際執行時優先動態讀取 /strategy_registry.json 單一來源）
 const FALLBACK_LIVE_CATALOG = [
-  { id: 'I2b', name: '⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)', asset: '台指期(1m日內)', dir: '放空', hold: '09:16-13:30(週三休)', sharpe: 1.67, tierTag: '🏆 週三避險・AA級(1.0%)' },
-  { id: 'I5',  name: '⚡ 09:30 開低電金翻紅多 (11:30快閃)',           asset: '台指期(1m日內)', dir: '做多', hold: '09:31-11:30',         sharpe: 0.56, tierTag: '✅ 對沖・B級(0.5%)' },
-  { id: 'S7',  name: '⑦ 法人賣超正價差空 (TXO濾網)',                  asset: '台指期(08:45日盤)', dir: '放空', hold: '1日',              sharpe: 0.78, tierTag: '✅ AA/AAA級(1.0~1.5%)' },
-  { id: 'S8',  name: '⑧ 月結算日偏多順勢',                             asset: '台指期(08:45日盤)', dir: '做多', hold: '1日',              sharpe: 0.84, tierTag: '✅ AA級(1.0%)' },
-  { id: 'S1',  name: '① 隔日打黑K v5.0 (盤中量縮空)',                  asset: '個股量縮狙擊',     dir: '放空', hold: '1日',              sharpe: 0.95, tierTag: '✅ B級(樣本外59.4%)' }
+  { id: 'I2b', name: '⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)', asset: '台指期(1m日內)', dir: '放空', hold: '09:16-13:30(週三休)', sharpe: 1.67, tierTag: '🏆 5/5關・AA級(1.0%)' },
+  { id: 'I6',  name: '⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)',    asset: '台指期(1m日內)', dir: '做多', hold: '09:31-13:30',         sharpe: 1.16, tierTag: '🏆 5/5關・A級(0.75%)' },
+  { id: 'S8',  name: '⑧ 月結算日偏多順勢',                             asset: '台指期(08:45日盤)', dir: '做多', hold: '1日',              sharpe: 0.84, tierTag: '🏆 5/5關・AA級(1.0%)' },
+  { id: 'S7',  name: '⑦ 法人賣超正價差空 (TXO濾網)',                  asset: '台指期(08:45日盤)', dir: '放空', hold: '1日',              sharpe: 0.78, tierTag: '🟡 3/5關・B級(0.5~1.0%)' },
+  { id: 'S2',  name: '② 隔日沖爆量破VWAP空 (09:15當沖空)',            asset: '個股5m當沖空',     dir: '放空', hold: '09:15-13:20',       sharpe: 1.45, tierTag: '✅ 4/5關・B級(0.5%)' },
+  { id: 'S1',  name: '① 隔日打黑K v5.0 (09:15無量誘多空)',            asset: '個股當沖/隔日空',   dir: '放空', hold: '1日',              sharpe: 0.95, tierTag: '📋 樣本外・B級(0.5%)' },
+  { id: 'M1',  name: '🤖 AI自動選股波段多單 (T+20吊燈防禦)',          asset: '個股波段多(5槽×10萬)', dir: '做多', hold: '最長20日(吊燈出)', sharpe: 1.10, tierTag: '🤖 上限50萬・冷卻3日' }
 ];
 
 function b64ToBytes(b64) {
@@ -82,6 +84,7 @@ export default function App() {
   const [regimeData, setRegimeData] = useState(null);
   const [certReport, setCertReport] = useState(null);
   const [registryData, setRegistryData] = useState(null);
+  const [t20Forward, setT20Forward] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [diagQuery, setDiagQuery] = useState('');
@@ -183,6 +186,13 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (json) setRegistryData(json);
+      })
+      .catch(() => {});
+
+    fetch('/t20_forward_latest.json?t=' + Date.now())
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json) setT20Forward(json);
       })
       .catch(() => {});
   }, []);
@@ -304,7 +314,7 @@ export default function App() {
       const isWavePrime = isChipCleanAndFocused && sms === 1;
 
       const volRatio = Number(s.vr1 ?? s.vr5 ?? 1.0);
-      const isChipConcentrated = Number(s.d1 ?? 0) <= -15;
+      const isChipConcentrated = Number(s.d1 ?? 0) <= -15 || Number(s.mf5 ?? 0) >= 3.5;
       const isSurgeVolWeak = !isChipConcentrated && s.chg >= -2.0 && (bs === 1 || bs === 2) && volRatio >= 1.5;
       const isEarlyCrack = !isChipConcentrated && s.chg >= -2.0 && bs === 1 && ((s.chg || 0) >= 1.0 || (s.dt1 || 0) >= 18);
 
@@ -348,7 +358,7 @@ export default function App() {
       } else if (isEarlyCrack) {
         dynamicAdv = '⚡初期裂痕(量縮觀察)：1分轉弱＋誘多波動';
       } else if (bs >= 1 && isChipConcentrated) {
-        dynamicAdv = '🛡️分點高度集中(防主力軋空)：不列入打黑K首選';
+        dynamicAdv = '🛡️分點集中/主力偏多(防軋空)：不列入打黑K首選';
       } else if (bs >= 2 && s.chg < -2.0) {
         dynamicAdv = '▽籌碼惡化(已跌)：波段避開 / 勿追低空';
       } else if (bs === 1) {
@@ -480,13 +490,15 @@ export default function App() {
     if (streakHit) badges.push({ label: `📈投信連買 ${streakHit.days}日`, tone: 'amber' });
     if (freshHit) badges.push({ label: '🎯投信近60日首度進場', tone: 'rose' });
     if (target?.pin === 1 || breakoutHit) badges.push({ label: '🏆帶量突破多均線', tone: 'rose' });
-    if ((target?.vin === 1 || volRedHit) && Number(chg ?? 0) > 0) { badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });}
+    if ((target?.vin === 1 || volRedHit) && Number(chg ?? 0) > 0) {
+      badges.push({ label: '🔥爆量長紅表態', tone: 'amber' });
+    }
     if (shortHit) badges.push({ label: `⚡高券資比 ${fmtNum(shortHit.ratio, 1)}%`, tone: 'purple' });
 
     if ((target?.bs || 0) >= 4) {
       badges.push({ label: '⚠️極端惡化(4~5分防軋空)', tone: 'amber' });
     } else if ((target?.bs || 0) >= 1 && target?.isChipConcentrated) {
-      badges.push({ label: `🛡️分點高度集中(${fmtNum(target.d1, 1)}%・防軋空)`, tone: 'amber' });
+      badges.push({ label: `🛡️分點集中/主力偏多(${fmtNum(target.d1, 1)}%・防軋空)`, tone: 'amber' });
     } else if ((target?.bs || 0) >= 1 && target?.hasNewsRisk) {
       badges.push({ label: `🛡️籌碼惡化(${target.bs}分・觸發防雷禁空)`, tone: 'amber' });
     } else if (target?.isSurgeVolWeak) {
@@ -943,7 +955,7 @@ export default function App() {
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">
                       {isVaultUnlocked
-                        ? '已解鎖：檢視 09:15 I2b(Parkinson) / 09:30 I5-C 與日線實盤損益'
+                        ? '已解鎖：檢視 09:15 I2b / 09:30 I6 / M1 波段與日線實盤損益'
                         : '僅限本人輸入金庫密碼解鎖檢視策略訊號與真實部位'}
                     </p>
                   </button>
@@ -1969,7 +1981,7 @@ export default function App() {
                 </div>
                 <h2 className="text-lg font-bold text-white text-center">正式上線策略與實盤訊號金庫</h2>
                 <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
-                  包含 09:15 I2b(Parkinson 1.5R) / 09:30 I5-C 台指日內當沖實盤紀錄、日線微台建議口數、動態停損點位與樣本外追蹤榜，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定。
+                  包含 09:15 I2b(Parkinson 1.5R) / 09:30 I6 / M1 波段與日線微台實盤紀錄、動態停損點位與樣本外追蹤榜，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定。
                 </p>
 
                 <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
@@ -2037,6 +2049,45 @@ export default function App() {
                   )}
                 </div>
 
+                {/* M1 T+20 AI 雙引擎波段多單即時 Top 5 看板 */}
+                {t20Forward && (
+                  <div className="bg-slate-900/90 border border-indigo-500/35 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-indigo-300">
+                          🤖 M1（T+20 AI 雙引擎波段多單・5槽×10萬・吊燈防禦）即時 Top 5
+                        </h3>
+                        <p className="text-[11px] text-slate-400">
+                          訊號日：{t20Forward.signal_date}｜全池預估均報 {(t20Forward.market_avg_exp_ret20 ?? 0) >= 0 ? '+' : ''}{fmtNum(t20Forward.market_avg_exp_ret20, 2)}%｜達標廣度 {fmtNum(t20Forward.high_conv_breadth_pct, 1)}%
+                        </p>
+                      </div>
+                      <span className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                        t20Forward.defensive_shield_alert
+                          ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                          : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      }`}>
+                        {t20Forward.defensive_shield_alert ? '🛡️ 護盾減倉警示(暫停開新倉)' : '🟢 可依序補槽(冷卻3日+收紅防呆)'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                      {(t20Forward.top5 || []).map((x) => (
+                        <div key={x.code} className="bg-slate-950/90 border border-slate-800 rounded-lg p-3 text-xs space-y-1">
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-white">{x.rank}. {x.code} {x.name}</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">{x.tag}</span>
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-300">
+                            勝率 <strong className="text-rose-300">{x.prob_pct}%</strong>｜淨報 <strong className="text-amber-300">{x.exp_ret_pct >= 0 ? '+' : ''}{x.exp_ret_pct}%</strong>
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-400">
+                            收 {x.close}｜ATR {x.atr10_pct}%{x.v7_bs >= 2 ? `｜⚠️惡化${x.v7_bs}分` : ''}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* 1. 明日進場指令看板 */}
                 <div className="bg-slate-900/90 border border-amber-500/35 rounded-xl p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -2044,7 +2095,7 @@ export default function App() {
                     <span className="text-[11px] text-slate-400">日內當沖 09:15/09:30 即時推播・日線期貨隔日 08:45 進場・個股 09:00 開盤執行</span>
                   </div>
                   {(unlockedLiveLedger?.pending_signals || []).length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-400">目前無待執行之日線新訊號（盤中請留意 09:15 I2b 與 09:30 I5-C 即時雷達）</p>
+                    <p className="py-6 text-center text-xs text-slate-400">目前無待執行之日線新訊號（盤中請留意 09:15 I2b 與 09:30 I6 即時雷達）</p>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {(unlockedLiveLedger?.pending_signals || []).map((sig, idx) => (
@@ -2072,7 +2123,7 @@ export default function App() {
                 <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-sm font-bold text-sky-300">📦 目前持有中波段部位與動態保護線</h3>
-                    <span className="text-[11px] text-slate-400">全帳戶個股上限 3 檔・日內當沖 13:30/11:30 準時平倉不留倉</span>
+                    <span className="text-[11px] text-slate-400">短線個股上限 3 檔・M1 波段 5 槽×10萬・日內當沖 13:30 準時平倉不留倉</span>
                   </div>
                   {(unlockedLiveLedger?.open_positions || []).length === 0 ? (
                     <p className="py-6 text-center text-xs text-slate-400">目前無持有中波段追蹤部位</p>
@@ -2103,6 +2154,8 @@ export default function App() {
                               <td className="py-2 text-right font-mono text-sky-300">
                                 {p.asset === 'futures'
                                   ? `${Number(p.stop_pts) < 0 ? `已鎖利 +${Math.abs(Number(p.stop_pts))}點` : `硬停損 -${p.stop_pts}點`}`
+                                  : p.trail_stop_price
+                                  ? `吊燈 ${fmtNum(p.trail_stop_price, 2)}`
                                   : `${Number(p.stop_pct) > 0 ? `+${p.stop_pct}%` : `${p.stop_pct}%`}`}
                               </td>
                             </tr>
@@ -2144,6 +2197,7 @@ export default function App() {
                           const tot = closed.reduce((acc, t) => acc + Number(t.net_pnl || 0), 0);
                           const totNtd = closed.reduce((acc, t) => acc + Number(t.net_ntd || 0), 0);
                           const isFut = cat.asset.includes('台指期');
+                          const isTopTier = ['I2b', 'I6', 'S8'].includes(cat.id);
                           return (
                             <tr key={cat.id} className="hover:bg-slate-800/40 whitespace-nowrap">
                               <td className="py-2.5 font-bold text-slate-100">{cat.name}</td>
@@ -2160,7 +2214,7 @@ export default function App() {
                               </td>
                               <td className="py-2.5 text-center">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
-                                  cat.id === 'I2b'
+                                  isTopTier
                                     ? 'bg-amber-500/20 text-amber-200 border-amber-400/50'
                                     : 'bg-purple-500/20 text-purple-200 border-purple-400/40'
                                 }`}>
