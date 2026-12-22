@@ -175,6 +175,21 @@ def extract_s1_and_s2_pool_from_dashboard():
     return chip_date, candidates[:30], s2_watch_cnt
 
 
+def load_dashboard_v7_bs_map():
+    if not os.path.exists(DASHBOARD_DATA_PATH):
+        return {}
+    try:
+        with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
+            dash = json.load(f)
+        return {
+            str(s.get("c", "")).strip(): int(s.get("bs", 0) or 0)
+            for s in dash.get("v7_stocks", [])
+        }
+    except Exception as e:
+        print(f"⚠️ 讀取 {DASHBOARD_DATA_PATH} 籌碼分數失敗：{e}")
+        return {}
+
+
 def load_t20_forward_payload():
     if not os.path.exists(T20_FORWARD_PATH):
         return None
@@ -641,7 +656,6 @@ def _is_m1_in_cooldown(code, signal_date, stop_map, cal_dates_sorted):
     if not last_stop_d:
         return False, 0
     if cal_dates_sorted:
-        # 計算 last_stop_d 之後至 signal_date 之間經過幾個交易日
         past_after_stop = [d for d in cal_dates_sorted if last_stop_d < d <= signal_date]
         elapsed_td = len(past_after_stop)
         if elapsed_td < M1_STOP_COOLDOWN_DAYS:
@@ -892,7 +906,7 @@ def run_live_strategies():
     # 1. M1 AI 自動選股波段多單（5槽 × 10萬・同股停損後冷卻3日＋收紅防呆・護盾警示暫停開新倉）
     m1_queued_count = 0
     if "M1" in strat_cfg and t20_top5 and (not t20_shield_alert) and (market_temp is None or market_temp >= 45):
-        v7_bs_map = {str(s.get("c", "")).strip(): int(s.get("bs", 0) or 0) for s in (json.load(open(DASHBOARD_DATA_PATH, "r", encoding="utf-8")).get("v7_stocks", []) if os.path.exists(DASHBOARD_DATA_PATH) else [])}
+        v7_bs_map = load_dashboard_v7_bs_map()
         stop_map = _build_m1_cooldown_map(ledger, cal_dates_sorted)
         occupied_m1 = active_m1_codes | {str(x["code"]).strip() for x in ledger["pending_signals"] if x.get("strat_id") == "M1"}
         cur_m1_slots = len(occupied_m1)
@@ -1019,6 +1033,7 @@ def run_live_strategies():
         f"• <b>[M1 波段5槽×10萬]</b> 持有 <b>{len(active_m1_codes)}/{M1_MAX_SLOTS}槽</b>｜{'🛡️護盾減倉暫停開新倉' if t20_shield_alert else '🟢可依序補槽'}"
     ]
 
+    is_monday = (now_tw.weekday() == 0)
     summary_lines, has_closed, idle_count = [], False, 0
     for s_item in strat_list:
         sid, sname = s_item["id"], s_item["name"]
@@ -1041,6 +1056,14 @@ def run_live_strategies():
     if (not is_monday) and idle_count > 0:
         summary_lines.append(f"• 其餘 {idle_count} 支策略監控中（無已平倉）")
 
+    next_sig_lines = [
+        f"• <b>[{s['strat_name']}]</b> {'台指期 TX' if s['asset']=='futures' else f\"{s['code']} {s['name']}\"} ➔ {s['note']}"
+        for s in ledger["pending_signals"] if s["signal_date"] == latest_date
+    ]
+
+    regime_status_txt = f"<b>讀取失敗</b>（🟡 {temp_cmd_txt}）" if market_temp is None else f"<b>{market_temp} / 100</b>｜{temp_cmd_txt}"
+    entry_display = list(entered_today_msgs) + list(skipped_s1_msgs)
+
     report = [
         f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳）】</b>（{latest_date} 基準）",
         f"🌡️ 市場溫度：{regime_status_txt}｜Parkinson5：<b>{day_park5:.0f}點</b>",
@@ -1059,7 +1082,7 @@ def run_live_strategies():
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
     send_telegram_text("\n".join(report), label="7大認證精銳戰報")
     print(f"🎉 正式上線 {active_count} 大認證精銳策略庫追蹤完成！")
-    
+
 
 if __name__ == "__main__":
     run_live_strategies()
