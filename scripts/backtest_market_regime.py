@@ -6,9 +6,14 @@ import requests
 import pandas as pd
 import numpy as np
 
-FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
+FINMIND_TOKEN = (
+    os.environ.get("FINMIND_TOKEN", "").strip()
+    or os.environ.get("FINMIND_API_TOKEN", "").strip()
+)
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+FORCE_FULL_REPORT = os.environ.get("FORCE_FULL_REPORT", "0").strip() == "1"
+
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 OUT_JSON_PATH = "public/market_regime_backtest.json"
 TXO_CACHE_PATH = "data/txo_features_5y.parquet"
@@ -208,6 +213,7 @@ def run_market_regime_backtest():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str = now_tw.strftime("%Y-%m-%d")
     start_str = (now_tw - timedelta(days=1900)).strftime("%Y-%m-%d")
+    show_full_history = (now_tw.weekday() == 0) or FORCE_FULL_REPORT
 
     print("🚀 啟動【純 0–100 市場溫度計（回測 IC 自動權重｜6 段非線性曝險）5 年量化引擎】...")
 
@@ -236,7 +242,7 @@ def run_market_regime_backtest():
     df["fwd_5d"] = (df["close"].shift(-5) / df["close"] - 1.0) * 100
     df["fwd_20d"] = (df["close"].shift(-20) / df["close"] - 1.0) * 100
 
-    # 2. 櫃買指數 (TPEx) — 若當日盤後尚未同步，因果向前遞補最多 2 日避免假性 0 分
+    # 2. 櫃買指數 (TPEx)
     if not tpex.empty:
         t2 = tpex[["date", "close"]].copy()
         t2["tpex_close"] = t2["close"].apply(sfloat)
@@ -251,7 +257,7 @@ def run_market_regime_backtest():
         df["tpex_ma20"] = df["ma20"]
         df["tpex_ma60"] = df["ma60"]
 
-    # 3. 美股主流電子股位階（費半 ^SOX + 那指 ^IXIC，嚴格取 us_date < 台股日期 d，無未來函數）
+    # 3. 美股主流電子股位階（費半 ^SOX + 那指 ^IXIC，嚴格取 us_date < 台股日期 d）
     sox_df = fetch_us_index_history("%5ESOX", years=6)
     ixic_df = fetch_us_index_history("%5EIXIC", years=6)
     sox_above_list, ixic_above_list = [], []
@@ -263,7 +269,7 @@ def run_market_regime_backtest():
     df["sox_above_ma20"] = sox_above_list
     df["ixic_above_ma20"] = ixic_above_list
 
-    # 4. 全市場廣度（排除每檔前 19 日均線暖機期 NaN，避免壓低初期廣度）
+    # 4. 全市場廣度
     cache_path = "data/stock_5y_cache.parquet"
     if os.path.exists(cache_path):
         sdf = pd.read_parquet(cache_path)
@@ -299,7 +305,7 @@ def run_market_regime_backtest():
     df["pct_above_ma20"] = df["pct_above_ma20"].ffill(limit=2).fillna(0.5)
     df["pct_red"] = df["pct_red"].ffill(limit=2).fillna(0.5)
 
-    # 5. 三大法人現貨買賣超（先在已公布交易日上算近5日和，再合併遞補，避免16:15未結算時誤把T-5踢出視窗）
+    # 5. 三大法人現貨買賣超
     inst_df = fetch_fm("TaiwanStockTotalInstitutionalInvestors", start_date=start_str, end_date=end_str)
     if not inst_df.empty:
         inst_df["diff_yi"] = (inst_df["buy"].apply(sfloat) - inst_df["sell"].apply(sfloat)) / 1e8
@@ -319,7 +325,7 @@ def run_market_regime_backtest():
     df["f_net_5d"] = df["f_net_5d"].ffill(limit=2).fillna(0.0)
     df["t_net_5d"] = df["t_net_5d"].ffill(limit=2).fillna(0.0)
 
-    # 6. 台指期價差 + 外資台指期未平倉淨口數（修正 FinMind 實際多空未平倉欄位）
+    # 6. 台指期價差 + 外資台指期未平倉淨口數
     tx_df = fetch_fm("TaiwanFuturesDaily", data_id="TX", start_date=start_str, end_date=end_str)
     if not tx_df.empty:
         if "trading_session" in tx_df.columns:
@@ -364,7 +370,7 @@ def run_market_regime_backtest():
         df["f_oi_net"] = -15000.0
     df["f_oi_net"] = df["f_oi_net"].ffill(limit=2).fillna(-15000.0)
 
-    # 7. 優先整合本地 TXO 選擇權特徵快取（避免單次拉取 5 年 250 萬筆 TaiwanOptionDaily 逾時）
+    # 7. 本地 TXO 選擇權特徵快取與差額補抓
     max_txo_cached_date = ""
     if os.path.exists(TXO_CACHE_PATH):
         try:
@@ -382,7 +388,6 @@ def run_market_regime_backtest():
         except Exception as e:
             print(f"⚠️ 讀取 {TXO_CACHE_PATH} 失敗：{e}")
 
-    # 若快取缺少最近幾日，僅補抓最近 10 天差額
     latest_taiex_date = str(df["date"].max())
     if (not max_txo_cached_date) or (max_txo_cached_date < latest_taiex_date):
         gap_start = max_txo_cached_date if max_txo_cached_date else (now_tw - timedelta(days=15)).strftime("%Y-%m-%d")
@@ -404,7 +409,7 @@ def run_market_regime_backtest():
         df["pc_ratio"] = 100.0
     df["pc_ratio"] = df["pc_ratio"].ffill(limit=2).fillna(100.0)
 
-    # 8. 大盤融資變化（晚間 21:00 前當日未結算時，因果沿用前一交易日近 5 日變化率）
+    # 8. 大盤融資變化
     mg_df = fetch_fm("TaiwanStockTotalMarginPurchaseShortSale", start_date=start_str, end_date=end_str)
     if not mg_df.empty:
         m_only = mg_df[mg_df["name"] == "MarginPurchaseMoney"].copy()
@@ -416,9 +421,7 @@ def run_market_regime_backtest():
         df["m_chg_5d_pct"] = 0.0
     df["m_chg_5d_pct"] = df["m_chg_5d_pct"].ffill(limit=2).fillna(0.0)
 
-    # ==========================================================================
     # 八大維度正規化得分（0.0 / 0.5 / 1.0）
-    # ==========================================================================
     df["1_taiex_trend"] = np.where((df["close"] > df["ma20"]) & (df["close"] > df["ma60"]) & (df["ma60_slope"] > 0), 1.0,
                           np.where((df["close"] > df["ma60"]) | (df["close"] > df["ma20"]), 0.5, 0.0))
     df["2_tpex_trend"] = np.where((df["tpex_close"] > df["tpex_ma20"]) & (df["tpex_close"] > df["tpex_ma60"]), 1.0,
@@ -441,7 +444,6 @@ def run_market_regime_backtest():
     dim_cols = list(DIM_NAMES.keys())
     valid = df.dropna(subset=["ma60", "fwd_20d"]).copy().reset_index(drop=True)
 
-    # 切分樣本內（前 70%）決定權重、樣本外（後 30%）驗證
     split_idx = int(len(valid) * 0.7)
     train_df = valid.iloc[:split_idx].copy()
     test_df = valid.iloc[split_idx:].copy()
@@ -464,25 +466,25 @@ def run_market_regime_backtest():
 
     bucket_meta = [(lbl, f"{exp_pct:+}%") for _, _, lbl, exp_pct, _ in REGIME_TIERS]
 
+    # 每日照常計算完整回測表供 JSON 輸出，僅在週一（或強制模式）寫入 Telegram 推播
     summary_rows = []
-    report_lines = [
-        f"🌡️ <b>【純 0–100 市場溫度計（IC 自動權重｜6 段非線性曝險）】</b>（{end_str}）",
+    history_lines = [
         f"📊 樣本：{valid['date'].iloc[0]} ~ {valid['date'].iloc[-1]}（共 {len(valid)} 日｜前70%定權重・後30%盲測）",
         "━━━━━━━━━━━━━━━━━━",
         "<b>⚖️ 各維度回測權重（IC 平滑加權，總和 100 分）</b>"
     ]
     for col in sorted(dim_cols, key=lambda c: weights[c], reverse=True):
         st = ic_stats[col]
-        report_lines.append(
+        history_lines.append(
             f"• {DIM_NAMES[col]}：<b>{weights[col]}分</b>（IC20 {st['ic_20d']:+.3f}｜多空差 {st['edge_20d_pct']:+.2f}%）"
         )
 
-    report_lines.append("━━━━━━━━━━━━━━━━━━")
+    history_lines.append("━━━━━━━━━━━━━━━━━━")
     for lbl, exp_rng in bucket_meta:
         sub = valid[valid["regime_label"] == lbl]
         sub_oos = test_df[test_df["regime_label"] == lbl]
         if sub.empty:
-            report_lines.append(f"<b>{lbl}</b>（目標曝險 <b>{exp_rng}</b>）：樣本 0 日")
+            history_lines.append(f"<b>{lbl}</b>（目標曝險 <b>{exp_rng}</b>）：樣本 0 日")
             continue
         cnt = int(len(sub))
         wr5 = round(float((sub["fwd_5d"] > 0).mean() * 100), 1)
@@ -507,7 +509,7 @@ def run_market_regime_backtest():
             "oos_avg_ret_20d": oos_avg20
         })
         oos_txt = f"｜盲測T+20 {oos_wr20}% ({oos_avg20:+.2f}%)" if oos_wr20 is not None else ""
-        report_lines.extend([
+        history_lines.extend([
             f"<b>{lbl}</b>（目標曝險 <b>{exp_rng}</b>）",
             f"   ├ {cnt} 日｜T+5 勝率 <b>{wr5}%</b>（{avg5:+.2f}%）",
             f"   └ T+20 勝率 <b>{wr20}%</b>（<b>{avg20:+.2f}%</b>）{oos_txt}"
@@ -542,18 +544,31 @@ def run_market_regime_backtest():
         "breakdown_pts": breakdown_weighted
     }
 
-    report_lines.extend([
-        "━━━━━━━━━━━━━━━━━━",
-        f"📍 <b>最新交易日（{latest_status['date']}）市場溫度：{latest_temp} / 100</b>",
-        f"🎯 目標總曝險：<b>{latest_exp:+}%</b>｜{latest_cmd}",
-        f"📊 外資期貨淨OI：<b>{latest_status['f_oi_net']:+,} 口</b>｜選擇權 P/C：<b>{latest_status['pc_ratio']:.1f}%</b>"
-    ])
+    txo_line = ""
     if txo_snapshot:
         vix_txt = f"VIX {txo_snapshot.get('txo_vix', 'n/a')} ({txo_snapshot.get('txo_vix_chg', 0):+.2f})" if "txo_vix" in txo_snapshot else ""
         pc_txt = f"P/C乖離20日 {txo_snapshot.get('txo_pc_bias20', 0):+.2f}" if "txo_pc_bias20" in txo_snapshot else ""
         txo_line = "｜".join(x for x in [vix_txt, pc_txt] if x)
-        if txo_line:
-            report_lines.append(f"📈 TXO 情緒輔助：{txo_line}")
+
+    if show_full_history:
+        report_lines = [
+            f"🌡️ <b>【純 0–100 市場溫度計（週一完整回測版）】</b>（{end_str}）",
+            *history_lines,
+            "━━━━━━━━━━━━━━━━━━",
+            f"📍 <b>最新交易日（{latest_status['date']}）市場溫度：{latest_temp} / 100</b>",
+            f"🎯 目標總曝險：<b>{latest_exp:+}%</b>｜{latest_cmd}",
+            f"📊 外資期貨淨OI：<b>{latest_status['f_oi_net']:+,} 口</b>｜選擇權 P/C：<b>{latest_status['pc_ratio']:.1f}%</b>"
+        ]
+    else:
+        report_lines = [
+            f"🌡️ <b>【市場溫度計晨報】</b>（{latest_status['date']} 基準）",
+            f"📍 市場溫度：<b>{latest_temp} / 100</b>｜目標總曝險：<b>{latest_exp:+}%</b>",
+            f"🎯 作戰指令：{latest_cmd}",
+            f"📊 外資期貨淨OI：<b>{latest_status['f_oi_net']:+,} 口</b>｜選擇權 P/C：<b>{latest_status['pc_ratio']:.1f}%</b>"
+        ]
+
+    if txo_line:
+        report_lines.append(f"📈 TXO 情緒輔助：{txo_line}")
     if latest_temp <= 10:
         report_lines.append("⚠️ <i>註：過度悲觀區（0~10分）常落入超跌反彈區，已自動切換為停止追空、留意右側止跌。</i>")
 
