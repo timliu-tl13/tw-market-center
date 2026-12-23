@@ -1,6 +1,5 @@
 import os
 import sys
-import time
 import warnings
 from datetime import datetime, timedelta
 import numpy as np
@@ -12,12 +11,14 @@ sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from daily_alpha_lab import (
     send_telegram_text,
     TX_1M_CACHE_PATH,
+    BREADTH_FEAT_CACHE,
 )
 try:
     from quant_upgrades import calc_parkinson_range_pts
 except Exception:
     calc_parkinson_range_pts = None
 
+INTRADAY_FEAT_PATH = "data/intraday_breadth_features.parquet"
 MC_PERMS = 5000
 
 
@@ -29,6 +30,15 @@ def _calc_pf(arr):
     gw = float(a[a > 0].sum())
     gl = float(np.abs(a[a < 0].sum()))
     return round(gw / gl, 2) if gl > 1e-9 else (9.99 if gw > 0 else 0.0)
+
+
+def _calc_payoff(arr):
+    a = np.asarray(arr, dtype=float)
+    w = a[a > 0]
+    l = np.abs(a[a < 0])
+    if len(w) == 0 or len(l) == 0:
+        return 0.0
+    return round(float(w.mean() / l.mean()), 2)
 
 
 def _calc_mdd(arr):
@@ -55,7 +65,7 @@ def send_chunked_telegram(sections):
         if cur_len + len(txt_sec) > 3500 and buf:
             out = "\n".join(buf)
             print(out)
-            send_telegram_text(out, label=f"永豐API全天候順勢終極定案審計({part})")
+            send_telegram_text(out, label=f"電子失血擴散1m驗真與延伸({part})")
             part += 1
             buf, cur_len = [txt_sec], len(txt_sec)
         else:
@@ -64,340 +74,275 @@ def send_chunked_telegram(sections):
     if buf:
         out = "\n".join(buf)
         print(out)
-        send_telegram_text(out, label=f"永豐API全天候順勢終極定案審計({part})")
+        send_telegram_text(out, label=f"電子失血擴散1m驗真與延伸({part})")
 
 
-# ==============================================================================
-# 純 NumPy datetime64[D] 重取樣引擎（15m / 30m 雙主軸 ＋ 嚴格無偷看日線結構對齊）
-# ==============================================================================
-def load_and_resample_tx_15_30(start_5y):
+def build_tech_drain_1m_panel(start_5y):
+    """載入台指 1m 日盤序列與 17 大電金權值日頻廣度快取，嚴格對齊 T 日盤後訊號 ➔ T+1 早盤執行"""
     if not os.path.exists(TX_1M_CACHE_PATH):
         raise FileNotFoundError(f"找不到 {TX_1M_CACHE_PATH}")
+    if not os.path.exists(BREADTH_FEAT_CACHE):
+        raise FileNotFoundError(f"找不到 {BREADTH_FEAT_CACHE}")
 
-    t0 = time.time()
     m1 = pd.read_parquet(TX_1M_CACHE_PATH)
     m1["date"] = m1["date"].astype(str).str.strip().str.replace("/", "-", regex=False).str.slice(0, 10)
     m1["t5"] = m1["time"].astype(str).str.strip().str.slice(0, 5)
     for c in ("open", "max", "min", "close"):
         m1[c] = pd.to_numeric(m1[c], errors="coerce")
-    m1 = m1[
-        (m1["close"] > 0)
-        & (m1["date"] >= start_5y)
-        & m1["date"].str.match(r"^\d{4}-\d{2}-\d{2}$", na=False)
-        & m1["t5"].str.match(r"^\d{2}:\d{2}$", na=False)
-    ].reset_index(drop=True)
+    day_m = m1[(m1["close"] > 0) & (m1["date"] >= start_5y) & (m1["t5"] >= "08:45") & (m1["t5"] <= "13:45")].copy()
 
-    day_mask = (m1["t5"] >= "08:45") & (m1["t5"] <= "13:45")
-    day_ohlc = m1[day_mask].groupby("date", as_index=False).agg(
+    if "contract_date" in day_m.columns:
+        day_m["c_str"] = day_m["contract_date"].astype(str).str.strip()
+        day_m = day_m[~day_m["c_str"].str.contains("/") & (day_m["c_str"].str.len() <= 6)].copy()
+        if not day_m.empty and "volume" in day_m.columns:
+            day_m["vol_n"] = pd.to_numeric(day_m["volume"], errors="coerce").fillna(0.0)
+            dom_c = (
+                day_m.groupby(["date", "c_str"])["vol_n"].sum().reset_index()
+                .sort_values(["date", "vol_n", "c_str"], ascending=[True, False, True])
+                .drop_duplicates("date", keep="first").set_index("date")["c_str"]
+            )
+            day_m = day_m[day_m["c_str"] == day_m["date"].map(dom_c)].copy()
+
+    day_m = day_m.sort_values(["date", "t5"]).drop_duplicates(["date", "t5"], keep="last").reset_index(drop=True)
+
+    day_ohlc = day_m.groupby("date", as_index=False).agg(
         d_op=("open", "first"), d_hi=("max", "max"), d_lo=("min", "min"), d_cl=("close", "last"), cnt=("close", "count")
     )
     day_ohlc = day_ohlc[day_ohlc["cnt"] >= 60].sort_values("date").reset_index(drop=True)
 
+    s15 = day_m[day_m["t5"] <= "09:15"].groupby("date", as_index=False).agg(
+        hi15=("max", "max"), lo15=("min", "min"), cl15=("close", "last")
+    )
+    s30 = day_m[day_m["t5"] <= "09:30"].groupby("date", as_index=False).agg(
+        hi30=("max", "max"), lo30=("min", "min"), cl30=("close", "last")
+    )
+    day_ohlc = day_ohlc.merge(s15, on="date", how="left").merge(s30, on="date", how="left")
+
     hi_d, lo_d, cl_d = day_ohlc["d_hi"].to_numpy(float), day_ohlc["d_lo"].to_numpy(float), day_ohlc["d_cl"].to_numpy(float)
-    p5_vals = []
+    p5_list = []
     for i in range(len(day_ohlc)):
         if i < 4:
-            p5_vals.append(250.0)
+            p5_list.append(250.0)
         elif calc_parkinson_range_pts is not None:
             v = calc_parkinson_range_pts(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1], cl_d[i - 4:i + 1], window=5)
-            p5_vals.append(float(v) if (v and v > 0) else _park5_fallback(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
+            p5_list.append(float(v) if (v and v > 0) else _park5_fallback(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
         else:
-            p5_vals.append(_park5_fallback(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
-    p5_vals_arr = np.asarray(p5_vals, dtype=float)
+            p5_list.append(_park5_fallback(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
+    day_ohlc["park5"] = p5_list
+    prev_c = day_ohlc["d_cl"].shift(1)
+    tr = pd.concat([day_ohlc["d_hi"] - day_ohlc["d_lo"], (day_ohlc["d_hi"] - prev_c).abs(), (day_ohlc["d_lo"] - prev_c).abs()], axis=1).max(axis=1)
+    day_ohlc["atr3_pts"] = tr.rolling(3).mean().fillna(250.0)
+    day_ohlc["ma20"] = day_ohlc["d_cl"].rolling(20).mean()
+    day_ohlc["bias_ma20"] = (day_ohlc["d_cl"] - day_ohlc["ma20"]) / day_ohlc["ma20"].replace(0, np.nan) * 100.0
 
-    ma20_arr = day_ohlc["d_cl"].rolling(20, min_periods=10).mean().bfill().to_numpy(float)
-    lo2d_arr = day_ohlc["d_lo"].rolling(2, min_periods=1).min().to_numpy(float)
-    hi3d_arr = day_ohlc["d_hi"].rolling(3, min_periods=1).max().to_numpy(float)
-    lo3d_arr = day_ohlc["d_lo"].rolling(3, min_periods=1).min().to_numpy(float)
+    b_df = pd.read_parquet(BREADTH_FEAT_CACHE)
+    b_df["date"] = b_df["date"].astype(str).str.slice(0, 10)
+    b_keep = [c for c in ("date", "tech_up_ratio", "tech_bk_ratio", "elec_fin_foreign_yi", "tech_foreign_yi", "core_bk_ratio") if c in b_df.columns]
+    day_ohlc = day_ohlc.merge(b_df[b_keep].drop_duplicates("date"), on="date", how="left")
+    day_ohlc["tech_drain_spread"] = day_ohlc["tech_bk_ratio"] - day_ohlc["tech_up_ratio"]
 
-    op15 = m1[(m1["t5"] >= "15:00") & (m1["t5"] <= "15:20")].groupby("date", as_index=False)["open"].first().rename(columns={"open": "op15"})
-    chk = day_ohlc[["date", "d_cl"]].merge(op15, on="date", how="inner")
-    chk["prev_cl"] = chk["d_cl"].shift(1)
-    is_cal_ts = float((chk["op15"] - chk["d_cl"]).abs().median()) <= float((chk["op15"] - chk["prev_cl"]).abs().median())
+    if os.path.exists(INTRADAY_FEAT_PATH):
+        ibf = pd.read_parquet(INTRADAY_FEAT_PATH)
+        ibf["date"] = ibf["date"].astype(str).str.slice(0, 10)
+        ib_keep = [c for c in ("date", "tx_gap_pct", "s15_tsmc_ret", "s15_tech_bk") if c in ibf.columns]
+        day_ohlc = day_ohlc.merge(ibf[ib_keep].drop_duplicates("date"), on="date", how="left")
 
-    d_arr = m1["date"].to_numpy(dtype="U10")
-    uniq_d, inv_d = np.unique(d_arr, return_inverse=True)
-    uniq_day_min = uniq_d.astype("datetime64[D]").astype(np.int64) * 1440
+    day_1m_dict = {}
+    for d_str, g in day_m.groupby("date", sort=False):
+        day_1m_dict[str(d_str)] = g[["t5", "open", "max", "min", "close"]].reset_index(drop=True)
 
-    hh = m1["t5"].str.slice(0, 2).to_numpy(dtype=np.int64)
-    mm = m1["t5"].str.slice(3, 5).to_numpy(dtype=np.int64)
-    day_base_min = uniq_day_min[inv_d].copy()
-
-    td_dates_arr = day_ohlc["date"].to_numpy(dtype="U10")
-    if not is_cal_ts:
-        prev_td_map = {td_dates_arr[k]: td_dates_arr[k - 1] for k in range(1, len(td_dates_arr))}
-        mapped_prev_d = np.array([prev_td_map.get(d, d) for d in uniq_d], dtype="U10")
-        prev_min_lookup = mapped_prev_d.astype("datetime64[D]").astype(np.int64) * 1440
-        aft_mask = hh >= 15
-        day_base_min[aft_mask] = prev_min_lookup[inv_d[aft_mask]]
-
-    ts_min = day_base_min + hh * 60 + mm
-    order = np.argsort(ts_min, kind="mergesort")
-    ts_min = ts_min[order]
-    op_a = m1["open"].to_numpy(float)[order]
-    hi_a = m1["max"].to_numpy(float)[order]
-    lo_a = m1["min"].to_numpy(float)[order]
-    cl_a = m1["close"].to_numpy(float)[order]
-    hh_a = hh[order]
-    mm_a = mm[order]
-
-    dedup_mask = np.r_[True, ts_min[1:] != ts_min[:-1]]
-    if not dedup_mask.all():
-        ts_min = ts_min[dedup_mask]
-        op_a = op_a[dedup_mask]
-        hi_a = hi_a[dedup_mask]
-        lo_a = lo_a[dedup_mask]
-        cl_a = cl_a[dedup_mask]
-        hh_a = hh_a[dedup_mask]
-        mm_a = mm_a[dedup_mask]
-
-    uniq_epoch_days, inv_ed = np.unique(ts_min // 1440, return_inverse=True)
-    uniq_date_strs = uniq_epoch_days.astype("datetime64[D]").astype("U10")
-    cal_dates_sorted = uniq_date_strs[inv_ed]
-
-    td_close_ts = td_dates_arr.astype("datetime64[D]").astype(np.int64) * 1440 + (13 * 60 + 45)
-    known_idx = np.clip(np.searchsorted(td_close_ts, ts_min, side="right") - 1, 0, len(td_close_ts) - 1)
-
-    p5_1m = p5_vals_arr[known_idx]
-    ma20_1m = ma20_arr[known_idx]
-    hi3d_1m = hi3d_arr[known_idx]
-    lo2d_1m = lo2d_arr[known_idx]
-    lo3d_1m = lo3d_arr[known_idx]
-
-    time_gap = np.r_[9999, ts_min[1:] - ts_min[:-1]]
-    sess_id_1m = np.cumsum(time_gap >= 60).astype(np.int64)
-
-    def _fast_agg(freq):
-        b = (ts_min - 45) // freq if freq == 15 else (ts_min // freq)
-        starts = np.flatnonzero(np.r_[True, (b[1:] != b[:-1]) | (sess_id_1m[1:] != sess_id_1m[:-1])])
-        ends = np.r_[starts[1:] - 1, len(b) - 1]
-        df_tf = pd.DataFrame({
-            "date": cal_dates_sorted[starts],
-            "hh": hh_a[starts],
-            "mm": mm_a[starts],
-            "ts_min": ts_min[starts],
-            "end_ts_min": ts_min[ends],
-            "sess_id": sess_id_1m[starts],
-            "open": op_a[starts],
-            "high": np.maximum.reduceat(hi_a, starts),
-            "low": np.minimum.reduceat(lo_a, starts),
-            "close": cl_a[ends],
-            "park5": p5_1m[ends],
-            "d_ma20": ma20_1m[ends],
-            "d_hi3": hi3d_1m[ends],
-            "d_lo2": lo2d_1m[ends],
-            "d_lo3": lo3d_1m[ends],
-        })
-        s_starts = np.flatnonzero(np.r_[True, df_tf["sess_id"].to_numpy()[1:] != df_tf["sess_id"].to_numpy()[:-1]])
-        s_inv = np.repeat(np.arange(len(s_starts)), np.diff(np.r_[s_starts, len(df_tf)]))
-        df_tf["sess_open"] = df_tf["open"].to_numpy()[s_starts[s_inv]]
-        df_tf["sess_bar_no"] = np.arange(len(df_tf)) - s_starts[s_inv]
-
-        df_tf["sess_cum_hi"] = df_tf.groupby("sess_id")["high"].cummax()
-        df_tf["sess_cum_lo"] = df_tf.groupby("sess_id")["low"].cummin()
-        df_tf["sess_prev_hi"] = df_tf.groupby("sess_id")["sess_cum_hi"].shift(1).fillna(df_tf["sess_open"])
-        df_tf["sess_prev_lo"] = df_tf.groupby("sess_id")["sess_cum_lo"].shift(1).fillna(df_tf["sess_open"])
-        return df_tf
-
-    tfs = {15: _fast_agg(15), 30: _fast_agg(30)}
-    print(f"⚡ 重取樣完成 ({len(ts_min):,} 根1m ➔ 15m:{len(tfs[15]):,} / 30m:{len(tfs[30]):,})：{time.time() - t0:.2f}s")
-    return tfs, len(day_ohlc)
+    return day_ohlc, day_1m_dict
 
 
-# ==============================================================================
-# 不對稱模擬核心（同時記錄進出場時間戳、6點基準 / 12點雙倍 / 18點極端3倍滑價壓測）
-# ==============================================================================
-def simulate_asymmetric_trades(df_tf, sig_dir, long_exit_cfg, short_exit_cfg, strat_id="", risk_pct=0.30):
-    n = len(df_tf)
-    ops = df_tf["open"].to_numpy(float)
-    his = df_tf["high"].to_numpy(float)
-    los = df_tf["low"].to_numpy(float)
-    cls = df_tf["close"].to_numpy(float)
-    p5s = df_tf["park5"].to_numpy(float)
-    dates = df_tf["date"].to_numpy(str)
-    hhs = df_tf["hh"].to_numpy(int)
-    ts_s = df_tf["ts_min"].to_numpy(np.int64)
-    ts_e = df_tf["end_ts_min"].to_numpy(np.int64)
-    sig = np.asarray(sig_dir, dtype=int)
+def sim_1m_intraday_path(
+    day_1m_df,
+    entry_t5="09:16",
+    exit_t5="13:30",
+    direction=-1,
+    sl_pts=200.0,
+    be_r=None,
+    tr_trig_r=None,
+    tr_back_r=0.85,
+    tp_r=None,
+):
+    sub = day_1m_df[(day_1m_df["t5"] >= entry_t5) & (day_1m_df["t5"] <= exit_t5)]
+    if len(sub) < 20:
+        return None
+    ops = sub["open"].to_numpy(float)
+    his = sub["max"].to_numpy(float)
+    los = sub["min"].to_numpy(float)
+    cls = sub["close"].to_numpy(float)
+    en_p = float(ops[0])
+    if en_p <= 0:
+        return None
 
-    def _eval_one(en_i, d_sign):
-        en_p = ops[en_i]
-        if en_p <= 0:
-            return None
-        ec = long_exit_cfg if d_sign == 1 else short_exit_cfg
-        sl_pts = float(np.clip(p5s[en_i - 1] * ec["sl_m"], 70.0, 900.0))
-        cur_sl = sl_pts
-        best_pnl = 0.0
-        be_r = ec.get("be_r")
-        tr_trig_r = ec.get("tr_trig_r")
-        tr_back_r = ec.get("tr_back_r", 1.1)
-        tp_pts = (sl_pts * ec["tp_r"]) if (ec.get("tp_r") is not None) else 1e9
-        end_i = min(en_i + int(ec["hold_bars"]) - 1, n - 1)
-        raw_pnl, ex_i = None, end_i
+    cur_sl = float(sl_pts)
+    best_pnl = 0.0
+    tp_pts = (sl_pts * tp_r) if (tp_r is not None) else 1e9
+    raw_pnl = None
 
-        for j in range(en_i, end_i + 1):
-            if j > en_i:
-                op_pnl = d_sign * (ops[j] - en_p)
-                if op_pnl <= -cur_sl:
-                    raw_pnl, ex_i = op_pnl, j
-                    break
-                if op_pnl >= tp_pts:
-                    raw_pnl, ex_i = op_pnl, j
-                    break
-
-            worst_pnl = d_sign * ((los[j] - en_p) if d_sign == 1 else (his[j] - en_p))
-            peak_bar = d_sign * ((his[j] - en_p) if d_sign == 1 else (los[j] - en_p))
-
-            if worst_pnl <= -cur_sl:
-                raw_pnl, ex_i = -cur_sl, j
+    for k in range(len(ops)):
+        if k > 0:
+            op_pnl = direction * (ops[k] - en_p)
+            if op_pnl <= -cur_sl:
+                raw_pnl = op_pnl
                 break
-            if peak_bar >= tp_pts:
-                raw_pnl, ex_i = tp_pts, j
+            if op_pnl >= tp_pts:
+                raw_pnl = op_pnl
                 break
 
-            if peak_bar > best_pnl:
-                best_pnl = peak_bar
-            if be_r is not None and best_pnl >= be_r * sl_pts:
-                cur_sl = min(cur_sl, -0.08 * sl_pts)
-            if tr_trig_r is not None and best_pnl >= tr_trig_r * sl_pts:
-                cur_sl = min(cur_sl, -(best_pnl - tr_back_r * sl_pts))
+        worst_pnl = direction * ((los[k] - en_p) if direction == 1 else (his[k] - en_p))
+        peak_bar = direction * ((his[k] - en_p) if direction == 1 else (los[k] - en_p))
 
-        if raw_pnl is None:
-            raw_pnl = d_sign * (cls[end_i] - en_p)
-            ex_i = end_i
+        if worst_pnl <= -cur_sl:
+            raw_pnl = -cur_sl
+            break
+        if peak_bar >= tp_pts:
+            raw_pnl = tp_pts
+            break
 
-        net6 = raw_pnl - 6.0
-        net12 = raw_pnl - 12.0
-        net18 = raw_pnl - 18.0  # API 市價/IOC 於黑天鵝瞬間之 3 倍極端滑價壓測
-        return {
-            "strat_id": strat_id,
-            "risk_pct": risk_pct,
-            "date": dates[en_i],
-            "entry_hh": int(hhs[en_i]),
-            "entry_ts": int(ts_s[en_i]),
-            "exit_ts": int(ts_e[ex_i]),
-            "dir": d_sign,
-            "exit_i": ex_i,
-            "sl_pts": sl_pts,
-            "net6": net6,
-            "net12": net12,
-            "net18": net18,
-            "r6": net6 / sl_pts,
-            "r12": net12 / sl_pts,
-            "r18": net18 / sl_pts,
-            "eq_pct6": (net6 / sl_pts) * risk_pct,
-        }
+        if peak_bar > best_pnl:
+            best_pnl = peak_bar
+        if be_r is not None and best_pnl >= be_r * sl_pts:
+            cur_sl = min(cur_sl, -0.08 * sl_pts)
+        if tr_trig_r is not None and best_pnl >= tr_trig_r * sl_pts:
+            cur_sl = min(cur_sl, -(best_pnl - tr_back_r * sl_pts))
 
+    if raw_pnl is None:
+        raw_pnl = direction * (float(cls[-1]) - en_p)
+
+    net6 = raw_pnl - 6.0
+    net12 = raw_pnl - 12.0
+    return {
+        "sl_pts": sl_pts,
+        "net6": net6,
+        "net12": net12,
+        "r6": net6 / sl_pts,
+        "r12": net12 / sl_pts,
+    }
+
+
+def evaluate_drain_variant(
+    panel,
+    day_1m_dict,
+    mode,
+    drain_thr=0.25,
+    ef_yi_thr=-15.0,
+    sl_mult=0.55,
+    noise_drain=None,
+    noise_ef=None,
+):
+    n = len(panel)
+    direction = 1 if mode == "E5_mirror_long" else -1
+    entry_t = "09:31" if mode == "E5_mirror_long" else "09:16"
+
+    pool_all = [None] * n
     trades = []
-    next_free = 80
-    for i in range(80, n - 1):
-        if i < next_free or sig[i] == 0:
+    i2b_overlap_cnt = 0
+
+    for i in range(20, n - 1):
+        sig_row = panel.iloc[i]
+        trd_row = panel.iloc[i + 1]
+        d_trd = str(trd_row["date"])
+        df_1m = day_1m_dict.get(d_trd)
+        if df_1m is None or pd.isna(sig_row.get("tech_drain_spread")) or pd.isna(sig_row.get("elec_fin_foreign_yi")):
             continue
-        tr = _eval_one(i + 1, int(sig[i]))
-        if tr is not None:
-            trades.append(tr)
-            next_free = int(tr["exit_i"])
 
-    return trades, _eval_one
+        wd = datetime.strptime(d_trd, "%Y-%m-%d").weekday()
+        if mode not in ("E0_raw", "E5_mirror_long") and wd == 2:
+            continue
 
+        if mode == "E0_raw":
+            sl_pts = float(np.clip(float(sig_row["atr3_pts"]) * 0.60, 80.0, 500.0))
+            be_r, tr_r, tb_r, tp_r = None, None, 0.85, None
+        elif mode in ("E1_p5_wed", "E2_exhaust"):
+            sl_pts = float(np.clip(float(sig_row["park5"]) * sl_mult, 70.0, 900.0))
+            be_r, tr_r, tb_r, tp_r = None, None, 0.85, None
+        else:
+            sl_pts = float(np.clip(float(sig_row["park5"]) * sl_mult, 70.0, 900.0))
+            be_r, tr_r, tb_r, tp_r = 1.0, 1.6, 0.85, None
 
-def build_random_pool(df_tf, eval_fn, long_ratio, rng, pool_size=4000):
-    n = len(df_tf)
-    cand_indices = rng.integers(81, n - 2, size=pool_size)
-    cand_dirs = np.where(rng.random(size=pool_size) < long_ratio, 1, -1)
-    pool_r6 = []
-    for en_i, d_s in zip(cand_indices, cand_dirs):
-        tr = eval_fn(int(en_i), int(d_s))
-        if tr is not None:
-            pool_r6.append(tr["r6"])
-    return np.array(pool_r6, dtype=float)
+        sim = sim_1m_intraday_path(
+            df_1m, entry_t5=entry_t, exit_t5="13:30", direction=direction,
+            sl_pts=sl_pts, be_r=be_r, tr_trig_r=tr_r, tr_back_r=tb_r, tp_r=tp_r
+        )
+        if sim is None:
+            continue
+        sim["date"] = d_trd
+        pool_all[i] = sim
 
+        drain_val = float(sig_row["tech_drain_spread"]) + (float(noise_drain[i]) if noise_drain is not None else 0.0)
+        ef_val = float(sig_row["elec_fin_foreign_yi"]) + (float(noise_ef[i]) if noise_ef is not None else 0.0)
+        bias20 = float(sig_row["bias_ma20"]) if pd.notna(sig_row["bias_ma20"]) else 0.0
+        prev_cl = float(sig_row["d_cl"])
+        op_0845 = float(trd_row["d_op"])
+        gap_pct = (op_0845 - prev_cl) / prev_cl * 100.0
 
-# ==============================================================================
-# 三大優勝順勢引擎訊號生成器：A2 (30m壓縮甦醒) / A1 (15m衝擊波肯特納) / A3L (15m純多深V軋空)
-# ==============================================================================
-def gen_a2_30m_squeeze(df30, l_comp=0.78, s_comp=0.72, noise_arr=None):
-    cl = df30["close"].to_numpy(float)
-    op = df30["open"].to_numpy(float)
-    hi = df30["high"].to_numpy(float)
-    lo = df30["low"].to_numpy(float)
-    p5 = df30["park5"].to_numpy(float)
-    ma20 = df30["d_ma20"].to_numpy(float)
-    if noise_arr is not None:
-        cl = cl + noise_arr
+        is_i2b_day = False
+        if pd.notna(trd_row.get("s15_tsmc_ret")) and pd.notna(trd_row.get("s15_tech_bk")):
+            g_i2b = float(trd_row["tx_gap_pct"]) if pd.notna(trd_row["tx_gap_pct"]) else gap_pct
+            is_i2b_day = (wd != 2) and (g_i2b >= 0.15) and (float(trd_row["s15_tsmc_ret"]) <= 0.0) and (float(trd_row["s15_tech_bk"]) >= 0.65)
 
-    box_hi = pd.Series(hi).shift(1).rolling(20).max().to_numpy(float)
-    box_lo = pd.Series(lo).shift(1).rolling(20).min().to_numpy(float)
-    box_rng = box_hi - box_lo
+        if mode == "E5_mirror_long":
+            cl30 = float(trd_row["cl30"]) if pd.notna(trd_row.get("cl30")) else op_0845
+            hit = (drain_val <= -drain_thr) and (ef_val >= abs(ef_yi_thr)) and (-0.40 <= gap_pct <= 0.85) and (bias20 > -3.0) and (cl30 >= op_0845)
+        else:
+            base_hit = (drain_val >= drain_thr) and (ef_val <= ef_yi_thr) and (bias20 < 2.5) and (gap_pct > -0.35)
+            if not base_hit:
+                hit = False
+            elif mode in ("E0_raw", "E1_p5_wed"):
+                hit = True
+            else:
+                cl15 = float(trd_row["cl15"]) if pd.notna(trd_row.get("cl15")) else op_0845
+                hi15 = float(trd_row["hi15"]) if pd.notna(trd_row.get("hi15")) else op_0845
+                lo15 = float(trd_row["lo15"]) if pd.notna(trd_row.get("lo15")) else op_0845
+                ret15 = (cl15 - op_0845) / op_0845 * 100.0
+                pos15 = (cl15 - lo15) / (hi15 - lo15) if hi15 > lo15 else 0.5
+                exhaust_ok = (ret15 <= 0.15) and (pos15 <= 0.60)
+                hit = (exhaust_ok and (not is_i2b_day)) if mode == "E4_no_i2b" else exhaust_ok
 
-    long_hit = (box_rng > 25.0) & (box_rng <= l_comp * p5) & (cl > ma20) & (cl > box_hi + 0.12 * p5) & ((cl - op) >= 0.14 * p5)
-    short_hit = (box_rng > 25.0) & (box_rng <= s_comp * p5) & (cl < ma20) & (cl < box_lo - 0.22 * p5) & ((op - cl) >= 0.22 * p5)
-    return np.where(long_hit, 1, np.where(short_hit, -1, 0))
+        if hit:
+            if is_i2b_day:
+                i2b_overlap_cnt += 1
+            trades.append(sim)
 
-
-def gen_a1_15m_keltner(df15, l_k=2.6, s_k=3.6, noise_arr=None):
-    cl = df15["close"].to_numpy(float)
-    op = df15["open"].to_numpy(float)
-    hi = df15["high"].to_numpy(float)
-    lo = df15["low"].to_numpy(float)
-    p5 = df15["park5"].to_numpy(float)
-    ma20 = df15["d_ma20"].to_numpy(float)
-    hi3 = df15["d_hi3"].to_numpy(float)
-    lo3 = df15["d_lo3"].to_numpy(float)
-    if noise_arr is not None:
-        cl = cl + noise_arr
-
-    prev_cl = np.r_[cl[0], cl[:-1]]
-    tr = np.maximum(hi - lo, np.maximum(np.abs(hi - prev_cl), np.abs(lo - prev_cl)))
-    atr20 = pd.Series(tr).rolling(20, min_periods=10).mean().bfill().to_numpy(float)
-    ema20 = pd.Series(cl).ewm(span=20, adjust=False).mean().shift(1).bfill().to_numpy(float)
-    prev_atr = np.r_[atr20[0], atr20[:-1]]
-    body = cl - op
-
-    long_hit = (cl > ma20) & (cl > hi3) & (cl > ema20 + l_k * prev_atr) & (body >= 1.6 * prev_atr) & ((cl - prev_cl) >= 0.26 * p5)
-    short_hit = (cl < lo3) & (cl < ema20 - s_k * prev_atr) & (-body >= 2.2 * prev_atr) & ((prev_cl - cl) >= 0.40 * p5)
-    return np.where(long_hit, 1, np.where(short_hit, -1, 0))
+    valid_pool = [x for x in pool_all if x is not None]
+    return trades, valid_pool, i2b_overlap_cnt
 
 
-def gen_a3L_15m_deep_v_long_only(df15, l_dip=0.45, rev_p5=0.22, noise_arr=None):
-    """A3L｜砍除拖累之空方腿，專留『急跌 >= 0.45*P5 後暴力深V翻紅站上開盤 +0.22*P5』純多軋空引擎"""
-    cl = df15["close"].to_numpy(float)
-    op = df15["open"].to_numpy(float)
-    s_id = df15["sess_id"].to_numpy(int)
-    s_op = df15["sess_open"].to_numpy(float)
-    s_plo = df15["sess_prev_lo"].to_numpy(float)
-    b_no = df15["sess_bar_no"].to_numpy(int)
-    p5 = df15["park5"].to_numpy(float)
-    if noise_arr is not None:
-        cl = cl + noise_arr
+def format_variant_line(name, trades, overlap_cnt=0):
+    if len(trades) < 15:
+        return f"• {name}：樣本不足 ({len(trades)}筆)", None
+    r6 = np.array([t["r6"] for t in trades], float)
+    r12 = np.array([t["r12"] for t in trades], float)
+    p6 = np.array([t["net6"] for t in trades], float)
+    dates = np.array([t["date"] for t in trades], str)
+    oos_r6 = r6[dates >= "2024-01-01"]
 
-    raw_long = (b_no >= 2) & ((s_op - s_plo) >= l_dip * p5) & (cl >= s_op + rev_p5 * p5) & ((cl - op) >= 0.15 * p5)
+    pf6 = _calc_pf(r6)
+    pf12 = _calc_pf(r12)
+    oos_pf = _calc_pf(oos_r6) if len(oos_r6) >= 8 else _calc_pf(r6[int(len(r6) * 0.6):])
+    payoff = _calc_payoff(p6)
+    wr = round(float((p6 > 0).mean() * 100.0), 1)
+    avg_p = round(float(p6.mean()), 1)
+    tot_p = int(round(float(p6.sum()), 0))
+    mdd_p = int(round(_calc_mdd(p6), 0))
+    ov_note = f"｜與I2b重疊 {overlap_cnt}筆" if overlap_cnt > 0 else ""
 
-    out = np.zeros(len(cl), dtype=int)
-    last_l_sid = -1
-    for idx in np.flatnonzero(raw_long):
-        sid = s_id[idx]
-        if sid != last_l_sid:
-            out[idx] = 1
-            last_l_sid = sid
-    return out
+    tag = "🏆送審五關" if (pf6 >= 1.25 and oos_pf >= 1.15 and pf12 >= 1.10) else ("🔍觀察" if pf6 >= 1.12 else "❌退化")
+    line = (
+        f"• <b>{name}</b>｜<b>{tag}</b>\n"
+        f"  └ {len(trades)}筆{ov_note}｜勝率 <b>{wr}%</b>｜賺賠比 <b>{payoff}:1</b>｜均 <b>{avg_p:+.1f}點</b>｜"
+        f"總 <b>{tot_p:+,}點</b> (MDD -{mdd_p}點)｜R-PF <b>{pf6}</b> (OOS <b>{oos_pf}</b> / 12點滑價 <b>{pf12}</b>)"
+    )
+    return line, {"name": name, "n": len(trades), "pf6": pf6, "pf12": pf12, "oos_pf": oos_pf}
 
 
-# ==============================================================================
-# 終極五關審計（按實際校準風險預算 risk_pct 檢核 G5 MDD，並加測 18點 3倍極端滑價）
-# ==============================================================================
-def run_final_5gates_audit(name, trades, risk_pct, rand_pool_r6, neighbor_fn, noise_fn, rng):
+def run_5gates_audit(name, trades, valid_pool, nb_fn, noise_fn, rng, risk_pct=0.50):
     n_tr = len(trades)
     r6 = np.array([t["r6"] for t in trades], float)
     r12 = np.array([t["r12"] for t in trades], float)
-    r18 = np.array([t["r18"] for t in trades], float)
-    p6 = np.array([t["net6"] for t in trades], float)
     dates_tr = [t["date"] for t in trades]
-    hhs = np.array([t["entry_hh"] for t in trades], int)
-
-    overnight_mask = (hhs >= 1) & (hhs < 6)
-    ov_cnt = int(overnight_mask.sum())
-    ov_pts = int(round(float(p6[overnight_mask].sum()), 0)) if ov_cnt > 0 else 0
 
     sp60 = int(n_tr * 0.60)
     is_r, oos_r = r6[:sp60], r6[sp60:]
@@ -409,16 +354,16 @@ def run_final_5gates_audit(name, trades, risk_pct, rand_pool_r6, neighbor_fn, no
     k_top = max(2, int(np.ceil(n_tr * 0.05)))
     pf_trim = _calc_pf(np.sort(r6)[:-k_top]) if n_tr > k_top else 0.0
     pf_2x = _calc_pf(r12)
-    pf_3x = _calc_pf(r18)
     yr_s = pd.Series(r6).groupby([d[:4] for d in dates_tr]).sum()
     max_yr_share = float(yr_s.max() / max(1e-9, r6.sum())) if r6.sum() > 0 else 1.0
     g2_ok = (pf_2x >= 1.10) and ((pf_trim >= 1.05) or (max_yr_share <= 0.65))
 
-    nb_pfs = neighbor_fn()
+    nb_pfs = nb_fn()
     g3_ok = len(nb_pfs) >= 4 and all(p > 1.0 for p in nb_pfs) and (float(np.median(nb_pfs)) >= 1.15)
 
-    sample_sz = min(n_tr, len(rand_pool_r6))
-    rand_sums = np.array([float(rng.choice(rand_pool_r6, size=sample_sz, replace=False).sum()) for _ in range(MC_PERMS)])
+    valid_all_r = np.array([x["r6"] for x in valid_pool], float)
+    sample_sz = min(n_tr, len(valid_all_r))
+    rand_sums = np.array([float(rng.choice(valid_all_r, size=sample_sz, replace=False).sum()) for _ in range(MC_PERMS)])
     p_val = round(float((np.sum(rand_sums >= float(r6.sum())) + 1) / (MC_PERMS + 1)), 4)
     g4_ok = p_val <= 0.05
 
@@ -439,96 +384,17 @@ def run_final_5gates_audit(name, trades, risk_pct, rand_pool_r6, neighbor_fn, no
     g5_ok = (mc95_mdd <= 8.0) and (mc99_mdd <= 12.0) and (pos_rate >= 90.0) and (p05_pf >= 1.05)
 
     passed_cnt = sum([g1_ok, g2_ok, g3_ok, g4_ok, g5_ok])
-    is_full = (passed_cnt == 5)
     is_cert = (passed_cnt >= 4) and g4_ok
-    badge = "🏆 5/5 滿貫認證" if is_full else ("✅ 4/5 認證通過" if is_cert else "❌ 未過關")
+    verdict = "🏆 通過五關認證（具備正式納編／09:15雷達聯防資格！）" if is_cert else "❌ 未過五關（留存候補池觀察）"
 
-    tot_pts = int(round(float(p6.sum()), 0))
-    tot_eq_pct = round(float(r6.sum() * risk_pct), 1)
-    real_mdd_pct = _calc_mdd(r6 * risk_pct)
-    top3_str = "/".join(f"{x:+.0f}" for x in sorted(p6, reverse=True)[:3])
-
-    lines = [
-        f"⚖️ <b>【{name}】</b>（單筆風險 <b>{risk_pct:.2f}%</b>）➔ <b>{passed_cnt}/5 關｜{badge}</b>",
-        f"  ├ 5年戰績：{n_tr}筆｜勝率 <b>{(p6>0).mean()*100:.1f}%</b>｜均 <b>{p6.mean():+.1f}點</b>｜總 <b>{tot_pts:+,}點</b>｜最大3筆(<b>{top3_str}</b>)",
-        f"  ├ 淨值貢獻：累計 <b>{tot_eq_pct:+.1f}%</b> (實盤MDD <b>-{real_mdd_pct:.2f}%</b>｜報風比 <b>{tot_eq_pct/max(0.5, real_mdd_pct):.2f}x</b>)｜深夜01-05時貢獻 {ov_cnt}筆({ov_pts:+,}點)",
+    return [
+        f"⚖️ <b>【{name.split('｜')[0]}】五關審計：{passed_cnt}/5 關｜{verdict}</b>",
         f"  ├ G1 時序盲測：{'✅' if g1_ok else '❌'} (後40% OOS-PF <b>{oos_pf}</b>｜3分段獲利 {era_pos}/3)",
-        f"  ├ G2 極端與滑價：{'✅' if g2_ok else '❌'} (去Top5% PF <b>{pf_trim}</b>｜單年佔比 {max_yr_share*100:.0f}%｜12點PF <b>{pf_2x}</b> / 18點極端滑價PF <b>{pf_3x}</b>)",
+        f"  ├ G2 極端與滑價：{'✅' if g2_ok else '❌'} (去Top5% PF <b>{pf_trim}</b>｜單年佔比 {max_yr_share*100:.0f}%｜12點滑價PF <b>{pf_2x}</b>)",
         f"  ├ G3 2D參數高原：{'✅' if g3_ok else '❌'} (鄰域4組中位PF <b>{np.median(nb_pfs):.2f}</b> / 最低 {min(nb_pfs):.2f})",
-        f"  ├ G4 隨機進場MC：{'✅' if g4_ok else '❌'} (5,000次同風控隨機進場 <b>p={p_val:.4f}</b>)",
-        f"  └ G5 區塊MC與微擾：{'✅' if g5_ok else '❌'} ({risk_pct:.2f}%倉位 MC95 MDD <b>-{mc95_mdd}%</b> / MC99 -{mc99_mdd}% / 正路徑 {pos_rate}%｜微擾P05-PF <b>{p05_pf}</b>)",
+        f"  ├ G4 隨機進場MC：{'✅' if g4_ok else '❌'} (5,000次同風控隨機進場 <b>p={p_val:.4f}</b>｜隨機基準均 {valid_all_r.mean():+.2f}R)",
+        f"  └ G5 區塊MC與微擾：{'✅' if g5_ok else '❌'} ({risk_pct:.2f}%倉位 MC95 MDD <b>-{mc95_mdd}%</b> / 正路徑 {pos_rate}%｜微擾P05-PF <b>{p05_pf}</b>)",
     ]
-    return lines, passed_cnt, is_cert
-
-
-# ==============================================================================
-# 永豐 Shioaji API 組合去重與『同向互斥倉位鎖』合體引擎模擬
-# ==============================================================================
-def audit_shioaji_combined_portfolio(trades_dict):
-    lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        "🤖 <b>【永豐 Shioaji API 全自動合體引擎：共線性去重 ＆ 逐年淨值審計】</b>",
-    ]
-
-    combos = [
-        ("雙核主力【A2壓縮甦醒 + A1衝擊波】(同向互斥最多1槽・避免疊加槓桿)", ["A2", "A1"], 1),
-        ("雙核主力【A2壓縮甦醒 + A1衝擊波】(允許共振最多2槽・上限0.65%風險)", ["A2", "A1"], 2),
-        ("三核全開【A2 + A1 + A3L純多深V】(同向最多2槽・上限0.65%風險)", ["A2", "A1", "A3L"], 2),
-    ]
-
-    for title, keys, max_same_dir in combos:
-        all_trs = []
-        for k in keys:
-            all_trs.extend(trades_dict.get(k, []))
-        prio = {"A2": 0, "A1": 1, "A3L": 2}
-        all_trs.sort(key=lambda x: (x["entry_ts"], prio.get(x["strat_id"], 9)))
-
-        accepted = []
-        active_pos = []
-        skipped_overlap = 0
-
-        for tr in all_trs:
-            en_t = tr["entry_ts"]
-            active_pos = [(ext, d) for (ext, d) in active_pos if ext > en_t]
-            same_dir_cnt = sum(1 for (_, d) in active_pos if d == tr["dir"])
-            if same_dir_cnt >= max_same_dir:
-                skipped_overlap += 1
-                continue
-            accepted.append(tr)
-            active_pos.append((tr["exit_ts"], tr["dir"]))
-
-        if not accepted:
-            continue
-
-        p6 = np.array([t["net6"] for t in accepted], float)
-        eq6 = np.array([t["eq_pct6"] for t in accepted], float)
-        eq12 = np.array([t["r12"] * t["risk_pct"] for t in accepted], float)
-        eq18 = np.array([t["r18"] * t["risk_pct"] for t in accepted], float)
-        yrs = np.array([t["date"][:4] for t in accepted], str)
-
-        tot_pts = int(round(float(p6.sum()), 0))
-        tot_eq = round(float(eq6.sum()), 1)
-        mdd_eq = _calc_mdd(eq6)
-        calmar_like = round(tot_eq / max(0.5, mdd_eq), 2)
-        pf6 = _calc_pf(eq6)
-        pf12 = _calc_pf(eq12)
-        pf18 = _calc_pf(eq18)
-
-        yr_parts = []
-        for y in sorted(set(yrs)):
-            y_sum = float(eq6[yrs == y].sum())
-            yr_parts.append(f"{y}:{y_sum:+.1f}%")
-        yr_txt = " / ".join(yr_parts)
-
-        lines.append(
-            f"• <b>{title}</b>\n"
-            f"  ├ 實戰執行：<b>{len(accepted)}筆</b> (自動攔截重疊訊號 {skipped_overlap}筆)｜總點數 <b>{tot_pts:+,}點</b>\n"
-            f"  ├ 組合淨值：5年 <b>{tot_eq:+.1f}%</b>｜組合實盤MDD <b>-{mdd_eq:.2f}%</b>｜報風比 <b>{calmar_like}x</b>\n"
-            f"  ├ 摩擦壓測：6點PF <b>{pf6}</b> ｜ 12點雙倍滑價PF <b>{pf12}</b> ｜ 18點極端3倍滑價PF <b>{pf18}</b>\n"
-            f"  └ 逐年表現：{yr_txt}"
-        )
-
-    return lines
 
 
 def main():
@@ -537,93 +403,67 @@ def main():
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
     rng = np.random.default_rng(20261224)
 
-    tfs, n_days = load_and_resample_tx_15_30(start_5y)
-    df15, df30 = tfs[15], tfs[30]
-    scale15 = np.maximum((df15["high"] - df15["low"]).to_numpy(float) * 0.08, 1.0)
-    scale30 = np.maximum((df30["high"] - df30["low"]).to_numpy(float) * 0.08, 1.0)
+    panel, day_1m_dict = build_tech_drain_1m_panel(start_5y)
+    drain_sd = float(max(0.02, panel["tech_drain_spread"].std() * 0.08))
+    ef_sd = float(max(2.0, panel["elec_fin_foreign_yi"].std() * 0.08))
 
-    L_WIDE_15M  = {"sl_m": 0.50, "be_r": 1.6, "tr_trig_r": 2.2, "tr_back_r": 1.25, "tp_r": None, "hold_bars": 64}
-    S_FAST_15M  = {"sl_m": 0.45, "be_r": 1.1, "tr_trig_r": 1.7, "tr_back_r": 0.80, "tp_r": 3.5,  "hold_bars": 18}
-    L_SWING_30M = {"sl_m": 0.55, "be_r": 1.8, "tr_trig_r": 2.3, "tr_back_r": 1.30, "tp_r": None, "hold_bars": 72}
-    S_FAST_30M  = {"sl_m": 0.45, "be_r": 1.1, "tr_trig_r": 1.7, "tr_back_r": 0.85, "tp_r": 3.2,  "hold_bars": 16}
-
-    def _sc(cfg, m):
-        c = dict(cfg)
-        c["sl_m"] = round(cfg["sl_m"] * m, 4)
-        return c
-
-    candidates = [
-        {
-            "id": "A2",
-            "name": "A2｜30分K不對稱『10h壓縮甦醒突破』(多抱36h無上限 / 空月線下快打8h)",
-            "risk_pct": 0.30,
-            "df": df30, "l_cfg": L_SWING_30M, "s_cfg": S_FAST_30M,
-            "sig": lambda: gen_a2_30m_squeeze(df30, 0.78, 0.72),
-            "nb": lambda: [
-                _calc_pf([t["r6"] for t in simulate_asymmetric_trades(df30, gen_a2_30m_squeeze(df30, lc, sc), _sc(L_SWING_30M, sm), _sc(S_FAST_30M, sm))[0]])
-                for lc, sc in [(0.68, 0.62), (0.88, 0.82)] for sm in (0.85, 1.15)
-            ],
-            "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_asymmetric_trades(df30, gen_a2_30m_squeeze(df30, 0.78, 0.72, rng.normal(0, 1, len(df30)) * scale30), L_SWING_30M, S_FAST_30M)[0]])
-                for _ in range(50)
-            ],
-        },
-        {
-            "id": "A1",
-            "name": "A1｜15分K不對稱『衝擊波肯特納突破』(多2.6σ抱16h / 空3.6σ破3日底高溫閃崩快打)",
-            "risk_pct": 0.35,
-            "df": df15, "l_cfg": L_WIDE_15M, "s_cfg": S_FAST_15M,
-            "sig": lambda: gen_a1_15m_keltner(df15, 2.6, 3.6),
-            "nb": lambda: [
-                _calc_pf([t["r6"] for t in simulate_asymmetric_trades(df15, gen_a1_15m_keltner(df15, lk, sk), _sc(L_WIDE_15M, sm), _sc(S_FAST_15M, sm))[0]])
-                for lk, sk in [(2.25, 3.15), (2.95, 4.05)] for sm in (0.85, 1.15)
-            ],
-            "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_asymmetric_trades(df15, gen_a1_15m_keltner(df15, 2.6, 3.6, rng.normal(0, 1, len(df15)) * scale15), L_WIDE_15M, S_FAST_15M)[0]])
-                for _ in range(50)
-            ],
-        },
-        {
-            "id": "A3L",
-            "name": "A3L｜15分K純多『急跌深V絕地大軋空』(砍除空方拖累腿・先跌≥0.45P5後暴力翻紅抱16h)",
-            "risk_pct": 0.30,
-            "df": df15, "l_cfg": L_WIDE_15M, "s_cfg": S_FAST_15M,
-            "sig": lambda: gen_a3L_15m_deep_v_long_only(df15, 0.45, 0.22),
-            "nb": lambda: [
-                _calc_pf([t["r6"] for t in simulate_asymmetric_trades(df15, gen_a3L_15m_deep_v_long_only(df15, ld, rv), _sc(L_WIDE_15M, sm), S_FAST_15M)[0]])
-                for ld, rv in [(0.38, 0.19), (0.52, 0.25)] for sm in (0.85, 1.15)
-            ],
-            "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_asymmetric_trades(df15, gen_a3L_15m_deep_v_long_only(df15, 0.45, 0.22, rng.normal(0, 1, len(df15)) * scale15), L_WIDE_15M, S_FAST_15M)[0]])
-                for _ in range(50)
-            ],
-        },
+    specs = [
+        ("E0｜實驗室原版(1m逐棒真實觸損驗真・0.6×ATR3・無週三避險)", "E0_raw"),
+        ("E1｜升級Parkinson5停損＋週三結算SKIP休兵(09:16-13:30)", "E1_p5_wed"),
+        ("E2｜加入09:15早盤誘多竭盡確認(拒空強軋空早盤・抱至13:30)", "E2_exhaust"),
+        ("E3｜高盈虧比移動鎖利版(+1R保本/+1.6R吊燈・衝刺高賺賠比)", "E3_trail"),
+        ("E4｜I2b正交補位版(僅在I2b未觸發之平開/微開低失血日出手)", "E4_no_i2b"),
+        ("E5｜鏡像翻多：電子吸金擴散＋外資買電勝金(09:31站穩開盤順勢多)", "E5_mirror_long"),
     ]
 
-    sec_head = [
-        f"🏆 <b>【永豐 Shioaji API 全天候順勢突破主力・終極定案五關審計】</b>（{today_str}）",
-        f"📦 樣本：{n_days} 交易日夜全盤（含單趟6點 / 12點雙倍 / 18點極端3倍滑價壓測 ＋ 組合共線性互斥鎖審計）",
+    sec_overview = [
+        f"⚡ <b>【電子權值失血擴散日內空：1分K逐棒觸損驗真 ＆ 5大延伸變體實測】</b>（{today_str}）",
+        f"📦 樣本：{len(panel)} 交易日｜檢驗實驗室日線快篩在真實 1m 盤中洗盤下之存活率、與 I2b 重疊度及五關表現",
         "━━━━━━━━━━━━━━━━━━",
     ]
 
-    trades_dict = {}
-    audit_blocks = []
+    qualified = []
+    best_fb = None
 
-    for c in candidates:
-        sig_arr = c["sig"]()
-        trs, eval_fn = simulate_asymmetric_trades(c["df"], sig_arr, c["l_cfg"], c["s_cfg"], strat_id=c["id"], risk_pct=c["risk_pct"])
-        trades_dict[c["id"]] = trs
-        if len(trs) < 15:
-            audit_blocks.append([f"• {c['name']}：樣本不足 ({len(trs)}筆)"])
+    for title, m_code in specs:
+        trs, v_pool, ov_cnt = evaluate_drain_variant(panel, day_1m_dict, m_code, 0.25, -15.0, 0.55)
+        txt, info = format_variant_line(title, trs, overlap_cnt=ov_cnt)
+        sec_overview.append(txt)
+        if info is None:
             continue
-        long_ratio = sum(1 for t in trs if t["dir"] == 1) / len(trs)
-        rand_pool = build_random_pool(c["df"], eval_fn, long_ratio, rng, pool_size=4000)
-        blk_lines, _, _ = run_final_5gates_audit(c["name"], trs, c["risk_pct"], rand_pool, c["nb"], c["noise"], rng)
-        audit_blocks.append(blk_lines)
 
-    combo_lines = audit_shioaji_combined_portfolio(trades_dict)
+        def _make_nb(mc):
+            return lambda: [
+                _calc_pf([t["r6"] for t in evaluate_drain_variant(panel, day_1m_dict, mc, dt, -15.0, sm)[0]])
+                for dt in (0.21, 0.29) for sm in (0.47, 0.63)
+            ]
 
-    send_chunked_telegram([sec_head, *audit_blocks, combo_lines])
+        def _make_noise(mc):
+            return lambda: [
+                _calc_pf([t["r6"] for t in evaluate_drain_variant(
+                    panel, day_1m_dict, mc, 0.25, -15.0, 0.55,
+                    noise_drain=rng.normal(0, drain_sd, len(panel)),
+                    noise_ef=rng.normal(0, ef_sd, len(panel)),
+                )[0]])
+                for _ in range(60)
+            ]
+
+        bundle = (info, title, trs, v_pool, _make_nb(m_code), _make_noise(m_code))
+        if info["pf6"] >= 1.25 and info["oos_pf"] >= 1.15 and info["pf12"] >= 1.10 and info["n"] >= 20:
+            qualified.append(bundle)
+        if best_fb is None or info["pf6"] > best_fb[0]["pf6"]:
+            best_fb = bundle
+
+    sec_audits = ["━━━━━━━━━━━━━━━━━━", "🏛️ <b>【自營商五關 ＋ 5,000次同風控隨機進場蒙地卡羅審計】</b>"]
+    targets = qualified if qualified else ([best_fb] if (best_fb and best_fb[0]["pf6"] >= 1.15) else [])
+
+    if not targets:
+        sec_audits.append("ℹ️ 真實 1 分 K 逐棒檢核後無變體跨過 R-PF ≥ 1.15 送審門檻。")
+    else:
+        for info, title, trs, v_pool, nb_fn, ns_fn in targets:
+            sec_audits.extend(run_5gates_audit(title, trs, v_pool, nb_fn, ns_fn, rng, risk_pct=0.50))
+
+    send_chunked_telegram([sec_overview, sec_audits])
 
 
 if __name__ == "__main__":
