@@ -2,11 +2,11 @@ name: Daily Market Command Center Update
 
 on:
   schedule:
-    # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋7大精銳實盤戰報
+    # 0. 晨間 06:00 (UTC 22:00 前一日)：更新選擇權快取＋市場溫度計＋8大精銳實盤戰報
     - cron: '0 22 * * 0-4'
     # 1. 早盤 09:05 (UTC 01:05) 備援排程：精準等待至 09:15:05 推播【I2b ＋ S1 ＋ S2】雷達
     - cron: '5 1 * * 1-5'
-    # 2. 早盤 09:20 (UTC 01:20) 備援排程：精準等待至 09:30:05 推播【I6 ＋ I5-C】雙多頭雷達
+    # 2. 早盤 09:20 (UTC 01:20) 備援排程：精準等待至 09:30:05 推播【I6】多頭雷達
     - cron: '20 1 * * 1-5'
     # 3. 下午 16:15 (UTC 08:15)：盤後更新籌碼營收、驗收昨日「全部」打黑K勝率
     - cron: '15 8 * * 1-5'
@@ -17,13 +17,14 @@ on:
   workflow_dispatch:
     inputs:
       task_mode:
-        description: '執行模式 (all / live_only / spider_only / intraday / intraday_0930 / cron_0915 / cron_0930 / stock_5m_backfill60 / active_etf_sync)'
+        description: '執行模式 (morning_report=單跑06:00溫度計+8大精銳晨報 / live_only=含期權1m同步+晨報)'
         required: true
-        default: 'all'
+        default: 'morning_report'
         type: choice
         options:
-          - all
+          - morning_report
           - live_only
+          - all
           - spider_only
           - intraday
           - intraday_0930
@@ -49,11 +50,13 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
+        id: deps
         run: pip install requests pandas numpy urllib3 pyarrow fastparquet cryptography
 
       - name: Intraday 09:15 Radar (I2b + S1 + S2)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -64,9 +67,10 @@ jobs:
             python -u scripts/telegram_notify.py intraday
           fi
 
-      - name: Intraday 09:30 Dual Long Radar (I6 + I5-C)
+      - name: Intraday 09:30 Tech Expansion Long Radar (I6)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
@@ -80,6 +84,7 @@ jobs:
       - name: Run Cloud Spider (Post-Market & Revenue)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
         run: |
           SCHED="${{ github.event.schedule }}"
           MODE="${{ github.event.inputs.task_mode }}"
@@ -90,6 +95,7 @@ jobs:
       - name: Update TXO, Intraday 1m/5m, Full-Market 5m & Active ETF Holdings
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
@@ -108,9 +114,25 @@ jobs:
             python -u scripts/track_active_etf_holdings.py daily_only
           fi
 
-      - name: Morning Regime & Live Strategies Report (06:00 TW)
+      - name: Morning Market Regime Report (06:00 TW)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          SCHED="${{ github.event.schedule }}"
+          MODE="${{ github.event.inputs.task_mode }}"
+          if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ] || [ "$MODE" = "morning_report" ]; then
+            python -u scripts/backtest_market_regime.py
+          fi
+
+      - name: Morning Live Strategies Ledger & Report (06:00 TW)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
@@ -118,14 +140,14 @@ jobs:
         run: |
           SCHED="${{ github.event.schedule }}"
           MODE="${{ github.event.inputs.task_mode }}"
-          if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ]; then
-            python -u scripts/backtest_market_regime.py
+          if [ "$SCHED" = "0 22 * * 0-4" ] || [ "$MODE" = "all" ] || [ "$MODE" = "live_only" ] || [ "$MODE" = "morning_report" ]; then
             python -u scripts/run_live_strategies.py
           fi
 
       - name: Afternoon Verify & Night Picks Notification
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
@@ -141,7 +163,9 @@ jobs:
           fi
 
       - name: Commit and Push JSON & Caches
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
+          python -c "import glob, json; [json.load(open(p, encoding='utf-8')) for p in glob.glob('public/*.json')]"
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
           mkdir -p data public
@@ -160,4 +184,8 @@ jobs:
             git add -f -A data/active_etf 2>/dev/null || true
           fi
           git reset -- data/live_strategies_ledger.json data/live_7_strategies_ledger.json 2>/dev/null || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update market dashboard data" && git pull --rebase --autostash origin main && git push origin main)
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update market dashboard data"
+            git pull --rebase --autostash origin main
+            git push origin main
+          fi
