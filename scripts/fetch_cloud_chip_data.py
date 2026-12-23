@@ -20,7 +20,10 @@ FINMIND_HOURLY_QUOTA = 6000
 MAX_API_CALLS_PER_RUN = 4200
 SCAN_TOP_N_STOCKS = 400
 
-FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
+FINMIND_TOKEN = (
+    os.environ.get("FINMIND_TOKEN", "").strip()
+    or os.environ.get("FINMIND_API_TOKEN", "").strip()
+)
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 OUTPUT_PATH = "public/market_dashboard_data.json"
 SECTOR_MAP_PATH = "scripts/sector_mapping.json"
@@ -950,7 +953,6 @@ def main():
                         p_hist[c_num] = p_hist[c_num].apply(sfloat)
                 p_hist = p_hist[p_hist["close"] > 0].copy()
 
-            # 嚴格對齊 actual_chip_date 當日之價量（不混用跨日成交量）
             if actual_chip_date == latest_date or p_hist.empty:
                 vol = st["v"]
                 close_p = st["p"]
@@ -1161,7 +1163,6 @@ def main():
                     pass
         print(f"✅ 並行分點掃描完成：共取得 {len(v7_stocks)} 檔完整籌碼（API 累計：{API_CALL_COUNT}）")
 
-        # 依統一之打黑K優先序對前 35 檔執行突發利多與漲停板防雷掃描
         black_k_top = sorted(
             [x for x in v7_stocks if x.get("isBlackKPrime")],
             key=lambda x: (-float(x.get("bk_priority", 0)), float(x.get("sc", 0)))
@@ -1190,8 +1191,9 @@ def main():
         active_v7 = existing_v7
         v7_trade_date = existing_v7_date or latest_date
 
-    # 15. 107 個自訂細產業類股強弱輪動
+    # 15. 107 個自訂細產業類股強弱輪動 ＋ 建立個股細產業對照表 (供 S1/S2 強勢族群防軋空使用)
     sectors = existing_data.get("sectors", [])
+    code_to_secs = existing_data.get("stock_sectors", {}) if isinstance(existing_data.get("stock_sectors"), dict) else {}
     rev_name_map = {v["n"]: k for k, v in stocks_map.items()}
     if os.path.exists(SECTOR_MAP_PATH):
         try:
@@ -1203,10 +1205,18 @@ def main():
             with open(SECTOR_MAP_PATH, "r", encoding="utf-8") as f:
                 s_map = json.load(f)
             new_sectors = []
+            raw_code_secs = {}
+            sector_ret_map = {}
+
             for sec in s_map:
+                sec_name = str(sec.get("name", "")).strip()
                 d_rets, w_rets, m_rets = [], [], []
-                for m in sec["members"]:
-                    mc_code = m.get("c") or rev_name_map.get(m.get("n"), "")
+                for m in sec.get("members", []):
+                    mc_code = str(m.get("c") or rev_name_map.get(m.get("n"), "") or "").strip()
+                    if mc_code and sec_name:
+                        lst = raw_code_secs.setdefault(mc_code, [])
+                        if sec_name not in lst:
+                            lst.append(sec_name)
                     if mc_code not in stocks_map:
                         continue
                     cur_p = stocks_map[mc_code]["p"]
@@ -1222,11 +1232,41 @@ def main():
                     avg_d = round(sum(d_rets) / len(d_rets), 2)
                     avg_w = round(sum(w_rets) / len(w_rets), 2) if w_rets else avg_d
                     avg_m = round(sum(m_rets) / len(m_rets), 2) if m_rets else None
-                    new_sectors.append({"g": sec["g"], "n": sec["name"], "d": avg_d, "w": avg_w, "m": avg_m, "q": None})
+                    new_sectors.append({"g": sec["g"], "n": sec_name, "d": avg_d, "w": avg_w, "m": avg_m, "q": None})
+                    sector_ret_map[sec_name] = avg_d
+
             if new_sectors:
                 sectors = new_sectors
+            else:
+                for s_it in sectors:
+                    if s_it.get("n") and s_it.get("d") is not None:
+                        sector_ret_map[str(s_it["n"]).strip()] = float(s_it["d"])
+
+            # 若一檔個股橫跨多個細產業，依當日細產業漲幅由高到低排序，讓 sec 直接指向當日最強勢所屬族群
+            if raw_code_secs:
+                code_to_secs = {
+                    c: sorted(s_list, key=lambda sn: sector_ret_map.get(sn, -999.0), reverse=True)
+                    for c, s_list in raw_code_secs.items()
+                }
         except Exception as e:
             print(f"⚠️ 細產業週月報酬計算警告: {e}")
+
+    # 將細產業標籤補寫回 active_v7 與 event_sniper_picks（含沿用前日乾淨分點庫之情境）
+    tagged_v7_cnt = 0
+    for item in active_v7:
+        c = str(item.get("c", "")).strip()
+        secs = code_to_secs.get(c, [])
+        item["secs"] = secs
+        item["sec"] = secs[0] if secs else ""
+        if secs:
+            tagged_v7_cnt += 1
+    for sp in event_sniper_picks:
+        c = str(sp.get("c", "")).strip()
+        secs = code_to_secs.get(c, [])
+        sp["secs"] = secs
+        sp["sec"] = secs[0] if secs else ""
+    if code_to_secs:
+        print(f"🏷️ 已完成細產業標籤對齊：全對照表 {len(code_to_secs)} 檔｜v7_stocks 已掛載 {tagged_v7_cnt}/{len(active_v7)} 檔")
 
     # 16. 單月營收全市場追蹤
     existing_rev = existing_data.get("monthly_revenue", {
@@ -1284,6 +1324,7 @@ def main():
         "m_top_liq": m_top_liq,
         "m_bot_liq": m_bot_liq,
         "sectors": sectors,
+        "stock_sectors": code_to_secs,
         "inst_top": inst_top,
         "it_streak": it_streak,
         "it_fresh": it_fresh,
