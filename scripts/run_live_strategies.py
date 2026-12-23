@@ -17,8 +17,13 @@ from daily_alpha_lab import (
     send_telegram_text,
     DASHBOARD_DATA_PATH,
     ALPHA_LAB_PASSWORD,
-    TX_1M_CACHE_PATH
+    TX_1M_CACHE_PATH,
 )
+try:
+    from daily_alpha_lab import BREADTH_FEAT_CACHE
+except Exception:
+    BREADTH_FEAT_CACHE = "data/weight_breadth_5y.parquet"
+
 try:
     from quant_upgrades import calc_parkinson_range_pts
 except Exception:
@@ -50,10 +55,17 @@ M1_SLOT_ALLOC_NTD = 100_000
 M1_MAX_NEW_PER_DAY = 2
 M1_STOP_COOLDOWN_DAYS = 3
 
-# v3.3 全天候不對稱順勢三核 (A2 / A1 / A3L) 實盤對帳起算日與同向雙槽鎖
+# v3.3/v3.4 全天候不對稱順勢三核 (A2 / A1 / A3L) 實盤對帳起算日與同向雙槽鎖
 CONVEX_GROUP_IDS = ("A2", "A1", "A3L")
 CONVEX_MAX_SAME_DIR_SLOTS = 2
 CONVEX_LIVE_START_DATE = "2026-12-23"
+
+# v3.4 I2b v2.0 雙軌聯防參數（軌一 AA 1.0% / 軌二跨日電子失血共振 A 0.75%）
+I2B_T1_RISK_PCT = 0.0100
+I2B_T2_RISK_PCT = 0.0075
+I2B_T2_DRAIN_MIN = 0.25
+I2B_T2_ELEC_FIN_YI_MAX = -15.0
+I2B_T2_BIAS20_MAX = 2.5
 
 HEAVY_EXCLUDE = {
     "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
@@ -61,17 +73,17 @@ HEAVY_EXCLUDE = {
 }
 
 DEFAULT_STRATEGIES = [
-    {"id": "I2b", "name": "⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)", "asset_type": "futures", "tier": "AA", "risk_pct": 0.010,  "risk_mult": 0.67, "priority": 1.45, "active": True},
-    {"id": "I6",  "name": "⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)",    "asset_type": "futures", "tier": "A",  "risk_pct": 0.0075, "risk_mult": 0.50, "priority": 1.35, "active": True},
-    {"id": "N1",  "name": "🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)",      "asset_type": "futures", "tier": "A",  "risk_pct": 0.0075, "risk_mult": 0.50, "priority": 1.30, "active": True},
-    {"id": "S8",  "name": "⑧ 月結算日偏多順勢",                             "asset_type": "futures", "tier": "AA", "risk_pct": 0.010,  "risk_mult": 0.67, "priority": 1.28, "active": True},
-    {"id": "A2",  "name": "🌪️ 30m 壓縮甦醒全天候突破 (多36h/空8h)",         "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.25, "active": True},
-    {"id": "A1",  "name": "⚡ 15m 衝擊波肯特納順勢 (多16h/閃崩空4.5h)",     "asset_type": "futures", "tier": "A",  "risk_pct": 0.0035, "risk_mult": 0.23, "priority": 1.22, "active": True},
-    {"id": "A3L", "name": "🚀 15m 急跌深V絕地大軋空 (純多16h)",             "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.20, "active": True},
-    {"id": "S7",  "name": "⑦ 法人賣超正價差空 (TXO濾網)",                  "asset_type": "futures", "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.34, "priority": 1.18, "active": True},
-    {"id": "M1",  "name": "🤖 AI自動選股波段多單 (T+20吊燈防禦)",          "asset_type": "stock",   "tier": "A",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.12, "active": True},
-    {"id": "S2",  "name": "② 隔日沖爆量破VWAP空 (09:15當沖空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.02, "active": True},
-    {"id": "S1",  "name": "① 隔日打黑K v5.0 (09:15無量誘多空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 0.95, "active": True},
+    {"id": "I2b", "name": "⚡ 09:15 I2b v2.0 雙軌空 (台積翻黑/跨日電子失血・週三休)", "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "alt_track_risk_pct": 0.0075, "risk_mult": 0.67, "priority": 1.45, "active": True},
+    {"id": "I6",  "name": "⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)",              "asset_type": "futures", "tier": "A",  "risk_pct": 0.0075, "risk_mult": 0.50, "priority": 1.35, "active": True},
+    {"id": "N1",  "name": "🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)",                "asset_type": "futures", "tier": "A",  "risk_pct": 0.0075, "risk_mult": 0.50, "priority": 1.30, "active": True},
+    {"id": "S8",  "name": "⑧ 月結算日偏多順勢",                                       "asset_type": "futures", "tier": "AA", "risk_pct": 0.010,  "risk_mult": 0.67, "priority": 1.28, "active": True},
+    {"id": "A2",  "name": "🌪️ 30m 壓縮甦醒全天候突破 (多36h/空8h)",                   "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.25, "active": True},
+    {"id": "A1",  "name": "⚡ 15m 衝擊波肯特納順勢 (多16h/閃崩空4.5h)",               "asset_type": "futures", "tier": "A",  "risk_pct": 0.0035, "risk_mult": 0.23, "priority": 1.22, "active": True},
+    {"id": "A3L", "name": "🚀 15m 急跌深V絕地大軋空 (純多16h)",                       "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.20, "active": True},
+    {"id": "S7",  "name": "⑦ 法人賣超正價差空 (TXO濾網)",                            "asset_type": "futures", "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.34, "priority": 1.18, "active": True},
+    {"id": "M1",  "name": "🤖 AI自動選股波段多單 (T+20吊燈防禦)",                    "asset_type": "stock",   "tier": "A",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.12, "active": True},
+    {"id": "S2",  "name": "② 隔日沖爆量破VWAP空 (09:15當沖空)",                      "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.02, "active": True},
+    {"id": "S1",  "name": "① 隔日打黑K v5.0 (09:15無量誘多空)",                      "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 0.95, "active": True},
 ]
 
 
@@ -79,6 +91,96 @@ def _park5_fallback_arr(hi_arr, lo_arr):
     hl = np.log(np.maximum(hi_arr, 1.0) / np.maximum(lo_arr, 1.0))
     sigma = np.sqrt(np.mean(hl ** 2) / (4.0 * np.log(2.0)))
     return float(sigma * hi_arr[-1] * 1.6)
+
+
+# ==============================================================================
+# v3.4 新增：I2b v2.0 雙軌聯防共用核心（供每日 06:00 對帳/戰備 與 09:15 早盤雷達共用）
+# ==============================================================================
+def get_i2b_v2_track2_chip_status(ref_chip_date, prev_tx_bias20=None, breadth_cache_path=BREADTH_FEAT_CACHE):
+    """
+    查詢指定前一交易日 (ref_chip_date) 盤後是否已滿足 I2b v2.0 軌二『跨日電子失血乾柴』條件：
+      1. tech_drain_spread = tech_bk_ratio - tech_up_ratio >= 0.25
+      2. elec_fin_foreign_yi <= -15.0 (億)
+      3. prev_tx_bias20 < 2.5 (%)
+    """
+    res = {
+        "ref_date": str(ref_chip_date or ""),
+        "data_ready": False,
+        "armed": False,
+        "tech_drain_spread": None,
+        "elec_fin_foreign_yi": None,
+        "bias_ma20": round(float(prev_tx_bias20), 2) if prev_tx_bias20 is not None and pd.notna(prev_tx_bias20) else None,
+        "summary": "跨日廣度快取未就緒",
+    }
+    if not ref_chip_date or not os.path.exists(breadth_cache_path):
+        return res
+    try:
+        bdf = pd.read_parquet(breadth_cache_path)
+        if bdf.empty or "date" not in bdf.columns:
+            return res
+        bdf["date"] = bdf["date"].astype(str).str.slice(0, 10)
+        sub = bdf[bdf["date"] == str(ref_chip_date)]
+        if sub.empty:
+            res["summary"] = f"廣度快取尚未更新至 {ref_chip_date}"
+            return res
+        row = sub.iloc[-1]
+        if pd.isna(row.get("tech_bk_ratio")) or pd.isna(row.get("tech_up_ratio")) or pd.isna(row.get("elec_fin_foreign_yi")):
+            return res
+
+        drain = round(float(row["tech_bk_ratio"]) - float(row["tech_up_ratio"]), 3)
+        ef_yi = round(float(row["elec_fin_foreign_yi"]), 1)
+        bias_v = res["bias_ma20"]
+        bias_ok = True if bias_v is None else (bias_v < I2B_T2_BIAS20_MAX)
+
+        res["data_ready"] = True
+        res["tech_drain_spread"] = drain
+        res["elec_fin_foreign_yi"] = ef_yi
+        res["armed"] = bool((drain >= I2B_T2_DRAIN_MIN) and (ef_yi <= I2B_T2_ELEC_FIN_YI_MAX) and bias_ok)
+        bias_txt = f"/乖離{bias_v:+.1f}%" if bias_v is not None else ""
+        if res["armed"]:
+            res["summary"] = f"🔥軌二已上膛(昨破位差{drain:+.2f}/外資電金{ef_yi:+.0f}億{bias_txt})"
+        else:
+            res["summary"] = f"⚪軌二未上膛(昨破位差{drain:+.2f}/外資電金{ef_yi:+.0f}億{bias_txt})"
+        return res
+    except Exception as e:
+        res["summary"] = f"廣度讀取異常({e})"
+        return res
+
+
+def evaluate_i2b_v2_dual_track(tx_gap_pct, s15_tsmc_ret, s15_tech_bk, weekday_int, track2_armed, t1_risk=I2B_T1_RISK_PCT, t2_risk=I2B_T2_RISK_PCT):
+    """
+    統一判定 09:15 I2b v2.0 雙軌訊號（嚴格零重疊下單：雙軌同時觸發時合併為單筆 AA 級 1.0% 雙軌共振單）：
+      - 軌一 (原版盤中背離・AA 1.0%)：tx_gap_pct >= +0.15% & s15_tsmc_ret <= 0.0% & s15_tech_bk >= 65%
+      - 軌二 (F4跨日失血共振・A 0.75%)：track2_armed & tx_gap_pct > -0.35% & s15_tech_bk >= 50%
+    """
+    hit_t1 = (float(tx_gap_pct) >= 0.15) and (float(s15_tsmc_ret) <= 0.0) and (float(s15_tech_bk) >= 0.65)
+    hit_t2 = bool(track2_armed) and (float(tx_gap_pct) > -0.35) and (float(s15_tech_bk) >= 0.50)
+    raw_any = hit_t1 or hit_t2
+
+    if int(weekday_int) == 2:
+        return {
+            "hit": False, "wed_skipped": raw_any, "hit_t1": hit_t1, "hit_t2": hit_t2,
+            "risk_pct": 0.0, "track_tag": "週三結算休兵SKIP" if raw_any else "未觸發",
+        }
+    if hit_t1 and hit_t2:
+        return {
+            "hit": True, "wed_skipped": False, "hit_t1": True, "hit_t2": True,
+            "risk_pct": float(t1_risk), "track_tag": "🔥雙軌共振(AA 1.0%)",
+        }
+    if hit_t1:
+        return {
+            "hit": True, "wed_skipped": False, "hit_t1": True, "hit_t2": False,
+            "risk_pct": float(t1_risk), "track_tag": "軌一:開高台積翻黑(AA 1.0%)",
+        }
+    if hit_t2:
+        return {
+            "hit": True, "wed_skipped": False, "hit_t1": False, "hit_t2": True,
+            "risk_pct": float(t2_risk), "track_tag": "軌二:跨日電子失血(A 0.75%)",
+        }
+    return {
+        "hit": False, "wed_skipped": False, "hit_t1": False, "hit_t2": False,
+        "risk_pct": 0.0, "track_tag": "未觸發",
+    }
 
 
 def load_hot_sectors_map(top_n=10, min_ret_pct=4.0):
@@ -362,7 +464,10 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
         day_m = m_df[(m_df["date"] <= latest_date) & (m_df["t5"] >= "08:45") & (m_df["t5"] <= "13:45")].sort_values(["date", "t5"])
         if day_m.empty:
             return today_atr3, today_park5, intraday_settled_msgs
-        daily_ohlc = day_m.groupby("date", as_index=False).agg(d_high=("max", "max"), d_low=("min", "min"), d_close=("close", "last")).sort_values("date")
+        daily_ohlc = day_m.groupby("date", as_index=False).agg(d_high=("max", "max"), d_low=("min", "min"), d_close=("close", "last")).sort_values("date").reset_index(drop=True)
+        daily_ohlc["ma20"] = daily_ohlc["d_close"].rolling(20, min_periods=10).mean()
+        daily_ohlc["bias_ma20"] = (daily_ohlc["d_close"] - daily_ohlc["ma20"]) / daily_ohlc["ma20"].replace(0, np.nan) * 100.0
+
         today_atr3, today_park5 = _calc_vol_from_daily_ohlc(daily_ohlc)
         if not os.path.exists(INTRADAY_FEAT_PATH):
             return today_atr3, today_park5, intraday_settled_msgs
@@ -372,32 +477,68 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
         tx_latest_1m = day_m[day_m["date"] == latest_date]
         if row_sub.empty or len(tx_latest_1m) < 30:
             return today_atr3, today_park5, intraday_settled_msgs
+
         prev_ohlc = daily_ohlc[daily_ohlc["date"] < latest_date]
         _, settle_park5 = _calc_vol_from_daily_ohlc(prev_ohlc) if not prev_ohlc.empty else (today_atr3, today_park5)
+
+        # 嚴格零偷看：結算 latest_date 當日 09:16 交易時，僅引用前一交易日 (prev_chip_date) 盤後已知之電子失血與月乖離
+        prev_chip_date = str(prev_ohlc.iloc[-1]["date"]) if not prev_ohlc.empty else ""
+        prev_bias20 = float(prev_ohlc.iloc[-1]["bias_ma20"]) if (not prev_ohlc.empty and pd.notna(prev_ohlc.iloc[-1].get("bias_ma20"))) else 0.0
+        t2_settle_chip = get_i2b_v2_track2_chip_status(prev_chip_date, prev_tx_bias20=prev_bias20)
+
         g30 = tx_latest_1m[tx_latest_1m["t5"] <= "09:30"]
         if not g30.empty:
             p30, hi30, lo30 = float(g30.iloc[-1]["close"]), float(g30["max"].max()), float(g30["min"].min())
             pos30 = (p30 - lo30) / (hi30 - lo30) if hi30 > lo30 else 0.5
         else:
             pos30 = 0.5
+
         latest_wd = datetime.strptime(latest_date, "%Y-%m-%d").weekday()
         r = row_sub.iloc[-1].to_dict()
         existing_ids = {t.get("id") for t in ledger.get("closed_trades", [])}
-        i2b_price_hit = (float(r["tx_gap_pct"]) >= 0.15) and (float(r["s15_tsmc_ret"]) <= 0.0) and (float(r["s15_tech_bk"]) >= 0.65)
-        if i2b_price_hit and latest_wd == 2:
-            intraday_settled_msgs.append(f"• [方案B週三避險略過] {latest_date} 雖達 I2b 價量條件，因逢週三週選結算 SKIP 休兵未進場")
+
+        i2b_cfg = strat_cfg.get("I2b", {})
+        t1_r = float(i2b_cfg.get("risk_pct", I2B_T1_RISK_PCT))
+        t2_r = float(i2b_cfg.get("alt_track_risk_pct", I2B_T2_RISK_PCT))
+        i2b_eval = evaluate_i2b_v2_dual_track(
+            tx_gap_pct=float(r["tx_gap_pct"]),
+            s15_tsmc_ret=float(r["s15_tsmc_ret"]),
+            s15_tech_bk=float(r["s15_tech_bk"]),
+            weekday_int=latest_wd,
+            track2_armed=t2_settle_chip["armed"],
+            t1_risk=t1_r,
+            t2_risk=t2_r,
+        )
+        if i2b_eval["wed_skipped"]:
+            intraday_settled_msgs.append(f"• [I2b v2.0 週三避險略過] {latest_date} 達雙軌空方條件，因逢週三週選結算 SKIP 休兵未進場")
+
         intraday_rules = [
             {
-                "strat_id": "I2b", "strat_name": strat_cfg.get("I2b", {}).get("name", "I2b"),
-                "direction": "放空", "dir_code": "short", "hit": (latest_wd != 2) and i2b_price_hit,
-                "entry_time": "09:16", "exit_time": "13:30", "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5,
-                "risk_pct": float(strat_cfg.get("I2b", {}).get("risk_pct", 0.010)),
+                "strat_id": "I2b",
+                "strat_name": i2b_cfg.get("name", "I2b"),
+                "direction": "放空",
+                "dir_code": "short",
+                "hit": i2b_eval["hit"],
+                "track_tag": i2b_eval["track_tag"],
+                "entry_time": "09:16",
+                "exit_time": "13:30",
+                "vol_ref": settle_park5,
+                "sl_mult": 0.55,
+                "tp_r": 1.5,
+                "risk_pct": i2b_eval["risk_pct"] if i2b_eval["risk_pct"] > 0 else t1_r,
             },
             {
-                "strat_id": "I6", "strat_name": strat_cfg.get("I6", {}).get("name", "I6"),
-                "direction": "做多", "dir_code": "long",
+                "strat_id": "I6",
+                "strat_name": strat_cfg.get("I6", {}).get("name", "I6"),
+                "direction": "做多",
+                "dir_code": "long",
                 "hit": (-0.25 < float(r["tx_gap_pct"]) <= 0.80) and (pos30 >= 0.65) and (float(r["s30_tech_ret"]) >= 0.35) and (float(r["s30_core_bk"]) <= 0.25),
-                "entry_time": "09:31", "exit_time": "13:30", "vol_ref": settle_park5, "sl_mult": 0.55, "tp_r": 1.5,
+                "track_tag": "",
+                "entry_time": "09:31",
+                "exit_time": "13:30",
+                "vol_ref": settle_park5,
+                "sl_mult": 0.55,
+                "tp_r": 1.5,
                 "risk_pct": float(strat_cfg.get("I6", {}).get("risk_pct", 0.0075)),
             }
         ]
@@ -414,15 +555,20 @@ def get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg):
             if sim is None:
                 continue
             net_ntd = int(round(sim["net_pts"] * TMF_POINT_VALUE * tmf_lots, 0))
+            t_prefix = f"[{rule['track_tag']}] " if rule.get("track_tag") else ""
             ledger["closed_trades"].append({
                 "id": tid, "strat_id": rule["strat_id"], "strat_name": rule["strat_name"],
                 "asset": "futures", "code": "TX", "name": "台指期(當沖)", "direction": rule["direction"],
                 "entry_date": latest_date, "exit_date": latest_date, "entry_time": sim["entry_time"], "exit_time": sim["exit_time"],
                 "entry_price": sim["entry_price"], "exit_price": sim["exit_price"], "hold_days": 0, "days_held": 0,
                 "vol_ref": round(rule["vol_ref"], 1), "stop_pts": sl_pts, "tmf_lots": tmf_lots,
-                "net_pnl": sim["net_pts"], "net_ntd": net_ntd, "unit": "點", "exit_reason": f"{sim['exit_reason']}({sim['exit_time']})"
+                "track_tag": rule.get("track_tag", ""),
+                "net_pnl": sim["net_pts"], "net_ntd": net_ntd, "unit": "點",
+                "exit_reason": f"{t_prefix}{sim['exit_reason']}({sim['exit_time']})"
             })
-            intraday_settled_msgs.append(f"• <b>[{rule['strat_name']}]</b> {tmf_lots}口微台：<b>{sim['net_pts']:+.1f} 點（{net_ntd:+,}元）</b>")
+            intraday_settled_msgs.append(
+                f"• <b>[{rule['strat_name']}]</b> {t_prefix}{tmf_lots}口微台：<b>{sim['net_pts']:+.1f} 點（{net_ntd:+,}元）</b>"
+            )
     except Exception as e:
         print(f"⚠️ 日內 1 分 K 結算警告：{e}")
     return today_atr3, today_park5, intraday_settled_msgs
@@ -527,7 +673,7 @@ def settle_n1_night_session(ledger, tx, latest_date, strat_cfg):
 
 
 # ==============================================================================
-# v3.3 新增：全天候順勢三核 (A2 / A1 / A3L) 自動對帳與雙槽互斥追蹤引擎
+# v3.3/v3.4 全天候順勢三核 (A2 / A1 / A3L) 自動對帳與雙槽互斥追蹤引擎
 # ==============================================================================
 def _resample_recent_15_30_from_1m(m1_raw):
     m1 = m1_raw.copy()
@@ -655,7 +801,6 @@ def _resample_recent_15_30_from_1m(m1_raw):
 
 
 def _gen_live_convex_signals(df15, df30):
-    # A2: 30m 不對稱 10h 壓縮甦醒突破
     cl30, op30, hi30, lo30 = df30["close"].to_numpy(float), df30["open"].to_numpy(float), df30["high"].to_numpy(float), df30["low"].to_numpy(float)
     p5_30, ma30 = df30["park5"].to_numpy(float), df30["d_ma20"].to_numpy(float)
     box_hi = pd.Series(hi30).shift(1).rolling(20).max().to_numpy(float)
@@ -665,7 +810,6 @@ def _gen_live_convex_signals(df15, df30):
     a2_s = (box_rng > 25.0) & (box_rng <= 0.72 * p5_30) & (cl30 < ma30) & (cl30 < box_lo - 0.22 * p5_30) & ((op30 - cl30) >= 0.22 * p5_30)
     sig_a2 = np.where(a2_l, 1, np.where(a2_s, -1, 0))
 
-    # A1: 15m 不對稱衝擊波肯特納突破
     cl15, op15, hi15, lo15 = df15["close"].to_numpy(float), df15["open"].to_numpy(float), df15["high"].to_numpy(float), df15["low"].to_numpy(float)
     p5_15, ma15 = df15["park5"].to_numpy(float), df15["d_ma20"].to_numpy(float)
     hi3_15, lo3_15 = df15["d_hi3"].to_numpy(float), df15["d_lo3"].to_numpy(float)
@@ -679,7 +823,6 @@ def _gen_live_convex_signals(df15, df30):
     a1_s = (cl15 < lo3_15) & (cl15 < ema20 - 3.6 * prev_atr) & (-body15 >= 2.2 * prev_atr) & ((prev_cl15 - cl15) >= 0.40 * p5_15)
     sig_a1 = np.where(a1_l, 1, np.where(a1_s, -1, 0))
 
-    # A3L: 15m 純多急跌深V絕地大軋空
     s_id = df15["sess_id"].to_numpy(int)
     s_op = df15["sess_open"].to_numpy(float)
     s_plo = df15["sess_prev_lo"].to_numpy(float)
@@ -813,7 +956,6 @@ def _trace_convex_candidates(df_tf, sig_dir, long_cfg, short_cfg, strat_id, stra
 
 
 def settle_and_track_convex_strategies(ledger, latest_date, strat_cfg):
-    """自動重取樣近 85 日台指 1m，依同向雙槽鎖對帳 A2 / A1 / A3L 之新平倉單與持有中跨時段部位"""
     settled_msgs, active_msgs, open_convex_records = [], [], []
     if not any(k in strat_cfg for k in CONVEX_GROUP_IDS) or not os.path.exists(TX_1M_CACHE_PATH):
         return settled_msgs, active_msgs, open_convex_records
@@ -1182,10 +1324,9 @@ def run_live_strategies():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     strat_cfg, strat_list = load_active_strategy_config()
     active_count = len(strat_list)
-    print(f"📡 啟動【正式上線策略庫（{active_count} 大認證精銳）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【正式上線策略庫（{active_count} 大認證精銳・I2b v2.0 雙軌）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
-    # 先移除前次自動同步之全天候順勢三核暫存開倉紀錄（稍後由最新 15m/30m 狀態機重建）
     ledger["open_positions"] = [
         p for p in ledger.get("open_positions", [])
         if not (p.get("auto_convex") or p.get("strat_id") in CONVEX_GROUP_IDS)
@@ -1470,7 +1611,7 @@ def run_live_strategies():
             cur_m1_slots += 1
             m1_queued_count += 1
 
-    # 2. S1 打黑K v5.0（整合 107 細產業強勢族群防軋空警示與順位降權）
+    # 2. S1 打黑K v5.0
     if "S1" in strat_cfg and s1_dash_candidates and (not dash_chip_date or dash_chip_date == latest_date):
         for idx_s1, s in enumerate(s1_dash_candidates):
             c = str(s.get("c", "")).strip()
@@ -1550,8 +1691,18 @@ def run_live_strategies():
     today_tw_str = now_tw.strftime("%Y-%m-%d")
     prep_dt = now_tw if (today_tw_str > latest_date and now_tw.weekday() < 5) else get_next_trading_day_approx(dt_latest)
     prep_wd = prep_dt.weekday()
+
+    i2b_cfg = strat_cfg.get("I2b", {})
+    i2b_t1_r = float(i2b_cfg.get("risk_pct", I2B_T1_RISK_PCT))
+    i2b_t2_r = float(i2b_cfg.get("alt_track_risk_pct", I2B_T2_RISK_PCT))
     i2b_sl = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
-    i2b_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * 0.010) // (i2b_sl * TMF_POINT_VALUE))))
+    i2b_t1_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * i2b_t1_r) // (i2b_sl * TMF_POINT_VALUE))))
+    i2b_t2_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * i2b_t2_r) // (i2b_sl * TMF_POINT_VALUE))))
+
+    # 預先檢核 latest_date 盤後籌碼是否已為今日即將到來之 09:15 觸發『軌二跨日電子失血上膛』
+    latest_bias20 = float(tx_today["bias_ma20"]) if (tx_today and pd.notna(tx_today.get("bias_ma20"))) else None
+    t2_next_chip = get_i2b_v2_track2_chip_status(latest_date, prev_tx_bias20=latest_bias20)
+
     i6_risk_p = float(strat_cfg.get("I6", {}).get("risk_pct", 0.0075))
     i6_sl = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
     i6_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * i6_risk_p) // (i6_sl * TMF_POINT_VALUE))))
@@ -1572,10 +1723,19 @@ def run_live_strategies():
     a1_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * float(strat_cfg.get("A1", {}).get("risk_pct", 0.0035))) // (a1_sl_l * TMF_POINT_VALUE))))
     a3_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * float(strat_cfg.get("A3L", {}).get("risk_pct", 0.0030))) // (a1_sl_l * TMF_POINT_VALUE))))
 
-    i2b_line = (
-        "• <b>[09:15 I2b 週三避險]</b> 🛑 SKIP 休兵 (0口)" if prep_wd == 2
-        else f"• <b>[09:15 I2b AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ <b>{i2b_lots}口微台</b> (SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
-    )
+    if prep_wd == 2:
+        i2b_line = "• <b>[09:15 I2b v2.0 週三避險]</b> 🛑 SKIP 休兵 (0口)"
+    elif t2_next_chip["armed"]:
+        i2b_line = (
+            f"• <b>[09:15 I2b v2.0 雙軌]</b> {t2_next_chip['summary']} ➔ "
+            f"軌一AA <b>{i2b_t1_lots}口</b> / 軌二A <b>{i2b_t2_lots}口微台</b> (SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
+        )
+    else:
+        i2b_line = (
+            f"• <b>[09:15 I2b v2.0 雙軌]</b> {t2_next_chip['summary']}｜僅監控軌一AA ➔ "
+            f"<b>{i2b_t1_lots}口微台</b> (SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
+        )
+
     intraday_ready_lines = [i2b_line]
     if n1_active_overnight:
         intraday_ready_lines.append(
@@ -1628,7 +1788,7 @@ def run_live_strategies():
     entry_display = list(entered_today_msgs) + list(skipped_s1_msgs)
 
     report = [
-        f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳）】</b>（{latest_date} 基準）",
+        f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳・v3.4）】</b>（{latest_date} 基準）",
         f"🌡️ 市場溫度：{regime_status_txt}｜Parkinson5：<b>{day_park5:.0f}點</b>",
         "━━━━━━━━━━━━━━━━━━",
         "<b>⚡ 盤中・夜盤與波段戰備</b>", *intraday_ready_lines,
