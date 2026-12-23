@@ -42,6 +42,24 @@
       "active": true
     },
     {
+      "id": "N1",
+      "name": "🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)",
+      "lab_keyword": "外資大買夜盤順勢多",
+      "asset": "台指期(15:15夜盤)",
+      "asset_type": "futures",
+      "direction": "做多",
+      "hold_label": "15:15-隔早08:45",
+      "hold_days": 1,
+      "tier": "A",
+      "tier_tag": "🏆 5/5關・A級(0.75%)",
+      "risk_pct": 0.0075,
+      "risk_mult": 0.50,
+      "priority": 1.30,
+      "bench_sharpe": 1.12,
+      "bench_pf": 1.65,
+      "active": true
+    },
+    {
       "id": "S8",
       "name": "⑧ 月結算日偏多順勢",
       "lab_keyword": "月結算日偏多順勢",
@@ -57,24 +75,6 @@
       "priority": 1.28,
       "bench_sharpe": 0.84,
       "bench_pf": 3.47,
-      "active": true
-    },
-    {
-      "id": "N1",
-      "name": "🌙 15:15 外資順勢夜盤多 (隔早08:45開盤平)",
-      "lab_keyword": "15:15 外資大買順勢夜盤多",
-      "asset": "台指期(15:15夜盤)",
-      "asset_type": "futures",
-      "direction": "做多",
-      "hold_label": "15:15-隔早08:45",
-      "hold_days": 1,
-      "tier": "A",
-      "tier_tag": "🏆 5/5關・夜盤A級(0.5%)",
-      "risk_pct": 0.005,
-      "risk_mult": 0.34,
-      "priority": 1.22,
-      "bench_sharpe": 1.25,
-      "bench_pf": 1.65,
       "active": true
     },
     {
@@ -97,7 +97,7 @@
     },
     {
       "id": "M1",
-      "name": "🤖 AI自動選股波段多單 (T+20吊燈防禦 v2.0)",
+      "name": "🤖 AI自動選股波段多單 (T+20吊燈防禦)",
       "lab_keyword": "T+20 AI 雙引擎波段多單",
       "asset": "個股波段多(5槽×10萬)",
       "asset_type": "stock",
@@ -105,12 +105,12 @@
       "hold_label": "最長20日(吊燈出)",
       "hold_days": 20,
       "tier": "A",
-      "tier_tag": "🤖 Sponsor完全體・上限50萬",
+      "tier_tag": "🤖 v2.0完全體・上限50萬",
       "risk_pct": 0.005,
       "risk_mult": 0.35,
       "priority": 1.12,
-      "bench_sharpe": 1.12,
-      "bench_pf": 1.60,
+      "bench_sharpe": 1.10,
+      "bench_pf": 1.75,
       "active": true
     },
     {
