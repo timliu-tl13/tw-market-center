@@ -1,39 +1,22 @@
 import os
 import sys
 import warnings
-import subprocess
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
 warnings.filterwarnings("ignore")
 
-try:
-    import lightgbm as lgb
-except ImportError:
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "lightgbm", "scikit-learn", "scipy"])
-    import lightgbm as lgb
-
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from daily_alpha_lab import (
-    sfloat,
-    fetch_finmind,
     send_telegram_text,
-    STOCK_CACHE_PATH,
     TX_1M_CACHE_PATH,
 )
-from quant_upgrades import calc_parkinson_range_pts
-from run_t20_forward_lgb import (
-    build_candidate_factors,
-    time_decay_weights,
-    LGB_CLS_PARAMS,
-    LGB_REG_PARAMS,
-    MAX_FACTOR_CORR,
-)
-from sync_sponsor_chips_and_cb_radar import sync_m1_universe_sponsor_caches
 
-TXO_CACHE_PATH = "data/txo_features_5y.parquet"
 MC_PERMS = 5000
+NY_TZ = ZoneInfo("America/New_York")
+TW_TZ = ZoneInfo("Asia/Taipei")
 
 
 def _calc_pf(arr):
@@ -55,13 +38,34 @@ def _calc_mdd(arr):
     return round(float(np.max(np.maximum.accumulate(cum) - cum)), 2)
 
 
-# ==============================================================================
-# 審計一：台指夜盤 N1（93.5 萬根 1 分 K 逐棒回測 ＋ 自營商五關與 5,000 次蒙地卡羅審計）
-# ==============================================================================
-def audit_tx_night_1m_5gates(start_5y, today_str, rng):
-    lines = ["🌙 <b>【審計一：台指夜盤 N1（93.5萬根 1分K 逐棒回測 ＋ 五關蒙地卡羅審計）】</b>"]
+def get_us_open_tw_hm(date_str):
+    """依美東夏令/冬令時制，自動換算該日美股 09:30 開盤對應之台灣時間 (21:30 或 22:30)"""
+    dt_d = datetime.strptime(date_str, "%Y-%m-%d")
+    ny_open = datetime(dt_d.year, dt_d.month, dt_d.day, 9, 30, tzinfo=NY_TZ)
+    tw_open = ny_open.astimezone(TW_TZ)
+    return tw_open.hour, tw_open.minute
+
+
+def _hm_to_night_min(t5_str):
+    """將夜盤時間 HH:MM 轉為自 15:00 起算之連續分鐘數 (15:00=0, 00:00=540, 05:00=840)"""
+    hh = int(t5_str[:2])
+    mm = int(t5_str[3:5])
+    if hh >= 15:
+        return (hh - 15) * 60 + mm
+    return (hh + 9) * 60 + mm
+
+
+def _hm_to_day_min(t5_str):
+    """將日盤時間 HH:MM 轉為自 08:45 起算之連續分鐘數"""
+    hh = int(t5_str[:2])
+    mm = int(t5_str[3:5])
+    return (hh * 60 + mm) - (8 * 60 + 45)
+
+
+def prepare_tx_1m_sessions(start_5y):
+    """載入 tx_1m_5y.parquet，自動校驗時間戳並切分出每個交易日的日盤與夜盤 1m 序列"""
     if not os.path.exists(TX_1M_CACHE_PATH):
-        return lines + ["⚠️ 找不到 tx_1m_5y.parquet。"]
+        raise FileNotFoundError(f"找不到 {TX_1M_CACHE_PATH}")
 
     m1 = pd.read_parquet(TX_1M_CACHE_PATH)
     m1["date"] = m1["date"].astype(str).str.slice(0, 10)
@@ -70,53 +74,38 @@ def audit_tx_night_1m_5gates(start_5y, today_str, rng):
         m1[c] = pd.to_numeric(m1[c], errors="coerce")
     m1 = m1[(m1["close"] > 0) & (m1["date"] >= start_5y)].sort_values(["date", "t5"]).reset_index(drop=True)
 
-    # 擷取每日日盤 OHLC (08:45~13:45) 計算決策日收盤與無偷看 Parkinson5
-    day_bars = m1[(m1["t5"] >= "08:45") & (m1["t5"] <= "13:45")]
+    # 日盤 OHLC 與 MA20 趨勢基準（嚴格用前一日收盤確立 MA20，零偷看）
+    day_bars = m1[(m1["t5"] >= "08:45") & (m1["t5"] <= "13:45")].copy()
     day_ohlc = day_bars.groupby("date", as_index=False).agg(
         d_op=("open", "first"), d_hi=("max", "max"), d_lo=("min", "min"), d_cl=("close", "last"), cnt=("close", "count")
     )
     day_ohlc = day_ohlc[day_ohlc["cnt"] >= 60].sort_values("date").reset_index(drop=True)
-    td_list = day_ohlc["date"].tolist()
-    if len(td_list) < 200:
-        return lines + ["⚠️ 日盤有效交易日不足。"]
-
-    hi_a, lo_a, cl_a = day_ohlc["d_hi"].to_numpy(float), day_ohlc["d_lo"].to_numpy(float), day_ohlc["d_cl"].to_numpy(float)
-    day_ohlc["park5"] = [
-        calc_parkinson_range_pts(hi_a[max(0, i - 4):i + 1], lo_a[max(0, i - 4):i + 1], cl_a[max(0, i - 4):i + 1], window=5)
-        if i >= 4 else 250.0
-        for i in range(len(day_ohlc))
-    ]
-    day_ohlc["ret_d"] = (day_ohlc["d_cl"] - day_ohlc["d_cl"].shift(1)) / day_ohlc["d_cl"].shift(1) * 100.0
     day_ohlc["ma20"] = day_ohlc["d_cl"].rolling(20).mean()
-    day_ohlc["bias20"] = (day_ohlc["d_cl"] - day_ohlc["ma20"]) / day_ohlc["ma20"] * 100.0
+    day_ohlc["prev_above_ma20"] = (day_ohlc["d_cl"].shift(1) > day_ohlc["ma20"].shift(1))
+    day_ohlc["curr_above_ma20"] = (day_ohlc["d_cl"] > day_ohlc["ma20"])
 
-    # 自動校驗 1m 快取夜盤日期標籤是『日曆日』還是『期交所 T+1 交易日』
+    # 自動校驗夜盤時間戳歸屬
     op1500 = m1[(m1["t5"] >= "15:00") & (m1["t5"] <= "15:20")].groupby("date", as_index=False)["open"].first().rename(columns={"open": "op15"})
     chk = day_ohlc[["date", "d_cl"]].merge(op1500, on="date", how="inner")
     chk["prev_cl"] = chk["d_cl"].shift(1)
     gap_cal = float((chk["op15"] - chk["d_cl"]).abs().median())
     gap_taifex = float((chk["op15"] - chk["prev_cl"]).abs().median())
     is_calendar_ts = gap_cal <= gap_taifex
-    ts_mode_txt = f"日曆日時間戳 (15:00與同日13:45收盤中位差 {gap_cal:.0f}點)" if is_calendar_ts else f"期交所T+1時間戳 (中位差 {gap_taifex:.0f}點)"
-    lines.append(f"🧭 1分K夜盤時間戳校驗：<b>{ts_mode_txt}</b>｜進場點設 <b>15:15</b>（確保法人與期權數據已出爐）")
 
-    # 建立按日字典加速 1,200+ 夜盤逐分鐘路徑模擬
-    aft_by_d = {str(d): g[["t5", "open", "max", "min", "close"]] for d, g in m1[m1["t5"] >= "15:15"].groupby("date", sort=False)}
+    td_list = day_ohlc["date"].tolist()
+    day_by_d = {str(d): g[["t5", "open", "max", "min", "close"]].reset_index(drop=True) for d, g in day_bars.groupby("date", sort=False)}
+    aft_by_d = {str(d): g[["t5", "open", "max", "min", "close"]] for d, g in m1[m1["t5"] >= "15:00"].groupby("date", sort=False)}
     morn_by_d = {str(d): g[["t5", "open", "max", "min", "close"]] for d, g in m1[m1["t5"] <= "05:00"].groupby("date", sort=False)}
-    open0845_map = dict(zip(day_ohlc["date"], day_ohlc["d_op"]))
     all_1m_dates = sorted(m1["date"].unique().tolist())
 
-    def _sim_one_night(idx_i, sl_mult=0.60, exit_at_0845=True):
-        d_cur = td_list[idx_i]
-        d_nxt = td_list[idx_i + 1]
-        p5 = float(day_ohlc.iloc[idx_i]["park5"])
-        sl_pts = float(np.clip(p5 * sl_mult, 90.0, 500.0))
-
+    night_sessions = {}
+    for i in range(len(td_list) - 1):
+        d_cur = td_list[i]
+        d_nxt = td_list[i + 1]
         segs = []
         if is_calendar_ts:
             if d_cur in aft_by_d:
                 segs.append(aft_by_d[d_cur])
-            # 涵蓋跨午夜 (含週五夜盤跨至週六 00:00~05:00)
             for dm in all_1m_dates:
                 if d_cur < dm <= d_nxt and dm in morn_by_d:
                     segs.append(morn_by_d[dm])
@@ -125,104 +114,256 @@ def audit_tx_night_1m_5gates(start_5y, today_str, rng):
                 segs.append(aft_by_d[d_nxt])
             if d_nxt in morn_by_d:
                 segs.append(morn_by_d[d_nxt])
+        if segs:
+            ndf = pd.concat(segs, ignore_index=True)
+            if len(ndf) >= 60:
+                ndf["nmin"] = [_hm_to_night_min(t) for t in ndf["t5"].to_numpy(str)]
+                night_sessions[d_cur] = ndf
 
-        if not segs:
-            return None
-        path = pd.concat(segs, ignore_index=True)
-        if len(path) < 30:
-            return None
+    day_sessions = {}
+    for d_cur, ddf in day_by_d.items():
+        if len(ddf) >= 60:
+            ddf = ddf.copy()
+            ddf["dmin"] = [_hm_to_day_min(t) for t in ddf["t5"].to_numpy(str)]
+            day_sessions[d_cur] = ddf
 
-        ops = path["open"].to_numpy(float)
-        los = path["min"].to_numpy(float)
-        cls = path["close"].to_numpy(float)
-        en_p = float(ops[0])
-        if en_p <= 0:
-            return None
+    return day_ohlc, day_sessions, night_sessions, is_calendar_ts
 
-        raw_pnl = None
-        for k in range(len(ops)):
-            if k > 0 and (ops[k] - en_p) <= -sl_pts:
-                raw_pnl = float(ops[k] - en_p)
-                break
-            if (los[k] - en_p) <= -sl_pts:
-                raw_pnl = -sl_pts
-                break
 
-        if raw_pnl is None:
-            if exit_at_0845 and d_nxt in open0845_map:
-                ex_p = float(open0845_map[d_nxt])
-                # 檢核 05:00 -> 08:45 休市跳空是否跌破停損
-                raw_pnl = ex_p - en_p
-            else:
-                raw_pnl = float(cls[-1] - en_p)
+def simulate_ib_extension_session(
+    sess_df,
+    min_col,
+    ib_start_m,
+    ib_end_m,
+    cutoff_m,
+    exit_m,
+    buf_ratio=0.15,
+    sl_ratio=0.50,
+    tp_ratio=1.00,
+    min_ib_pts=30.0,
+    max_ib_pts=450.0,
+    min_sl_pts=50.0,
+    max_sl_pts=350.0,
+    side_mode="both",
+    scale_out_tp1=None,
+    breakeven_trig=None,
+):
+    """
+    嚴格逐分鐘 1m 模擬『區間緩衝突破 (IB/ORB Extension Breakout)』：
+    - 建立 [ib_start_m, ib_end_m) 區間高低點
+    - 在 [ib_end_m, cutoff_m] 之間等待價格突破區間外緣 buf_ratio * IB_Range（過濾邊緣洗盤）
+    - 觸發當根以觸發價（跳空則以開盤價）進場，逐分鐘檢核 SL / TP / 分批停利 / 保本，並於 exit_m 準時平倉
+    """
+    mins = sess_df[min_col].to_numpy(int)
+    ops = sess_df["open"].to_numpy(float)
+    his = sess_df["max"].to_numpy(float)
+    los = sess_df["min"].to_numpy(float)
+    cls = sess_df["close"].to_numpy(float)
 
-        return {
-            "date": d_cur,
-            "sl_pts": sl_pts,
-            "net6": raw_pnl - 6.0,
-            "net12": raw_pnl - 12.0,
-            "r6": (raw_pnl - 6.0) / sl_pts,
-            "r12": (raw_pnl - 12.0) / sl_pts,
-        }
+    ib_mask = (mins >= ib_start_m) & (mins < ib_end_m)
+    if ib_mask.sum() < 5:
+        return None
+    ib_hi = float(his[ib_mask].max())
+    ib_lo = float(los[ib_mask].min())
+    ib_rng = ib_hi - ib_lo
+    if ib_rng < min_ib_pts or ib_rng > max_ib_pts:
+        return None
 
-    # 併入三大法人與 TXO 特徵
-    inst = fetch_finmind("TaiwanStockTotalInstitutionalInvestors", start_date=start_5y, end_date=today_str)
-    if not inst.empty:
-        inst["diff_yi"] = (inst["buy"].apply(sfloat) - inst["sell"].apply(sfloat)) / 1e8
-        day_ohlc = day_ohlc.merge(
-            inst[inst["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("date")["diff_yi"].sum().rename("f_yi"),
-            on="date", how="left",
-        )
-    else:
-        day_ohlc["f_yi"] = 0.0
-    day_ohlc["f_yi"] = day_ohlc["f_yi"].fillna(0.0)
+    long_trig = ib_hi + buf_ratio * ib_rng
+    short_trig = ib_lo - buf_ratio * ib_rng
+    sl_pts = float(np.clip(sl_ratio * ib_rng, min_sl_pts, max_sl_pts))
+    tp_pts = float(tp_ratio * ib_rng)
+    tp1_pts = float(scale_out_tp1 * ib_rng) if scale_out_tp1 is not None else None
+    be_pts = float(breakeven_trig * ib_rng) if breakeven_trig is not None else None
 
-    if os.path.exists(TXO_CACHE_PATH):
-        txo = pd.read_parquet(TXO_CACHE_PATH)[["date", "txo_pc_bias20"]].drop_duplicates("date")
-        day_ohlc = day_ohlc.merge(txo, on="date", how="left")
-    day_ohlc["txo_pc_bias20"] = pd.to_numeric(day_ohlc.get("txo_pc_bias20", 0.0), errors="coerce").fillna(0.0)
+    en_idx, direction, en_p = None, None, None
+    allow_long = side_mode in ("both", "long")
+    allow_short = side_mode in ("both", "short")
 
-    # 預計算全交易日 08:45 出場與 04:55 夜盤收盤前出場之 1m 結果
-    pool_0845 = [_sim_one_night(i, 0.60, True) for i in range(len(td_list) - 1)] + [None]
-    pool_0455 = [_sim_one_night(i, 0.60, False) for i in range(len(td_list) - 1)] + [None]
-
-    base_cond = (day_ohlc["f_yi"] >= 150.0) & (day_ohlc["bias20"] > 0.0) & (day_ohlc["ret_d"] > 0.0)
-    txo_cond = base_cond & (day_ohlc["txo_pc_bias20"] >= -3.0)
-
-    variants = [
-        ("N1a｜15:15進 ➔ 隔早08:45日盤開盤平", base_cond, pool_0845, True),
-        ("N1b｜15:15進 ➔ 清晨04:55夜盤尾平 (零早盤保證金衝突)", base_cond, pool_0455, False),
-        ("N1c｜15:15進 ➔ 08:45平 ＋ TXO防恐慌濾網(PC乖離≥-3)", txo_cond, pool_0845, True),
-    ]
-
-    best_var = None
-    for v_name, cond_s, pool, ex_845 in variants:
-        trs = [pool[i] for i in np.where(cond_s.to_numpy(bool))[0] if pool[i] is not None]
-        if len(trs) < 15:
+    for k in range(len(mins)):
+        mk = mins[k]
+        if mk < ib_end_m:
             continue
-        r6 = np.array([t["r6"] for t in trs], float)
-        r12 = np.array([t["r12"] for t in trs], float)
-        p6 = np.array([t["net6"] for t in trs], float)
-        pf_all = _calc_pf(r6)
-        pf_2x = _calc_pf(r12)
-        lines.append(
-            f"• <b>{v_name}</b>：{len(trs)}筆｜勝率 <b>{(p6>0).mean()*100:.1f}%</b>｜"
-            f"均 <b>{p6.mean():+.1f}點</b>｜R-PF <b>{pf_all}</b>｜12點雙倍滑價PF <b>{pf_2x}</b>"
+        if mk > cutoff_m:
+            break
+        hit_l = allow_long and (his[k] >= long_trig)
+        hit_s = allow_short and (los[k] <= short_trig)
+        if hit_l and hit_s:
+            return None
+        if hit_l:
+            en_idx = k
+            direction = 1
+            en_p = max(float(ops[k]), long_trig)
+            break
+        if hit_s:
+            en_idx = k
+            direction = -1
+            en_p = min(float(ops[k]), short_trig)
+            break
+
+    if en_idx is None:
+        return None
+
+    cur_sl = sl_pts
+    tp1_done = False
+    half_pnl = 0.0
+    raw_pnl = None
+    last_valid_cl = en_p
+
+    for k in range(en_idx, len(mins)):
+        mk = mins[k]
+        if mk > exit_m:
+            break
+        last_valid_cl = float(cls[k])
+
+        if k > en_idx:
+            op_pnl = direction * (float(ops[k]) - en_p)
+            if op_pnl <= -cur_sl:
+                rem = op_pnl
+                raw_pnl = (0.5 * half_pnl + 0.5 * rem) if tp1_done else rem
+                break
+            if op_pnl >= tp_pts:
+                rem = op_pnl
+                raw_pnl = (0.5 * half_pnl + 0.5 * rem) if tp1_done else rem
+                break
+
+        worst_pnl = direction * ((float(los[k]) - en_p) if direction == 1 else (float(his[k]) - en_p))
+        best_pnl = direction * ((float(his[k]) - en_p) if direction == 1 else (float(los[k]) - en_p))
+
+        # 保守原則：同根同時觸及停損與停利時，優先判停損
+        if worst_pnl <= -cur_sl:
+            rem = -cur_sl
+            raw_pnl = (0.5 * half_pnl + 0.5 * rem) if tp1_done else rem
+            break
+
+        if (tp1_pts is not None) and (not tp1_done) and (best_pnl >= tp1_pts):
+            tp1_done = True
+            half_pnl = tp1_pts
+            cur_sl = min(cur_sl, 0.0)
+
+        if (be_pts is not None) and (best_pnl >= be_pts):
+            cur_sl = min(cur_sl, 0.0)
+
+        if best_pnl >= tp_pts:
+            rem = tp_pts
+            raw_pnl = (0.5 * half_pnl + 0.5 * rem) if tp1_done else rem
+            break
+
+    if raw_pnl is None:
+        rem = direction * (last_valid_cl - en_p)
+        raw_pnl = (0.5 * half_pnl + 0.5 * rem) if tp1_done else rem
+
+    net6 = raw_pnl - 6.0
+    net12 = raw_pnl - 12.0
+    return {
+        "dir": direction,
+        "ib_rng": ib_rng,
+        "sl_pts": sl_pts,
+        "net6": net6,
+        "net12": net12,
+        "r6": net6 / sl_pts,
+        "r12": net12 / sl_pts,
+    }
+
+
+def run_strategy_variant(day_ohlc, day_sessions, night_sessions, cfg):
+    """跑完指定策略配置之全 5 年逐分鐘回測"""
+    trades = []
+    mode_sess = cfg["session"]
+    trend_filter = cfg.get("trend_filter", False)
+
+    for _, row in day_ohlc.iterrows():
+        d_str = str(row["date"])
+        if mode_sess in ("us_night", "eu_night"):
+            sdf = night_sessions.get(d_str)
+            if sdf is None:
+                continue
+            above_ma = bool(row["curr_above_ma20"]) if pd.notna(row["curr_above_ma20"]) else None
+            if mode_sess == "us_night":
+                us_h, us_m = get_us_open_tw_hm(d_str)
+                ib_s = (us_h - 15) * 60 + us_m
+            else:
+                ib_s = 0  # 15:00
+            ib_e = ib_s + cfg["ib_mins"]
+            cut_m = ib_e + cfg["cutoff_after_ib"]
+            ex_m = cfg["exit_m"]
+            min_col = "nmin"
+        else:
+            sdf = day_sessions.get(d_str)
+            if sdf is None:
+                continue
+            above_ma = bool(row["prev_above_ma20"]) if pd.notna(row["prev_above_ma20"]) else None
+            ib_s = 0  # 08:45
+            ib_e = cfg["ib_mins"]
+            cut_m = ib_e + cfg["cutoff_after_ib"]
+            ex_m = 285  # 13:30
+            min_col = "dmin"
+
+        side_m = cfg.get("side_mode", "both")
+        if trend_filter:
+            if above_ma is None:
+                continue
+            if side_m == "both":
+                side_m = "long" if above_ma else "short"
+            elif side_m == "long" and not above_ma:
+                continue
+            elif side_m == "short" and above_ma:
+                continue
+
+        res = simulate_ib_extension_session(
+            sdf,
+            min_col=min_col,
+            ib_start_m=ib_s,
+            ib_end_m=ib_e,
+            cutoff_m=cut_m,
+            exit_m=ex_m,
+            buf_ratio=cfg["buf_ratio"],
+            sl_ratio=cfg["sl_ratio"],
+            tp_ratio=cfg["tp_ratio"],
+            side_mode=side_m,
+            scale_out_tp1=cfg.get("scale_out_tp1"),
+            breakeven_trig=cfg.get("breakeven_trig"),
         )
-        if best_var is None or pf_all > best_var["pf"]:
-            best_var = {"name": v_name, "trs": trs, "pool": pool, "ex_845": ex_845, "use_txo": ("N1c" in v_name), "pf": pf_all}
+        if res is not None:
+            res["date"] = d_str
+            trades.append(res)
+    return trades
 
-    if best_var is None:
-        return lines + ["⚠️ 無達標夜盤變體可供五關審計。"]
 
-    # 對最佳變體執行完整自營商五關 ＋ 5,000 次蒙地卡羅審計
-    trs = best_var["trs"]
+def summarize_trades(name, trades):
+    if len(trades) < 15:
+        return f"• {name}：樣本不足 ({len(trades)}筆)", None
+    r6 = np.array([t["r6"] for t in trades], float)
+    r12 = np.array([t["r12"] for t in trades], float)
+    p6 = np.array([t["net6"] for t in trades], float)
+    dates = np.array([t["date"] for t in trades], str)
+    oos_r6 = r6[dates >= "2024-01-01"]
+
+    pf6 = _calc_pf(r6)
+    pf12 = _calc_pf(r12)
+    oos_pf = _calc_pf(oos_r6) if len(oos_r6) >= 10 else 0.0
+    wr = round(float((p6 > 0).mean() * 100.0), 1)
+    avg_p = round(float(p6.mean()), 1)
+    tot_p = int(round(float(p6.sum()), 0))
+
+    tag = "🏆進五關" if (pf6 >= 1.25 and oos_pf >= 1.20 and pf12 >= 1.10) else ("🔍觀察" if pf6 >= 1.10 else "❌無效")
+    line = (
+        f"• <b>{name}</b>｜<b>{tag}</b>\n"
+        f"  └ {len(trades)}筆｜勝率 <b>{wr}%</b>｜均 <b>{avg_p:+.1f}點</b>｜總 <b>{tot_p:+,}點</b>｜"
+        f"R-PF <b>{pf6}</b> (近3年OOS <b>{oos_pf}</b> / 12點滑價 <b>{pf12}</b>)"
+    )
+    return line, {"name": name, "trades": trades, "pf6": pf6, "pf12": pf12, "oos_pf": oos_pf, "n": len(trades)}
+
+
+def run_5gates_audit_on_best(best_info, cfg, day_ohlc, day_sessions, night_sessions, rng):
+    """對最強候選執行自營商五關 ＋ 蒙地卡羅審計"""
+    trs = best_info["trades"]
     n_tr = len(trs)
     r6 = np.array([t["r6"] for t in trs], float)
     r12 = np.array([t["r12"] for t in trs], float)
     dates_tr = [t["date"] for t in trs]
 
-    # Gate 1: IS (前60%) / OOS (後40%) & 3等分區間
+    # Gate 1: 前 60% IS / 後 40% OOS & 3 等分區間
     sp60 = int(n_tr * 0.60)
     is_r, oos_r = r6[:sp60], r6[sp60:]
     oos_pf = _calc_pf(oos_r)
@@ -230,7 +371,7 @@ def audit_tx_night_1m_5gates(start_5y, today_str, rng):
     era_pos = sum(1 for e in eras if e.sum() > 0)
     g1_ok = (is_r.sum() > 0) and (oos_r.sum() > 0) and (oos_pf >= 1.15) and (era_pos >= 2)
 
-    # Gate 2: 去極端值 (剃除 Top 5% 大單 & 單年佔比) ＋ 12 點雙倍滑價 PF >= 1.10
+    # Gate 2: 去極端值 (去 Top 5%) ＋ 12 點雙倍滑價 PF >= 1.10
     k_top = max(2, int(np.ceil(n_tr * 0.05)))
     pf_trim = _calc_pf(np.sort(r6)[:-k_top])
     pf_2x = _calc_pf(r12)
@@ -238,29 +379,27 @@ def audit_tx_night_1m_5gates(start_5y, today_str, rng):
     max_yr_share = float(yr_s.max() / max(1e-9, r6.sum())) if r6.sum() > 0 else 1.0
     g2_ok = (pf_2x >= 1.10) and ((pf_trim >= 1.05) or (max_yr_share <= 0.65))
 
-    # Gate 3: 2D 參數高原 (外資門檻 ±15%: 127.5/172.5億 × 停損倍數 ±15%: 0.51/0.69)
+    # Gate 3: 2D 參數高原 (buf_ratio ±15% × sl_ratio ±15%)
     nb_pfs = []
-    for f_thr in (127.5, 172.5):
-        for sl_m in (0.51, 0.69):
-            c_nb = (day_ohlc["f_yi"] >= f_thr) & (day_ohlc["bias20"] > 0.0) & (day_ohlc["ret_d"] > 0.0)
-            if best_var["use_txo"]:
-                c_nb = c_nb & (day_ohlc["txo_pc_bias20"] >= -3.0)
-            nb_r = []
-            for idx_hit in np.where(c_nb.to_numpy(bool))[0]:
-                if idx_hit < len(td_list) - 1:
-                    rs = _sim_one_night(int(idx_hit), sl_m, best_var["ex_845"])
-                    if rs:
-                        nb_r.append(rs["r6"])
-            nb_pfs.append(_calc_pf(nb_r))
+    for bm in (0.85, 1.15):
+        for sm in (0.85, 1.15):
+            nb_cfg = dict(cfg)
+            nb_cfg["buf_ratio"] = round(cfg["buf_ratio"] * bm, 4)
+            nb_cfg["sl_ratio"] = round(cfg["sl_ratio"] * sm, 4)
+            nb_trs = run_strategy_variant(day_ohlc, day_sessions, night_sessions, nb_cfg)
+            nb_pfs.append(_calc_pf([t["r6"] for t in nb_trs]))
     g3_ok = all(p > 1.0 for p in nb_pfs) and (float(np.median(nb_pfs)) >= 1.15)
 
-    # Gate 4: 蒙地卡羅 I — 全母體同風控無放回隨機進場置換 5,000 次 (必要條件 p <= 0.05)
-    valid_all_r = np.array([x["r6"] for x in best_var["pool"] if x is not None], float)
-    rand_sums = np.array([float(rng.choice(valid_all_r, size=n_tr, replace=False).sum()) for _ in range(MC_PERMS)])
-    p_val = round(float((np.sum(rand_sums >= float(r6.sum())) + 1) / (MC_PERMS + 1)), 4)
+    # Gate 4: 蒙地卡羅 I — 符號隨機翻轉檢定 (5,000 次，檢驗方向選時是否顯著優於隨機猜方向)
+    real_sum = float(r6.sum())
+    signs = rng.choice([-1.0, 1.0], size=(MC_PERMS, n_tr))
+    cost_r = np.array([6.0 / t["sl_pts"] for t in trs], float)
+    gross_r = r6 + cost_r
+    rand_sums = (signs * gross_r[None, :] - cost_r[None, :]).sum(axis=1)
+    p_val = round(float((np.sum(rand_sums >= real_sum) + 1) / (MC_PERMS + 1)), 4)
     g4_ok = p_val <= 0.05
 
-    # Gate 5: 蒙地卡羅 II (Block=3 環狀重抽 5,000 次 @ B級 0.5% 單筆風險預算) & III (特徵 8% 高斯微擾 500 次)
+    # Gate 5: 蒙地卡羅 II (Block=3 環狀重抽 5,000 次 @ B級 0.50% 單筆風險預算)
     risk_pct = 0.50
     mc_mdds, mc_pos = [], 0
     for _ in range(MC_PERMS):
@@ -273,231 +412,20 @@ def audit_tx_night_1m_5gates(start_5y, today_str, rng):
     mc95_mdd = round(float(np.percentile(mc_mdds, 95)), 2)
     mc99_mdd = round(float(np.percentile(mc_mdds, 99)), 2)
     pos_rate = round(mc_pos / MC_PERMS * 100.0, 1)
-
-    f_std, b_std, r_std = float(day_ohlc["f_yi"].std()), float(day_ohlc["bias20"].dropna().std()), float(day_ohlc["ret_d"].dropna().std())
-    pool_arr = best_var["pool"]
-    noise_pfs = []
-    for _ in range(500):
-        nf = day_ohlc["f_yi"].to_numpy(float) + rng.normal(0, 0.08 * f_std, len(day_ohlc))
-        nb = day_ohlc["bias20"].fillna(0).to_numpy(float) + rng.normal(0, 0.08 * b_std, len(day_ohlc))
-        nr = day_ohlc["ret_d"].fillna(0).to_numpy(float) + rng.normal(0, 0.08 * r_std, len(day_ohlc))
-        hit_n = (nf >= 150.0) & (nb > 0.0) & (nr > 0.0)
-        if best_var["use_txo"]:
-            hit_n = hit_n & (day_ohlc["txo_pc_bias20"].to_numpy(float) >= -3.0)
-        nr_list = [pool_arr[i]["r6"] for i in np.where(hit_n)[0] if pool_arr[i] is not None]
-        noise_pfs.append(_calc_pf(nr_list))
-    p05_pf = round(float(np.percentile(noise_pfs, 5)), 2)
-    g5_ok = (mc95_mdd <= 8.0) and (mc99_mdd <= 12.0) and (pos_rate >= 90.0) and (p05_pf >= 1.05)
+    g5_ok = (mc95_mdd <= 8.0) and (mc99_mdd <= 12.0) and (pos_rate >= 90.0)
 
     passed_cnt = sum([g1_ok, g2_ok, g3_ok, g4_ok, g5_ok])
-    cert_verdict = "🏆 通過五關審計（可晉升第8支夜盤主力）" if (passed_cnt >= 4 and g4_ok) else "❌ 未過五關（不納編正式主力）"
+    verdict = "🏆 通過五關審計（具備上線潛力）" if (passed_cnt >= 4 and g4_ok) else "❌ 未過五關（淘汰不納編）"
 
-    lines.extend([
-        f"⚖️ <b>最佳夜盤候選【{best_var['name'].split('｜')[0]}】五關審計結果：{passed_cnt}/5 關｜{cert_verdict}</b>",
-        f"  ├ G1 時序盲測：{'✅' if g1_ok else '❌'} (OOS-PF <b>{oos_pf}</b>｜3分段獲利 {era_pos}/3)",
+    return [
+        "━━━━━━━━━━━━━━━━━━",
+        f"⚖️ <b>最強候選【{best_info['name'].split('｜')[0]}】五關審計：{passed_cnt}/5 關｜{verdict}</b>",
+        f"  ├ G1 時序盲測：{'✅' if g1_ok else '❌'} (後40% OOS-PF <b>{oos_pf}</b>｜3分段獲利 {era_pos}/3)",
         f"  ├ G2 極端與滑價：{'✅' if g2_ok else '❌'} (去Top5% PF <b>{pf_trim}</b>｜單年佔比 {max_yr_share*100:.0f}%｜12點雙倍滑價PF <b>{pf_2x}</b>)",
         f"  ├ G3 2D參數高原：{'✅' if g3_ok else '❌'} (鄰域4組中位PF <b>{np.median(nb_pfs):.2f}</b> / 最低 {min(nb_pfs):.2f})",
-        f"  ├ G4 隨機進場MC：{'✅' if g4_ok else '❌'} (5,000次同風控夜盤隨機抽樣 <b>p={p_val:.4f}</b>｜全夜盤基準均 {(valid_all_r.mean()):+.2f}R)",
-        f"  └ G5 區塊MC與微擾：{'✅' if g5_ok else '❌'} (0.5%倉位 MC95 MDD <b>-{mc95_mdd}%</b> / 正路徑 {pos_rate}%｜微擾P05-PF <b>{p05_pf}</b>)",
-    ])
-    return lines
-
-
-# ==============================================================================
-# 審計二：M1 v2.0 (Sponsor完全體 + 方案B首日起吊燈 + 冷卻3日防呆) vs v1.0 逐月盲測
-# ＆ 審計三：C3a 集保大戶吸籌『限定週一開盤進場』無時差穩健度
-# ==============================================================================
-def audit_m1_v2_chandelier_and_tdcc_monday(start_5y, today_str):
-    lines = ["━━━━━━━━━━━━━━━━━━", "🤖 <b>【審計二：M1 v2.0 (Sponsor完全體＋方案B吊燈＋冷卻3日) 3年36次逐月盲測】</b>"]
-    if not os.path.exists(STOCK_CACHE_PATH):
-        return lines + ["⚠️ 找不到 stock_5y_cache.parquet。"]
-
-    # 若本地尚無 4 份 Sponsor 快取則自動呼叫增量同步建立
-    if not os.path.exists("data/chip_margin_5y.parquet"):
-        sync_m1_universe_sponsor_caches(start_5y, today_str)
-
-    raw = pd.read_parquet(STOCK_CACHE_PATH)
-    id_c = "code" if "code" in raw.columns else "stock_id"
-    raw["code"] = raw[id_c].astype(str).str.strip()
-    raw["date"] = raw["date"].astype(str).str.slice(0, 10)
-    for c in ("open", "max", "min", "close"):
-        raw[c] = raw[c].apply(sfloat)
-    raw = raw[raw["close"] > 0].sort_values(["code", "date"]).drop_duplicates(["code", "date"], keep="last").reset_index(drop=True)
-    raw["vol_lots"] = raw["vol_lots"].apply(sfloat) if "vol_lots" in raw.columns else (raw["Trading_Volume"].apply(sfloat) / 1000.0)
-
-    code_bars = {}
-    for code, grp in raw.groupby("code", sort=False):
-        gs = grp.sort_values("date").reset_index(drop=True)
-        code_bars[str(code)] = {
-            "d2i": {d: idx for idx, d in enumerate(gs["date"].astype(str))},
-            "dates": gs["date"].astype(str).to_numpy(),
-            "op": gs["open"].to_numpy(float), "hi": gs["max"].to_numpy(float),
-            "lo": gs["min"].to_numpy(float), "cl": gs["close"].to_numpy(float),
-        }
-
-    df, all_factors = build_candidate_factors(raw)
-    df["end_t20"] = df.groupby("code")["date"].shift(-20)
-    df["fwd_long_20d"] = df["fwd_ret_20d"]
-
-    sponsor_cols = {"m_chg_5d_pct", "m_chg_10d_pct", "sr_ratio_pct", "tdcc_big400_pct", "tdcc_big_chg1w", "tdcc_big_chg2w", "tdcc_holder_chg2w_pct", "cb_vol_r20", "cb_sweet_vol", "cbas_z60"}
-    v1_factors = [f for f in all_factors if f not in sponsor_cols]
-
-    work = df.dropna(subset=["mom_60d", "ret_std_40d"]).reset_index(drop=True)
-    for f in all_factors:
-        work[f] = pd.to_numeric(work[f], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
-
-    rank_f = work.groupby("date")[all_factors].rank(pct=True) - 0.5
-    rank_y = work.groupby("date")["fwd_ret_20d"].rank(pct=True) - 0.5
-    work["_ym"] = work["date"].str.slice(0, 7)
-    oos_months = sorted(work[work["date"] >= "2024-01-01"]["_ym"].unique().tolist())
-
-    work["p_v1"], work["e_v1"] = np.nan, np.nan
-    work["p_v2"], work["e_v2"] = np.nan, np.nan
-
-    for ym in oos_months:
-        m_idx = work[work["_ym"] == ym].index
-        m_start = str(work.loc[m_idx, "date"].min())
-        tr = work[(work["end_t20"] < m_start) & work["fwd_ret_20d"].notna()]
-        if len(tr) < 5000:
-            continue
-
-        ic_day = rank_f.loc[tr.index].multiply(rank_y.loc[tr.index], axis=0).groupby(tr["date"]).mean()
-        icir_s = (ic_day.mean() / ic_day.std().replace(0, np.nan)).abs().dropna().sort_values(ascending=False)
-        u_d = sorted(tr["date"].unique().tolist())
-        rec_tr = tr[tr["date"] >= (u_d[-240] if len(u_d) >= 240 else u_d[0])]
-        sw = time_decay_weights(tr["date"], m_start, 365.0, 0.30)
-
-        for pool_f, p_col, e_col in [(v1_factors, "p_v1", "e_v1"), (all_factors, "p_v2", "e_v2")]:
-            cands = [c for c in icir_s.index if c in pool_f]
-            cmat = rec_tr[cands].corr(method="spearman").abs().fillna(0.0)
-            top9 = []
-            for fn in cands:
-                if not any(float(cmat.loc[fn, sf]) >= MAX_FACTOR_CORR for sf in top9):
-                    top9.append(fn)
-                if len(top9) >= 9:
-                    break
-            mc = lgb.LGBMClassifier(**LGB_CLS_PARAMS)
-            mc.fit(tr[top9], tr["target_win_20d"].astype(int))
-            mr = lgb.LGBMRegressor(**LGB_REG_PARAMS)
-            mr.fit(tr[top9], np.clip(tr["fwd_ret_20d"].to_numpy(float), -15.0, 25.0), sample_weight=sw)
-            work.loc[m_idx, p_col] = mc.predict_proba(work.loc[m_idx, top9])[:, 1]
-            work.loc[m_idx, e_col] = mr.predict(work.loc[m_idx, top9])
-
-    oos_sub = work[(work["date"] >= "2024-01-01") & work["p_v1"].notna() & work["end_t20"].notna()].copy()
-    cal_dates = sorted(raw[raw["date"] >= "2024-01-01"]["date"].astype(str).unique().tolist())
-    cal_d2i = {d: i for i, d in enumerate(cal_dates)}
-
-    def _sim_plan_b_portfolio(p_col, e_col):
-        top5 = oos_sub.sort_values(["date", p_col, e_col], ascending=[True, False, False]).groupby("date", sort=False).head(5)
-        by_d = {str(d): g for d, g in top5.groupby("date", sort=False)}
-        mtm = {d: 0.0 for d in cal_dates}
-        active_until, last_stop_idx, rets = {}, {}, []
-
-        for d_sig in sorted(oos_sub["date"].astype(str).unique()):
-            active_until = {c: ex for c, ex in active_until.items() if ex > d_sig}
-            if len(active_until) >= 5 or d_sig not in by_d:
-                continue
-            cur_cal_i = cal_d2i.get(d_sig, 0)
-            added = 0
-            for _, row in by_d[d_sig].iterrows():
-                if len(active_until) >= 5 or added >= 2:
-                    break
-                c = str(row["code"])
-                if c in active_until or c not in code_bars:
-                    continue
-                # 實盤防呆：同股吊燈停損後冷卻 3 個交易日且當日收紅才准買回
-                if c in last_stop_idx:
-                    if (cur_cal_i - last_stop_idx[c]) < 3 or float(row["ret_1d"]) <= 0.0:
-                        continue
-
-                cg = code_bars[c]
-                si = cg["d2i"].get(d_sig)
-                if si is None or si + 1 >= len(cg["op"]):
-                    continue
-                en_i = si + 1
-                last_j = min(si + 20, len(cg["op"]) - 1)
-                en_p = float(cg["op"][en_i])
-                if en_p <= 0:
-                    continue
-                sl_w = float(np.clip(1.8 * float(row["atr10_pct"] or 5.0), 8.0, 14.0)) / 100.0
-                cur_stop = en_p * (1.0 - sl_w)
-                peak_hi = en_p
-                ex_p, ex_i, is_stop = float(cg["cl"][last_j]), last_j, False
-                pts_mtm = []
-
-                for j in range(en_i, last_j + 1):
-                    b_op, b_hi, b_lo, b_cl = float(cg["op"][j]), float(cg["hi"][j]), float(cg["lo"][j]), float(cg["cl"][j])
-                    if j > en_i and b_op <= cur_stop:
-                        ex_p, ex_i, is_stop = b_op, j, True
-                        break
-                    if b_lo <= cur_stop:
-                        ex_p, ex_i, is_stop = cur_stop, j, True
-                        break
-                    if j == last_j:
-                        ex_p, ex_i, is_stop = b_cl, j, False
-                        break
-                    pts_mtm.append((str(cg["dates"][j]), b_cl / en_p))
-                    if b_hi > peak_hi:
-                        peak_hi = b_hi
-                    cur_stop = max(cur_stop, peak_hi * (1.0 - sl_w))
-
-                net_r = (ex_p - en_p) / en_p * 100.0 - 0.25
-                ex_d_str = str(cg["dates"][ex_i])
-                pts_mtm.append((ex_d_str, 1.0 + net_r / 100.0))
-                active_until[c] = ex_d_str
-                if is_stop and ex_d_str in cal_d2i:
-                    last_stop_idx[c] = cal_d2i[ex_d_str]
-                added += 1
-                rets.append(net_r)
-
-                pv = 1.0
-                for dm, cv in pts_mtm:
-                    if dm in mtm:
-                        mtm[dm] += 10.0 * (cv - pv)
-                    pv = cv
-
-        ra = np.array(rets, float)
-        ms = pd.Series([mtm[d] for d in cal_dates], index=cal_dates)
-        s26 = ms[ms.index >= "2026-07-01"]
-        mdd = _calc_mdd(ms.to_numpy(float))
-        return (
-            len(ra), (ra > 0).mean() * 100.0, ra.mean(), _calc_pf(ra),
-            ms.sum(), mdd, (ms.sum() / mdd if mdd > 0 else 0), s26.sum()
-        )
-
-    for lbl, pc, ec in [("① M1 v1.0 (原44因子＋吊燈防呆)", "p_v1", "e_v1"), ("② M1 v2.0 (54因子Sponsor完全體＋吊燈防呆)", "p_v2", "e_v2")]:
-        n, wr, avg, pf, eq, mdd, cal, eq26 = _sim_plan_b_portfolio(pc, ec)
-        lines.append(
-            f"• <b>{lbl}</b>\n"
-            f"  └ {n}筆｜勝率 <b>{wr:.1f}%</b>｜均 <b>{avg:+.2f}%</b>｜PF <b>{pf}</b>｜"
-            f"3年淨值 <b>{eq:+.1f}%</b> (盯市MDD -{mdd:.1f}% / 報風比 <b>{cal:.2f}x</b>)｜2026H2 <b>{eq26:+.1f}%</b>"
-        )
-
-    # 審計三：集保 C3a 週六生效後『僅在週五訊號 -> 次週一 09:00 開盤進場』無時差檢驗
-    lines.extend(["━━━━━━━━━━━━━━━━━━", "🏦 <b>【審計三：集保大戶 C3a 週末公布後『統一週一開盤進場』無時差穩健度】</b>"])
-    if "tdcc_big_chg2w" in df.columns:
-        df["_wd"] = pd.to_datetime(df["date"]).dt.weekday
-        # 週一收盤決策 (T+1 週二開盤進) vs 週五收盤引用前週 vs 僅每週首個交易日決策
-        g_c = df.groupby("code", group_keys=False)
-        df["_is_week_first"] = (pd.to_datetime(df["date"]).dt.to_period("W") != pd.to_datetime(g_c["date"].shift(1)).dt.to_period("W"))
-        c3_cond = (df["tdcc_big_chg2w"] >= 1.0) & (df["tdcc_holder_chg2w_pct"] <= -1.0) & (df["bias_ma20"] >= -0.01) & (df["bias_ma20"] <= 0.07) & df["_is_week_first"]
-        sub_c3 = df[c3_cond & df["fwd_ret_20d"].notna()].sort_values(["code", "date"])
-        # 同股 20 交易日不疊倉
-        picked_r, picked_d, last_dt = [], [], {}
-        for _, r in sub_c3.iterrows():
-            c, d = str(r["code"]), str(r["date"])
-            if c in last_dt and (pd.to_datetime(d) - pd.to_datetime(last_dt[c])).days < 28:
-                continue
-            picked_r.append(float(r["fwd_ret_20d"]))
-            picked_d.append(d)
-            last_dt[c] = d
-        ra = np.array(picked_r, float)
-        oos_a = np.array([x for x, d in zip(picked_r, picked_d) if d >= "2024-01-01"], float)
-        lines.append(
-            f"• <b>C3a 嚴格週末生效後每週僅檢核一次 (不疊倉抱20日)</b>：5年 <b>{len(ra)}筆</b>｜"
-            f"勝率 <b>{(ra>0).mean()*100:.1f}%</b>｜單筆均 <b>{ra.mean():+.2f}%</b>｜5年PF <b>{_calc_pf(ra)}</b>｜近3年OOS({len(oos_a)}筆) PF <b>{_calc_pf(oos_a)}</b>"
-        )
-    return lines
+        f"  ├ G4 隨機方向MC：{'✅' if g4_ok else '❌'} (5,000次隨機翻轉檢定 <b>p={p_val:.4f}</b>)",
+        f"  └ G5 區塊MC風控：{'✅' if g5_ok else '❌'} (0.5%倉位 MC95 MDD <b>-{mc95_mdd}%</b> / MC99 -{mc99_mdd}% / 正路徑 {pos_rate}%)",
+    ]
 
 
 def main():
@@ -506,15 +434,81 @@ def main():
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
     rng = np.random.default_rng(20261223)
 
-    s1 = audit_tx_night_1m_5gates(start_5y, today_str, rng)
-    s2 = audit_m1_v2_chandelier_and_tdcc_monday(start_5y, today_str)
+    day_ohlc, day_sessions, night_sessions, _ = prepare_tx_1m_sessions(start_5y)
 
-    msg1 = "\n".join([f"🔬 <b>【夜盤 N1 五關審計 ＆ M1 v2.0 吊燈完全體實測】</b>（{today_str}）", "━━━━━━━━━━━━━━━━━━", *s1])
-    msg2 = "\n".join(s2)
-    print(msg1)
-    print(msg2)
-    send_telegram_text(msg1, label="夜盤N1五關1m審計")
-    send_telegram_text(msg2, label="M1_v2吊燈與集保無時差審計")
+    configs = [
+        # 1. 美股開盤 30m IB 緩衝突破 (Edgeful #6 / #2 改良：自動適配夏令21:30/冬令22:30，NY 12:00截止)
+        {
+            "name": "US1a｜美股開盤30m IB緩衝突破(雙向・高盈虧比2:1)",
+            "session": "us_night", "ib_mins": 30, "cutoff_after_ib": 120, "exit_m": 830,
+            "buf_ratio": 0.15, "sl_ratio": 0.50, "tp_ratio": 1.00, "side_mode": "both",
+        },
+        {
+            "name": "US1b｜美股開盤30m IB緩衝突破(順日線MA20趨勢)",
+            "session": "us_night", "ib_mins": 30, "cutoff_after_ib": 120, "exit_m": 830,
+            "buf_ratio": 0.15, "sl_ratio": 0.50, "tp_ratio": 1.00, "side_mode": "both", "trend_filter": True,
+        },
+        {
+            "name": "US1c｜美股開盤30m IB緩衝突破(純做多・防台指多頭漂移)",
+            "session": "us_night", "ib_mins": 30, "cutoff_after_ib": 120, "exit_m": 830,
+            "buf_ratio": 0.15, "sl_ratio": 0.50, "tp_ratio": 1.00, "side_mode": "long",
+        },
+        {
+            "name": "US1d｜美股開盤30m IB緩衝突破(2口分批停利0.5x/1.0x)",
+            "session": "us_night", "ib_mins": 30, "cutoff_after_ib": 120, "exit_m": 830,
+            "buf_ratio": 0.15, "sl_ratio": 0.60, "tp_ratio": 1.00, "side_mode": "both", "scale_out_tp1": 0.50,
+        },
+        # 2. 美股開盤 15m ORB 窄停損高盈虧比 (Edgeful #5 改良)
+        {
+            "name": "US2｜美股開盤15m ORB緩衝窄停損(雙向・2:1)",
+            "session": "us_night", "ib_mins": 15, "cutoff_after_ib": 105, "exit_m": 830,
+            "buf_ratio": 0.10, "sl_ratio": 0.40, "tp_ratio": 0.80, "side_mode": "both",
+        },
+        # 3. 歐盤/台指夜盤 15:00 開盤 30m IB 緩衝突破 (Edgeful #3/#4 倫敦盤改良，21:25美股前平倉)
+        {
+            "name": "EU1｜台指夜盤15:00開盤30m IB緩衝突破(21:25美股前平)",
+            "session": "eu_night", "ib_mins": 30, "cutoff_after_ib": 120, "exit_m": 385,
+            "buf_ratio": 0.15, "sl_ratio": 0.50, "tp_ratio": 1.00, "side_mode": "both",
+        },
+        # 4. 台指日盤 08:45 開盤 30m IB 緩衝突破 (09:15後突破、10:30截止、13:30平)
+        {
+            "name": "TW1a｜台指日盤08:45開盤30m IB緩衝突破(雙向・10:30截止)",
+            "session": "tw_day", "ib_mins": 30, "cutoff_after_ib": 75, "exit_m": 285,
+            "buf_ratio": 0.15, "sl_ratio": 0.50, "tp_ratio": 1.00, "side_mode": "both",
+        },
+        {
+            "name": "TW1b｜台指日盤08:45開盤30m IB緩衝突破(順MA20趨勢)",
+            "session": "tw_day", "ib_mins": 30, "cutoff_after_ib": 75, "exit_m": 285,
+            "buf_ratio": 0.15, "sl_ratio": 0.50, "tp_ratio": 1.00, "side_mode": "both", "trend_filter": True,
+        },
+    ]
+
+    lines = [
+        f"🔬 <b>【Edgeful 結構啟發：台指日/夜盤 IB 緩衝突破 ＋ 進場截止時間 1分K 5年無偷看實測】</b>（{today_str}）",
+        f"📦 樣本：日盤 <b>{len(day_sessions)}</b> 日｜夜盤 <b>{len(night_sessions)}</b> 晚（美股夏令21:30／冬令22:30自動校準・不依星期擬合）",
+        "━━━━━━━━━━━━━━━━━━",
+    ]
+
+    best_info, best_cfg = None, None
+    for cfg in configs:
+        trs = run_strategy_variant(day_ohlc, day_sessions, night_sessions, cfg)
+        txt, info = summarize_trades(cfg["name"], trs)
+        lines.append(txt)
+        if info is not None and info["n"] >= 40:
+            if best_info is None or info["pf6"] > best_info["pf6"]:
+                best_info, best_cfg = info, cfg
+
+    if best_info is not None and best_info["pf6"] >= 1.15:
+        lines.extend(run_5gates_audit_on_best(best_info, best_cfg, day_ohlc, day_sessions, night_sessions, rng))
+    else:
+        lines.extend([
+            "━━━━━━━━━━━━━━━━━━",
+            "⚖️ <b>五關審計判決</b>：全數變體 5 年 R-PF 皆未達 1.15 基本門檻，證實純價量 IB/ORB 緩衝突破在台指期（含 6 點摩擦）缺乏穩定 Alpha，無須納編。"
+        ])
+
+    out = "\n".join(lines)
+    print(out)
+    send_telegram_text(out, label="台指IB緩衝突破1m實測")
 
 
 if __name__ == "__main__":
