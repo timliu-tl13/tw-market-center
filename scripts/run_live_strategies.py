@@ -67,6 +67,27 @@ DEFAULT_STRATEGIES = [
 ]
 
 
+def load_hot_sectors_map(top_n=10, min_ret_pct=4.0):
+    """回傳強勢細產業名稱集合，供 S1/S2 防軋空警示使用"""
+    if not os.path.exists(DASHBOARD_DATA_PATH):
+        return set()
+    try:
+        with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
+            sectors = json.load(f).get("sectors", [])
+        ranked = sorted(
+            [s for s in sectors if s.get("n") and s.get("d") is not None],
+            key=lambda x: float(x.get("d", 0.0)),
+            reverse=True,
+        )
+        hot = {str(s["n"]).strip() for s in ranked[:top_n]}
+        for s in ranked:
+            if float(s.get("d", 0.0)) >= min_ret_pct:
+                hot.add(str(s["n"]).strip())
+        return hot
+    except Exception:
+        return set()
+        
+
 def load_active_strategy_config():
     items = DEFAULT_STRATEGIES
     if os.path.exists(REGISTRY_PATH):
