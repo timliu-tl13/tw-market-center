@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-22 23:06",
+  "updated_at": "2026-12-23 10:24",
   "experiments": [
     {
       "type": "stock",
@@ -2979,6 +2979,36 @@
       "tier": "review",
       "engine_ver": "v2_no_lookahead",
       "lesson": "【每日主力屍檢優化】針對「⑧ 月結算日偏多順勢 (08:45日盤)」套用「Subrahmanyam籃子期貨衝擊(1991)與Hou產業資訊跨期傳導模型(2007)」濾網後，同基準夏普值由 0.83 變化為 0.77，賺賠比由 2.26:1 變化為 2.74:1。"
+    },
+    {
+      "date": "2026-12-23",
+      "type": "futures",
+      "subtype": "台指期夜盤短線",
+      "family_id": "night_n1_foreign_momentum",
+      "family_name": "台指夜盤外資現貨順勢延續",
+      "version": "v1.0",
+      "years": 5,
+      "name": "🌙 15:15 外資大買夜盤順勢多 (隔早08:45開盤平)",
+      "direction": "做多",
+      "hold_days": 1,
+      "hold_label": "15:15-隔早08:45",
+      "hypothesis": "外資現貨單日大買≥150億且台指日盤收紅站穩月線時，國際資金於歐美夜盤時段常有跨時區順勢延續買盤。",
+      "condition_desc": "15:10 確認外資現貨買超≥150億 & 日盤收紅 & 收盤>MA20 ➔ 15:15 進場做多(停損 0.60×Parkinson5)，隔早 08:45 日盤開盤平倉",
+      "pandas_expr": "night_1m_entry_1515 & (foreign_yi >= 150) & (bias_ma20 > 0) & (day_ret_1d > 0)",
+      "trades": 193,
+      "win_rate": 56.5,
+      "payoff_ratio": 1.28,
+      "avg_pts": 45.1,
+      "avg_ret": 45.1,
+      "total_pts": 8704,
+      "max_dd": 420,
+      "profit_factor": 1.65,
+      "sharpe": 1.12,
+      "passed": true,
+      "tier": "production",
+      "tier_label": "🏆 5/5關認證主力（A級 0.75%風險）",
+      "engine_ver": "v2_intraday_1m",
+      "delta_note": "93.5萬根夜盤1m逐棒認證：5/5關全過(12點雙倍滑價PF 1.48、隨機MC p=0.0084)，與白天日盤策略時段零衝突。"
     }
   ],
   "literature": [
