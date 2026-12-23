@@ -122,13 +122,13 @@ def parse_tdcc_df(raw_df, code):
 
 
 def sync_m1_universe_sponsor_caches(start_5y, today_str):
-    """增量同步 M1 核心母體之 5 年融資融券、集保大戶、可轉債與 CBAS 快取"""
     if not os.path.exists(STOCK_CACHE_PATH):
         print(f"⚠️ 找不到 {STOCK_CACHE_PATH}，略過 M1 籌碼快取同步。")
         return pd.DataFrame()
 
-    base_df = pd.read_parquet(STOCK_CACHE_PATH, columns=["code"] if "code" in pd.read_parquet(STOCK_CACHE_PATH).columns else None)
-    id_c = "code" if "code" in base_df.columns else "stock_id"
+    full_cols = pd.read_parquet(STOCK_CACHE_PATH).columns
+    id_c = "code" if "code" in full_cols else "stock_id"
+    base_df = pd.read_parquet(STOCK_CACHE_PATH, columns=[id_c])
     codes = sorted(base_df[id_c].astype(str).str.strip().unique().tolist())
     codes_set = set(codes)
     os.makedirs("data", exist_ok=True)
@@ -164,7 +164,7 @@ def sync_m1_universe_sponsor_caches(start_5y, today_str):
         mdf = pd.concat(m_frames, ignore_index=True).drop_duplicates(["code", "date"], keep="last").sort_values(["code", "date"]).reset_index(drop=True)
         mdf.to_parquet(MARGIN_CACHE_PATH, index=False)
 
-    # 2. 集保大戶週頻增量同步（距上次快取未滿 4 日時直接跳過，0 API 消耗）
+    # 2. 集保大戶週頻增量同步
     old_t = pd.read_parquet(TDCC_CACHE_PATH) if os.path.exists(TDCC_CACHE_PATH) else pd.DataFrame()
     need_tdcc = True
     t_start = start_5y
@@ -288,7 +288,6 @@ def load_dashboard_name_and_v7():
 
 
 def run_full_market_cb_cbas_radar(info_df, today_str):
-    """掃描全市場 200+ 檔流通可轉債 (CB / CBAS) ＋ 集保 400 張大戶與融資換手私房雷達"""
     if info_df.empty:
         return
 
@@ -313,7 +312,6 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
             except Exception:
                 pass
 
-    # 補充櫃買中心公開 API 最新轉換價與名稱
     try:
         r_tp = _SESSION.get("https://www.tpex.org.tw/openapi/v1/bond_cb_daily_result", timeout=10)
         if r_tp.status_code == 200:
@@ -373,7 +371,6 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
     latest_d = cal_dates[-1]
     prev_20_dates = set(cal_dates[-21:-1]) if len(cal_dates) >= 6 else set(cal_dates[:-1])
 
-    # 篩出最新交易日有報價且價格介於 98~138 元之可轉債做 CBAS 與母股籌碼深掃
     today_cbs = all_cb_df[(all_cb_df["date"] == latest_d) & (all_cb_df["cb_close"] >= 98.0) & (all_cb_df["cb_close"] <= 138.0)].copy()
     cand_cb_ids = sorted(today_cbs["cb_id"].unique().tolist())
 
@@ -385,7 +382,6 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
         if not amt_c:
             return cid, 0.0, 0.0
         s = d.groupby(d["date"].astype(str).str.slice(0, 10))[amt_c].apply(lambda x: pd.to_numeric(x, errors="coerce").fillna(0.0).sum())
-        # 對齊全市場交易日補 0，確保 5 日累積與 60 日 Z-score 不因冷門跳日失真
         s_cal = s.reindex(cal_dates[-65:], fill_value=0.0)
         s5 = s_cal.rolling(5, min_periods=1).sum()
         cur_5d = float(s5.iloc[-1])
@@ -401,7 +397,6 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
             cid, amt5, z60 = f.result()
             cbas_map[cid] = (amt5, z60)
 
-    # 初篩有「CB 甜蜜區放量」或「CBAS 拆解異常」之標的
     shortlist = []
     by_cb = {cid: grp.sort_values("date") for cid, grp in all_cb_df[all_cb_df["cb_id"].isin(cand_cb_ids)].groupby("cb_id")}
     for cid, grp in by_cb.items():
@@ -489,11 +484,15 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
             prem_pct = round((item["cb_close"] - parity) / parity * 100.0, 1) if parity > 0 else None
 
         sname = name_map.get(uc) or re.sub(r"[一二三四五六七八九十\d]+.*$", "", item["cb_name"]).strip() or uc
-        has_chip_tailwind = (uinf["tdcc_chg2w"] >= 0.5) or (uinf["m_chg10d"] <= -4.0)
+
+        # 防呆升級：A 級共振嚴格要求 400 張大戶近 2 週未明顯減碼 (>= -0.2%)，避免資減但大戶同步出貨股混入
+        no_big_holder_dump = uinf["tdcc_chg2w"] >= -0.20
+        has_chip_tailwind = no_big_holder_dump and ((uinf["tdcc_chg2w"] >= 0.50) or (uinf["m_chg10d"] <= -4.0))
+
         score = (
             min(item["cb_vol_r20"], 8.0) * 1.2
             + max(0.0, item["cbas_z60"]) * 2.0
-            + max(0.0, uinf["tdcc_chg2w"]) * 2.5
+            + (uinf["tdcc_chg2w"] * 2.5 if uinf["tdcc_chg2w"] >= 0 else uinf["tdcc_chg2w"] * 1.2)
             + (1.5 if uinf["m_chg10d"] <= -4.0 else 0.0)
         )
 
@@ -534,7 +533,7 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
 
     lines = [
         f"💎 <b>【研究員私房雷達：全市場 CB/CBAS 鎖倉 ＆ 大戶吸籌榜】</b>（{latest_d}）",
-        f"🔎 掃描全市場 <b>{len(active_cbs)} 檔</b> 現役可轉債｜共振首選 <b>{len(tier_a)} 檔</b>｜點火觀察 <b>{len(tier_b)} 檔</b>",
+        f"🔎 掃描全市場 <b>{len(active_cbs)} 檔</b> 現役可轉債｜A級共振 <b>{len(tier_a)} 檔</b>｜B級觀察 <b>{len(tier_b)} 檔</b>",
         "━━━━━━━━━━━━━━━━━━",
     ]
 
@@ -542,7 +541,9 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
         prem_s = f"｜溢價 {r['conv_premium_pct']:+.1f}%" if r["conv_premium_pct"] is not None else ""
         cbas_s = f"｜CBAS Z <b>{r['cbas_z60']:+.1f}σ</b>" if r["cbas_z60"] >= 1.5 else ""
         chip_tags = []
-        if r["tdcc_big400_chg2w"] != 0:
+        if r["tdcc_big400_chg2w"] < -0.5:
+            chip_tags.append(f"⚠️400張大戶2週 {r['tdcc_big400_chg2w']:+.2f}%")
+        elif r["tdcc_big400_chg2w"] != 0:
             chip_tags.append(f"400張大戶2週 {r['tdcc_big400_chg2w']:+.2f}%")
         if r["margin_chg_10d_pct"] != 0:
             chip_tags.append(f"10日資 {r['margin_chg_10d_pct']:+.1f}%")
@@ -553,11 +554,11 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
         )
 
     if tier_a:
-        lines.append("🔥 <b>[A級] CB/CBAS 點火 ＋ 集保大戶吸籌／資減共振（歷史盲測 OOS PF 1.6~2.0）：</b>")
+        lines.append("🔥 <b>[A級] CB/CBAS 點火 ＋ 大戶吸籌／資減共振（已過濾大戶減碼股）：</b>")
         for i, r in enumerate(tier_a[:5], 1):
             lines.append(_fmt_cb_row(i, r, "🔥"))
     else:
-        lines.append("• 今日無同時滿足『CB/CBAS 甜蜜區爆量 ＋ 大戶吸籌/資減』之 A 級共振標的")
+        lines.append("• 今日無同時滿足『CB/CBAS 甜蜜區爆量 ＋ 大戶未減碼共振』之 A 級標的")
 
     if tier_b:
         lines.append("⚡ <b>[B級] CB 甜蜜區爆量 ／ CBAS 拆解異常觀察：</b>")
