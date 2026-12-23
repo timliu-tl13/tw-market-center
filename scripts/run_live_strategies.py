@@ -86,7 +86,7 @@ def load_hot_sectors_map(top_n=10, min_ret_pct=4.0):
         return hot
     except Exception:
         return set()
-        
+
 
 def load_active_strategy_config():
     items = DEFAULT_STRATEGIES
@@ -440,7 +440,6 @@ def settle_n1_night_session(ledger, tx, latest_date, strat_cfg):
     if not is_hit:
         return settled_msgs
 
-    # 計算決策日 d_prev 13:45 已知之 Parkinson5
     hist_to_prev = tx_sub.iloc[:-1]
     park5 = None
     if calc_parkinson_range_pts is not None and len(hist_to_prev) >= 5:
@@ -469,7 +468,6 @@ def settle_n1_night_session(ledger, tx, latest_date, strat_cfg):
                 sub_m[c] = pd.to_numeric(sub_m[c], errors="coerce")
             sub_m = sub_m[sub_m["close"] > 0].sort_values(["date", "t5"])
 
-            # 根據日曆日時間戳擷取 d_prev 15:15 ~ latest_date 05:00 之夜盤 1m 路徑
             aft = sub_m[(sub_m["date"] == d_prev) & (sub_m["t5"] >= "15:15")]
             morn = sub_m[(sub_m["date"] > d_prev) & (sub_m["date"] <= latest_date) & (sub_m["t5"] <= "05:00")]
             path = pd.concat([aft, morn], ignore_index=True)
@@ -790,12 +788,14 @@ def run_live_strategies():
 
     ledger = load_ledger()
     name_map = get_stock_name_map()
+    hot_sectors = load_hot_sectors_map()
     market_temp, target_exp_pct, temp_cmd_txt = get_today_temperature()
 
     dash_chip_date, s1_dash_candidates, s2_watch_cnt = extract_s1_and_s2_pool_from_dashboard()
     t20_payload = load_t20_forward_payload()
     t20_top5 = (t20_payload or {}).get("top5", [])
     t20_shield_alert = bool((t20_payload or {}).get("defensive_shield_alert", False))
+    m1_shield_active = bool(t20_shield_alert or (market_temp is not None and market_temp < 45))
 
     target_codes = []
     for p in ledger["open_positions"]:
@@ -1025,7 +1025,7 @@ def run_live_strategies():
 
     # 1. M1 AI 自動選股波段多單
     m1_queued_count = 0
-    if "M1" in strat_cfg and t20_top5 and (not t20_shield_alert) and (market_temp is None or market_temp >= 45):
+    if "M1" in strat_cfg and t20_top5 and (not m1_shield_active):
         v7_bs_map = load_dashboard_v7_bs_map()
         stop_map = _build_m1_cooldown_map(ledger)
         occupied_m1 = active_m1_codes | {str(x["code"]).strip() for x in ledger["pending_signals"] if x.get("strat_id") == "M1"}
@@ -1060,7 +1060,7 @@ def run_live_strategies():
             cur_m1_slots += 1
             m1_queued_count += 1
 
-    # 2. S1 打黑K v5.0
+    # 2. S1 打黑K v5.0（整合 107 細產業強勢族群防軋空警示與順位降權）
     if "S1" in strat_cfg and s1_dash_candidates and (not dash_chip_date or dash_chip_date == latest_date):
         for idx_s1, s in enumerate(s1_dash_candidates):
             c = str(s.get("c", "")).strip()
@@ -1070,13 +1070,17 @@ def run_live_strategies():
             eff_s1_alloc, risk_tags = evaluate_stock_risk_tags(r_row, 100_000)
             bs_val = int(s.get("bs", 1) or 1)
             vr_val = float(s.get("vr1") if s.get("vr1") is not None else (s.get("vr5", 1.0) or 1.0))
+            sec_name = str(s.get("sec") or s.get("sector") or "").strip()
+            is_hot_sector = bool(sec_name and sec_name in hot_sectors)
+            sector_warn = f"｜🛡️強勢族群({sec_name})防軋空" if is_hot_sector else ""
+            s1_prio = float(strat_cfg["S1"].get("priority", 0.95)) - idx_s1 * 0.0001 - (0.05 if is_hot_sector else 0.0)
             raw_candidates.append({
                 "strat_id": "S1", "strat_name": strat_cfg["S1"]["name"],
-                "priority": float(strat_cfg["S1"].get("priority", 0.95)) - idx_s1 * 0.0001,
+                "priority": s1_prio,
                 "asset": "stock", "code": c, "name": s.get("n", c),
                 "direction": "放空", "hold_days": 1, "stop_pct": -4.0, "alloc_ntd": eff_s1_alloc,
                 "signal_date": latest_date, "signal_close": float(s.get("p", 0) or (r_row.get("close", 0) if r_row else 0)),
-                "note": f"B級({eff_s1_alloc/10000:.1f}萬｜惡化{bs_val}分/量比{vr_val:.2f}x)｜{risk_tags}"
+                "note": f"B級({eff_s1_alloc/10000:.1f}萬｜惡化{bs_val}分/量比{vr_val:.2f}x)｜{risk_tags}{sector_warn}"
             })
 
     # 3. S7 & S8 日線台指
@@ -1168,7 +1172,7 @@ def run_live_strategies():
     intraday_ready_lines.extend([
         f"• <b>[09:15 S1/S2 B級]</b> S1 <b>{len(s1_dash_candidates)}檔</b>｜S2 <b>{s2_watch_cnt}檔</b>",
         f"• <b>[09:30 I6 A {i6_risk_p*100:.2f}%]</b> Parkinson5={day_park5:.0f}點 ➔ <b>{i6_lots}口微台</b> (SL {i6_sl:.0f}/TP {round(i6_sl*1.5):.0f})",
-        f"• <b>[M1 波段5槽×10萬]</b> 持有 <b>{len(active_m1_codes)}/{M1_MAX_SLOTS}槽</b>｜{'🛡️護盾減倉暫停開新倉' if t20_shield_alert else '🟢可依序補槽'}"
+        f"• <b>[M1 波段5槽×10萬]</b> 持有 <b>{len(active_m1_codes)}/{M1_MAX_SLOTS}槽</b>｜{'🛡️護盾減倉暫停開新倉' if m1_shield_active else '🟢可依序補槽'}"
     ])
 
     is_monday = (now_tw.weekday() == 0)
