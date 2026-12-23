@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       force_retrain:
-        description: "強制重算因子並重訓模型 (true/false)"
+        description: "強制去共線性重算 54 因子並重訓 M1 v2.0 模型 (true/false)"
         required: false
         default: "false"
   schedule:
-    - cron: "0 15 * * 1-5"  # 週一至週五 23:00 台灣時間 (UTC 15:00)，避開 21:30 與 22:30
+    # 台灣時間 22:48 執行 (UTC 14:48)，接在 22:17 Alpha Lab 更新完 stock_5y_cache 之後
+    - cron: "48 14 * * 1-5"
 
 permissions:
   contents: write
@@ -28,16 +29,28 @@ jobs:
       - name: Install dependencies
         run: pip install pandas numpy pyarrow scipy requests lightgbm scikit-learn
 
-      - name: Run T+20 Daily Top 5 Tracker
+      - name: Sync Sponsor Chips & Run Market-Wide CB/CBAS Radar
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: python -u scripts/sync_sponsor_chips_and_cb_radar.py
+
+      - name: Run M1 v2.0 (T+20 Sponsor-Enhanced Dual-Engine Tracker)
         env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           FORCE_RETRAIN: ${{ inputs.force_retrain == 'true' && '1' || '0' }}
-        run: python scripts/run_t20_forward_lgb.py
+        run: python -u scripts/run_t20_forward_lgb.py
 
-      - name: Commit updated model & daily Top 5 logs
+      - name: Commit Sponsor caches, CB radar & M1 v2.0 models
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/t20_daily_top5_log.csv data/stock_t20_lgb_model.txt data/stock_t20_lgb_meta.json public/t20_forward_latest.json
-          git diff --staged --quiet || (git commit -m "chore: update T+20 daily Top 5 picks" && git pull --rebase origin main && git push origin main)
+          git add data/chip_margin_5y.parquet data/chip_tdcc_5y.parquet data/chip_cb_5y.parquet data/chip_cbas_5y.parquet public/cb_sponsor_radar.json data/t20_daily_top5_log.csv data/stock_t20_lgb_model.txt data/stock_t20_lgb_reg_model.txt data/stock_t20_lgb_meta.json public/t20_forward_latest.json 2>/dev/null || true
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update Sponsor chip caches, CB radar & M1 v2.0 Top 5"
+            git pull --rebase --autostash origin main
+            git push origin main
+          fi
