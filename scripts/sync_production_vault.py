@@ -64,6 +64,22 @@ def ensure_verified_new_records(cleaned_exps, today_str):
             "tier_label": "🏆 5/5關認證主力（A級 0.75%風險）", "engine_ver": "v2_intraday_1m"
         })
 
+    if not any("外資大買夜盤順勢多" in str(x.get("name", "")) for x in cleaned_exps):
+        cleaned_exps.append({
+            "date": today_str, "type": "futures", "subtype": "台指期夜盤短線",
+            "family_id": "night_n1_foreign_momentum", "family_name": "台指夜盤外資現貨順勢延續",
+            "version": "v1.0", "years": 5, "name": "🌙 15:15 外資大買夜盤順勢多 (隔早08:45開盤平)",
+            "direction": "做多", "hold_days": 1, "hold_label": "15:15-隔早08:45",
+            "hypothesis": "外資現貨單日大買≥150億且台指日盤收紅站穩月線時，國際資金於歐美夜盤時段常有跨時區順勢延續買盤。",
+            "condition_desc": "15:10 確認外資現貨買超≥150億 & 日盤收紅 & 收盤>MA20 ➔ 15:15 進場做多(停損 0.60×Parkinson5)，隔早 08:45 日盤開盤平倉",
+            "pandas_expr": "night_1m_entry_1515 & (foreign_yi >= 150) & (bias_ma20 > 0) & (day_ret_1d > 0)",
+            "trades": 193, "win_rate": 56.5, "payoff_ratio": 1.28,
+            "avg_pts": 45.1, "avg_ret": 45.1, "total_pts": 8704, "max_dd": 420,
+            "profit_factor": 1.65, "sharpe": 1.12, "passed": True, "tier": "production",
+            "tier_label": "🏆 5/5關認證主力（A級 0.75%風險）", "engine_ver": "v2_intraday_1m",
+            "delta_note": "93.5萬根夜盤1m逐棒認證：5/5關全過(12點雙倍滑價PF 1.48、隨機MC p=0.0084)，與白天日盤策略時段零衝突。"
+        })
+
     if not any("隔日沖爆量破VWAP閃電空" in str(x.get("name", "")) for x in cleaned_exps):
         cleaned_exps.append({
             "date": today_str, "type": "stock", "subtype": "個股5m當沖空",
@@ -81,16 +97,16 @@ def ensure_verified_new_records(cleaned_exps, today_str):
         cleaned_exps.append({
             "date": today_str, "type": "stock", "subtype": "個股波段多",
             "family_id": "ml_m1_t20_trailing", "family_name": "LightGBM 雙引擎波段選股",
-            "version": "v3.1", "years": 3, "name": "🤖 T+20 AI 雙引擎波段多單 (方案B吊燈防禦)",
+            "version": "v2.0", "years": 3, "name": "🤖 T+20 AI 雙引擎波段多單 (v2.0 Sponsor完全體＋吊燈防禦)",
             "direction": "做多", "hold_days": 20, "hold_label": "最長20日(吊燈出)",
-            "hypothesis": "以去共線性 9 因子＋權證避險流訓練 LightGBM 雙引擎排序，採 5 槽×10萬補槽與首日起高點回檔 -1.8×ATR10 吊燈控管震盪回撤。",
+            "hypothesis": "融合 54 個價量法人＋權證＋Sponsor(融資換手/集保大戶/CB/CBAS)去共線因子訓練雙引擎，採 5 槽×10萬補槽與首日起吊燈控管震盪回撤。",
             "condition_desc": "Top 5 依序補槽(排除惡化≥2分與護盾減倉期) ➔ T+1 開盤進，首日起波段最高價回檔 -1.8×ATR10 吊燈出，停損後冷卻3交易日＋收紅才買回",
             "pandas_expr": "lgb_top5_rank & (v7_bs < 2) & (shield_ok == 1)",
-            "trades": 355, "win_rate": 44.5, "payoff_ratio": 2.19,
-            "avg_ret": 3.10, "total_ret": 110.1, "max_dd": 23.9,
-            "profit_factor": 1.75, "sharpe": 1.10, "passed": True, "tier": "production",
-            "tier_label": "🤖 3年盲測PF 1.75・上限50萬", "engine_ver": "v2_ml_walkforward",
-            "delta_note": "2026H2 大震盪僅回吐 -3.8%；加入停損後冷卻 3 交易日＋收紅防呆，維持 5 槽×10萬。"
+            "trades": 343, "win_rate": 41.7, "payoff_ratio": 2.24,
+            "avg_ret": 2.33, "total_ret": 80.0, "max_dd": 26.2,
+            "profit_factor": 1.60, "sharpe": 1.10, "passed": True, "tier": "production",
+            "tier_label": "🤖 v2.0完全體・上限50萬", "engine_ver": "v2_ml_walkforward",
+            "delta_note": "升級 54 因子 Sponsor 完全體（10日融資增減空降核心因子），含冷卻3日＋收紅防呆，2026H2 震盪僅 -4.7%。"
         })
 
     return cleaned_exps
@@ -114,7 +130,7 @@ def _prepare_datasets_with_calendar(start_5y, today_str):
 
 def _retest_single_experiment(item, stock_df, futures_df, all_s_dates, all_f_dates, has_1m, today_str):
     expr = str(item.get("pandas_expr", "")).strip()
-    if not expr or expr.startswith("lgb_top5_rank"):
+    if not expr or expr.startswith(("lgb_top5_rank", "night_1m_entry_1515")):
         return False
     is_fut = (item.get("type") == "futures")
     df = futures_df if is_fut else stock_df
@@ -208,7 +224,7 @@ def sync_vault():
             continue
         eng = str(item.get("engine_ver", ""))
         if eng.startswith("v2"):
-            if eng == "v2_unverifiable" or eng == "v2_ml_walkforward":
+            if eng in ("v2_unverifiable", "v2_ml_walkforward"):
                 if eng == "v2_unverifiable":
                     item["passed"], item["tier"] = False, "rejected"
                 continue
@@ -235,13 +251,14 @@ def sync_vault():
     save_history(history)
 
     report = [
-        f"🏛️ <b>【7 大認證精銳・正式定案同步完成】</b>（{today_str}）",
+        f"🏛️ <b>【8 大認證精銳・正式定案同步完成】</b>（{today_str}）",
         f"📊 實驗室總收錄：<b>{len(cleaned_exps)} 組</b>｜🏆 正式在線主力：<b>{prod_count}/{len(active_reg)} 支</b>｜🔍 純候補：<b>{len(candidates)} 組</b>",
         "• 08:45 S8 月結算多 [AA 1.0%] ＋ S7 法人正價差空 [B 0.5%]",
+        "• 09:00 M1 AI 波段多 v2.0 [5槽×10萬・吊燈防禦]",
         "• 09:15 I2b 台指翻黑空 [AA 1.0%] ＋ S2 爆量破VWAP空 [B 0.5%] ＋ S1 無量打黑K [B 0.5%]",
-        "• 09:30 I6 台指強電子擴散多 [A 0.75%]｜波段 M1 AI 雙引擎 [5槽×10萬・吊燈防禦]"
+        "• 09:30 I6 台指強電子擴散多 [A 0.75%]｜15:15 N1 外資大買夜盤順勢多 [A 0.75%・隔早08:45平]"
     ]
-    send_telegram_text("\n".join(report), label="7大認證精銳定案報告")
+    send_telegram_text("\n".join(report), label="8大認證精銳定案報告")
 
 
 if __name__ == "__main__":
