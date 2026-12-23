@@ -11,6 +11,11 @@ warnings.filterwarnings("ignore")
 
 CACHE_PATH = "data/stock_5y_cache.parquet"
 DEALER_HEDGE_PATH = "data/dealer_hedging_5y.parquet"
+MARGIN_CACHE_PATH = "data/chip_margin_5y.parquet"
+TDCC_CACHE_PATH = "data/chip_tdcc_5y.parquet"
+CB_CACHE_PATH = "data/chip_cb_5y.parquet"
+CBAS_CACHE_PATH = "data/chip_cbas_5y.parquet"
+
 DASHBOARD_DATA_PATH = "public/market_dashboard_data.json"
 REGIME_PATH = "public/market_regime_backtest.json"
 
@@ -20,14 +25,15 @@ META_SAVE_PATH = "data/stock_t20_lgb_meta.json"
 DAILY_LOG_PATH = "data/t20_daily_top5_log.csv"
 OUT_JSON_PATH = "public/t20_forward_latest.json"
 
+MODEL_VERSION = "m1_v2_sponsor"
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 FORCE_RETRAIN = os.environ.get("FORCE_RETRAIN", "0").strip() == "1"
 
-HORIZON = 20               # T+20 波段（約 1 個月）
-TOP_N_FACTORS = 9          # 去共線性後挑選 |ICIR| 前 9 名因子
-MAX_FACTOR_CORR = 0.72     # 橫斷面秩相關上限（避免同質雙胞胎因子重複佔位）
-TOP_K = 5                  # 每日推薦 Top 5 檔
+HORIZON = 20
+TOP_N_FACTORS = 9
+MAX_FACTOR_CORR = 0.72
+TOP_K = 5
 
 LGB_CLS_PARAMS = {
     "objective": "binary",
@@ -82,7 +88,7 @@ def send_tg(msg):
         requests.post(
             url,
             json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True},
-            timeout=20
+            timeout=20,
         )
     except Exception as e:
         print(f"⚠️ Telegram 發送異常: {e}")
@@ -92,6 +98,21 @@ def time_decay_weights(dates_series, ref_date_str, half_life_days=365.0, floor_w
     ref_dt = pd.to_datetime(ref_date_str)
     days_ago = (ref_dt - pd.to_datetime(dates_series)).dt.days.clip(lower=0).to_numpy(float)
     return floor_w + (1.0 - floor_w) * np.exp(-np.log(2.0) * days_ago / half_life_days)
+
+
+def rolling_corr_by_group(df, group_col, x_col, y_col, win):
+    x = df[x_col].to_numpy(float)
+    y = df[y_col].to_numpy(float)
+    tmp = pd.DataFrame({"g": df[group_col].values, "x": x, "y": y, "xy": x * y, "x2": x * x, "y2": y * y}, index=df.index)
+    grp = tmp.groupby("g", group_keys=False)
+    mx = grp["x"].transform(lambda s: s.rolling(win, min_periods=win // 2).mean())
+    my = grp["y"].transform(lambda s: s.rolling(win, min_periods=win // 2).mean())
+    mxy = grp["xy"].transform(lambda s: s.rolling(win, min_periods=win // 2).mean())
+    mx2 = grp["x2"].transform(lambda s: s.rolling(win, min_periods=win // 2).mean())
+    my2 = grp["y2"].transform(lambda s: s.rolling(win, min_periods=win // 2).mean())
+    cov = mxy - mx * my
+    denom = np.sqrt((mx2 - mx * mx).clip(lower=0.0) * (my2 - my * my).clip(lower=0.0))
+    return np.where(denom > 1e-12, cov / denom, 0.0)
 
 
 def load_name_and_regime_context():
@@ -125,13 +146,41 @@ def load_name_and_regime_context():
 
 
 def build_candidate_factors(df):
-    """39 個價量法人因子 ＋ 自營商權證避險流 3 因子 ＋ 大盤廣度 2 因子"""
-    if os.path.exists(DEALER_HEDGE_PATH):
+    """54 個零偷看候選因子：價量微結構 ＋ 外資投信 ＋ 權證避險 ＋ Sponsor(融資換手/集保大戶/CB/CBAS)"""
+    for p_path, cols in [
+        (DEALER_HEDGE_PATH, ["code", "date", "dh_lots"]),
+        (MARGIN_CACHE_PATH, ["code", "date", "margin_bal", "short_bal"]),
+        (CB_CACHE_PATH, ["code", "date", "cb_close", "cb_vol"]),
+        (CBAS_CACHE_PATH, ["code", "date", "cbas_amt"]),
+    ]:
+        if os.path.exists(p_path):
+            try:
+                sub = pd.read_parquet(p_path)
+                sub["code"] = sub["code"].astype(str).str.strip()
+                sub["date"] = sub["date"].astype(str).str.slice(0, 10)
+                keep_c = [c for c in cols if c in sub.columns]
+                df = df.merge(sub[keep_c].drop_duplicates(["code", "date"]), on=["code", "date"], how="left")
+            except Exception:
+                pass
+
+    # 集保大戶週五結算 -> 平移 +1 日至週六生效（週五晚間不偷看當週集保，週一晚間起引用新集保）
+    if os.path.exists(TDCC_CACHE_PATH):
         try:
-            dh = pd.read_parquet(DEALER_HEDGE_PATH)
-            dh["code"] = dh["code"].astype(str).str.strip()
-            dh["date"] = dh["date"].astype(str).str.slice(0, 10)
-            df = df.merge(dh[["code", "date", "dh_lots"]].drop_duplicates(["code", "date"]), on=["code", "date"], how="left")
+            tdf = pd.read_parquet(TDCC_CACHE_PATH)
+            tdf["code"] = tdf["code"].astype(str).str.strip()
+            tdf["date"] = tdf["date"].astype(str).str.slice(0, 10)
+            tdf = tdf.sort_values(["code", "date"]).drop_duplicates(["code", "date"]).reset_index(drop=True)
+            gt = tdf.groupby("code", group_keys=False)
+            tdf["tdcc_big_chg1w"] = gt["tdcc_big400_pct"].diff(1)
+            tdf["tdcc_big_chg2w"] = gt["tdcc_big400_pct"].diff(2)
+            tdf["tdcc_holder_chg2w_pct"] = (tdf["tdcc_holders"] - gt["tdcc_holders"].shift(2)) / gt["tdcc_holders"].shift(2).replace(0, np.nan) * 100.0
+            tdf["_eff_dt"] = pd.to_datetime(tdf["date"]) + pd.Timedelta(days=1)
+            df["_dt"] = pd.to_datetime(df["date"])
+            df = pd.merge_asof(
+                df.sort_values("_dt"),
+                tdf[["code", "_eff_dt", "tdcc_big400_pct", "tdcc_big_chg1w", "tdcc_big_chg2w", "tdcc_holder_chg2w_pct"]].sort_values("_eff_dt"),
+                left_on="_dt", right_on="_eff_dt", by="code", direction="backward",
+            ).drop(columns=["_dt", "_eff_dt"])
         except Exception:
             pass
 
@@ -141,15 +190,16 @@ def build_candidate_factors(df):
     df["prev_close"] = g["close"].shift(1)
     df["ret_1d"] = (df["close"] - df["prev_close"]) / df["prev_close"].replace(0, np.nan)
     df["range_pct"] = (df["max"] - df["min"]) / df["prev_close"].replace(0, np.nan)
-    df["atr10_pct"] = g["range_pct"].transform(lambda s: s.rolling(10).mean()) * 100.0
+    df["atr10_pct"] = g["range_pct"].transform(lambda s: s.rolling(10, min_periods=5).mean()) * 100.0
     df["dollar_vol"] = df["close"] * df["vol_lots"]
     df["up_vol"] = np.where(df["ret_1d"] > 0, df["vol_lots"], 0.0)
     df["dn_vol"] = np.where(df["ret_1d"] < 0, df["vol_lots"], 0.0)
     df["overnight_ret"] = (df["open"] - df["prev_close"]) / df["prev_close"].replace(0, np.nan)
     df["intraday_ret"] = (df["close"] - df["open"]) / df["open"].replace(0, np.nan)
-    df["body_ratio"] = (df["close"] - df["open"]).abs() / (df["max"] - df["min"]).replace(0, np.nan)
-    df["upper_sh"] = (df["max"] - df[["open", "close"]].max(axis=1)) / (df["max"] - df["min"]).replace(0, np.nan)
-    df["lower_sh"] = (df[["open", "close"]].min(axis=1) - df["min"]) / (df["max"] - df["min"]).replace(0, np.nan)
+    hl_span = (df["max"] - df["min"]).replace(0, np.nan)
+    df["body_ratio"] = (df["close"] - df["open"]).abs() / hl_span
+    df["upper_sh"] = (df["max"] - df[["open", "close"]].max(axis=1)) / hl_span
+    df["lower_sh"] = (df[["open", "close"]].min(axis=1) - df["min"]) / hl_span
     df["sh_asym"] = df["lower_sh"] - df["upper_sh"]
 
     factors = []
@@ -176,8 +226,8 @@ def build_candidate_factors(df):
     factors.extend(["vol_compress_5_20", "vol_compress_10_60"])
 
     for w in (10, 20):
-        df[f"pv_corr_{w}d"] = g.apply(lambda x: x["close"].rolling(w).corr(x["vol_lots"])).reset_index(level=0, drop=True)
-        df[f"rv_corr_{w}d"] = g.apply(lambda x: x["ret_1d"].rolling(w).corr(x["vol_lots"])).reset_index(level=0, drop=True)
+        df[f"pv_corr_{w}d"] = rolling_corr_by_group(df, "code", "close", "vol_lots", w)
+        df[f"rv_corr_{w}d"] = rolling_corr_by_group(df, "code", "ret_1d", "vol_lots", w)
         factors.extend([f"pv_corr_{w}d", f"rv_corr_{w}d"])
 
     for w in (10, 20):
@@ -186,7 +236,8 @@ def build_candidate_factors(df):
         df[f"up_dn_vol_ratio_{w}d"] = u_sum / d_sum
         factors.append(f"up_dn_vol_ratio_{w}d")
 
-    df["amihud_20d"] = g.apply(lambda x: (x["ret_1d"].abs() / x["dollar_vol"].replace(0, np.nan)).rolling(20).mean()).reset_index(level=0, drop=True)
+    df["_illiq"] = df["ret_1d"].abs() / df["dollar_vol"].replace(0, np.nan)
+    df["amihud_20d"] = g["_illiq"].transform(lambda s: s.rolling(20, min_periods=10).mean())
     vol_mean20 = g["vol_lots"].transform(lambda s: s.rolling(20).mean()).replace(0, np.nan)
     vol_std20 = g["vol_lots"].transform(lambda s: s.rolling(20).std())
     df["vol_cv_20d"] = vol_std20 / vol_mean20
@@ -222,7 +273,7 @@ def build_candidate_factors(df):
         df["both_inst_20d"] = df["t_20d_ratio"] + df["f_20d_ratio"]
         factors.extend(["trust_minus_foreign_20d", "both_inst_20d"])
 
-    if "dh_lots" in df.columns and df["dh_lots"].notna().sum() > 1000:
+    if "dh_lots" in df.columns and df["dh_lots"].notna().sum() > 500:
         df["dh_lots"] = df["dh_lots"].apply(sfloat)
         df["dh_5d_ratio"] = g["dh_lots"].transform(lambda s: s.rolling(5).sum()) / vol_mean20
         df["dh_20d_ratio"] = g["dh_lots"].transform(lambda s: s.rolling(20).sum()) / vol_mean20
@@ -231,14 +282,44 @@ def build_candidate_factors(df):
         ).fillna(0.0)
         factors.extend(["dh_5d_ratio", "dh_20d_ratio", "dh_z60"])
 
+    # Sponsor 籌碼因子群（無發債或初期空值統一填 0.0，確保全母體皆可參與推論不漏股）
+    if "margin_bal" in df.columns and df["margin_bal"].notna().sum() > 500:
+        df["margin_bal"] = g["margin_bal"].ffill().fillna(0.0)
+        df["short_bal"] = g["short_bal"].ffill().fillna(0.0)
+        m5 = g["margin_bal"].shift(5)
+        m10 = g["margin_bal"].shift(10)
+        df["m_chg_5d_pct"] = np.where(m5 >= 200, (df["margin_bal"] - m5) / m5 * 100.0, 0.0)
+        df["m_chg_10d_pct"] = np.where(m10 >= 200, (df["margin_bal"] - m10) / m10 * 100.0, 0.0)
+        df["sr_ratio_pct"] = np.where(df["margin_bal"] >= 200, df["short_bal"] / df["margin_bal"] * 100.0, 0.0)
+        factors.extend(["m_chg_5d_pct", "m_chg_10d_pct", "sr_ratio_pct"])
+
+    for td_col in ("tdcc_big400_pct", "tdcc_big_chg1w", "tdcc_big_chg2w", "tdcc_holder_chg2w_pct"):
+        if td_col in df.columns and df[td_col].notna().sum() > 500:
+            df[td_col] = pd.to_numeric(df[td_col], errors="coerce").replace([np.inf, -np.inf], np.nan).fillna(0.0)
+            factors.append(td_col)
+
+    if "cb_close" in df.columns and df["cb_close"].notna().sum() > 100:
+        df["cb_vol_c"] = pd.to_numeric(df["cb_vol"], errors="coerce").fillna(0.0)
+        cb_vm20 = g["cb_vol_c"].transform(lambda s: s.shift(1).rolling(20, min_periods=5).mean()).clip(lower=5.0)
+        df["cb_vol_r20"] = (df["cb_vol_c"] / cb_vm20).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        df["cb_sweet_vol"] = np.where((df["cb_close"] >= 101.0) & (df["cb_close"] <= 128.0), np.clip(df["cb_vol_r20"], 0.0, 10.0), 0.0)
+        factors.extend(["cb_vol_r20", "cb_sweet_vol"])
+
+    if "cbas_amt" in df.columns and df["cbas_amt"].notna().sum() > 100:
+        df["cbas_amt_c"] = pd.to_numeric(df["cbas_amt"], errors="coerce").fillna(0.0)
+        df["cbas_5d"] = g["cbas_amt_c"].transform(lambda s: s.rolling(5, min_periods=1).sum())
+        df["cbas_z60"] = g["cbas_5d"].transform(
+            lambda s: (s - s.rolling(60, min_periods=15).mean()) / s.rolling(60, min_periods=15).std().replace(0, np.nan)
+        ).replace([np.inf, -np.inf], np.nan).fillna(0.0)
+        factors.append("cbas_z60")
+
     mkt_ctx = df.groupby("date", as_index=False).agg(
         mkt_bias20=("bias_ma20", "mean"),
-        mkt_above60=("bias_ma60", lambda s: float((s > 0).mean()))
+        mkt_above60=("bias_ma60", lambda s: float((s > 0).mean())),
     )
     df = df.merge(mkt_ctx, on="date", how="left")
     factors.extend(["mkt_bias20", "mkt_above60"])
 
-    # 真實 T+1 開盤進場 -> T+20 收盤出場淨報酬（扣 0.25% 交易成本）
     en_open = g["open"].shift(-1)
     df["fwd_ret_20d"] = ((g["close"].shift(-HORIZON) - en_open) / en_open.replace(0, np.nan)) * 100.0 - 0.25
     med = df.groupby("date")["fwd_ret_20d"].transform("median")
@@ -261,7 +342,7 @@ def select_top_factors(train_df, factors, max_corr=MAX_FACTOR_CORR):
             .apply(lambda x: x[f].corr(x["fwd_ret_20d"], method="spearman"))
             .dropna()
         )
-        if len(daily_ic) < 80:
+        if len(daily_ic) < 60:
             continue
         mean_ic = float(daily_ic.mean())
         std_ic = float(daily_ic.std(ddof=1))
@@ -303,6 +384,8 @@ def should_retrain(latest_date):
     try:
         with open(META_SAVE_PATH, "r", encoding="utf-8") as f:
             meta = json.load(f)
+        if meta.get("model_version") != MODEL_VERSION:
+            return True
         return latest_date[:7] > str(meta.get("retrain_month", ""))
     except Exception:
         return True
@@ -322,7 +405,7 @@ def count_streak(log_df, code, cur_date):
 
 def main():
     now_tw = datetime.utcnow() + timedelta(hours=8)
-    print(f"🚀 啟動【T+20 雙引擎(相對勝率+絕對報酬護盾) Top 5 選股】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"🚀 啟動【M1 v2.0 (T+20 Sponsor 籌碼完全體) Top 5 選股】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     if not os.path.exists(CACHE_PATH):
         raise FileNotFoundError(f"找不到 {CACHE_PATH}")
@@ -344,21 +427,19 @@ def main():
 
     retrained = should_retrain(latest_date)
     if retrained:
-        print(f"🔄 觸發雙引擎重訓（最新資料日 {latest_date}）...")
+        print(f"🔄 觸發 M1 v2.0 Sponsor 完全體重訓（最新資料日 {latest_date}，候選池 {len(all_factors)} 因子）...")
         train_pool = df[df["fwd_ret_20d"].notna()].copy()
+        for f in all_factors:
+            train_pool[f] = train_pool[f].replace([np.inf, -np.inf], np.nan)
         picked_df = select_top_factors(train_pool, all_factors, max_corr=MAX_FACTOR_CORR)
         active_factors = picked_df["factor"].tolist()
 
-        for f in active_factors:
-            train_pool[f] = train_pool[f].replace([np.inf, -np.inf], np.nan)
         tr = train_pool.dropna(subset=active_factors + ["target_win_20d", "fwd_ret_20d"]).copy()
         sw = time_decay_weights(tr["date"], latest_date, half_life_days=365.0, floor_w=0.30)
 
-        # 引擎 1：橫斷面相對勝率分類器（3年盲測 +220.6% / MDD -23.9% 主力排序）
         cls_model = lgb.LGBMClassifier(**LGB_CLS_PARAMS)
         cls_model.fit(tr[active_factors], tr["target_win_20d"].astype(int))
 
-        # 引擎 2：Huber 絕對淨報酬迴歸器（3年盲測單筆均賺 +8.37% / PF 2.48 共振與空頭減倉剎車）
         reg_model = lgb.LGBMRegressor(**LGB_REG_PARAMS)
         reg_model.fit(tr[active_factors], np.clip(tr["fwd_ret_20d"].to_numpy(float), -15.0, 25.0), sample_weight=sw)
         reg_gate = round(max(0.50, float(np.percentile(reg_model.predict(tr[active_factors]), 85))), 2)
@@ -368,10 +449,12 @@ def main():
         reg_model.booster_.save_model(MODEL_REG_PATH)
 
         meta = {
+            "model_version": MODEL_VERSION,
             "retrain_date": latest_date,
             "retrain_month": latest_date[:7],
             "train_end_date": str(tr["date"].max()),
             "train_samples": int(len(tr)),
+            "candidate_factor_count": len(all_factors),
             "reg_high_conv_gate": reg_gate,
             "active_factors": active_factors,
             "selected_factors": picked_df.to_dict("records"),
@@ -381,7 +464,7 @@ def main():
         booster_cls = cls_model.booster_
         booster_reg = reg_model.booster_
     else:
-        print(f"⚡ 載入現有雙引擎推論（最新資料日 {latest_date}）...")
+        print(f"⚡ 載入現有 M1 v2.0 雙引擎推論（最新資料日 {latest_date}）...")
         with open(META_SAVE_PATH, "r", encoding="utf-8") as f:
             meta = json.load(f)
         active_factors = meta["active_factors"]
@@ -399,10 +482,8 @@ def main():
     latest_df["prob_lgb"] = booster_cls.predict(latest_df[active_factors])
     latest_df["exp_ret_20d"] = booster_reg.predict(latest_df[active_factors])
 
-    # 全市場通過絕對期望報酬門檻比例（作為研究員現貨多單總水位剎車指標）
     breadth_pass_ratio = round(float((latest_df["exp_ret_20d"] >= reg_gate).mean() * 100.0), 1)
     mkt_avg_exp = round(float(latest_df["exp_ret_20d"].mean()), 2)
-
     top5_df = latest_df.sort_values(["prob_lgb", "exp_ret_20d"], ascending=[False, False]).head(TOP_K).copy()
 
     os.makedirs(os.path.dirname(DAILY_LOG_PATH), exist_ok=True)
@@ -421,9 +502,16 @@ def main():
         v7_bs = v7_bs_map.get(code, 0)
         exp_r = round(float(r["exp_ret_20d"]), 2)
         is_dual = bool(exp_r >= reg_gate)
-
         streak = count_streak(log_df, code, latest_date)
         tag = "首日" if not prev_codes else (f"續留{streak}日" if code in prev_codes else "新進")
+
+        chip_highlights = []
+        if float(r.get("m_chg_10d_pct", 0.0)) <= -3.0:
+            chip_highlights.append(f"資減{abs(float(r['m_chg_10d_pct'])):.1f}%")
+        if float(r.get("tdcc_big_chg2w", 0.0)) >= 0.5:
+            chip_highlights.append(f"大戶+{float(r['tdcc_big_chg2w']):.1f}%")
+        if float(r.get("cbas_z60", 0.0)) >= 1.5:
+            chip_highlights.append(f"CBAS+{float(r['cbas_z60']):.1f}σ")
 
         item = {
             "rank": idx, "code": code, "name": cname,
@@ -432,6 +520,7 @@ def main():
             "close": round(float(r["close"]), 2),
             "atr10_pct": round(float(r["atr10_pct"]), 1),
             "v7_bs": v7_bs, "tag": tag,
+            "chip_highlights": chip_highlights,
         }
         top5_list.append(item)
         new_rows.append({
@@ -445,10 +534,11 @@ def main():
         log_df.to_csv(DAILY_LOG_PATH, index=False, encoding="utf-8-sig")
 
     dropped_codes = sorted(prev_codes - {x["code"] for x in top5_list}) if prev_codes else []
-
     is_defensive = (mkt_temp is not None and mkt_temp < 45) or (mkt_avg_exp < 0.0 and breadth_pass_ratio < 10.0)
+
     payload = {
         "updated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
+        "model_version": MODEL_VERSION,
         "signal_date": latest_date,
         "retrained_today": retrained,
         "model_month": meta.get("retrain_month"),
@@ -464,24 +554,25 @@ def main():
     with open(OUT_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    mode_str = "🔄 雙引擎已去共線重訓" if retrained else f"⚡ 沿用 {meta.get('retrain_month')} 雙模"
+    mode_str = "🔄 v2.0 Sponsor完全體已重訓" if retrained else f"⚡ 沿用 {meta.get('retrain_month')} v2.0雙模"
     lines = [
-        f"📡 <b>【T+20 AI 波段多單 Top 5 ＆ 現貨水位護盾】</b>（{latest_date}）",
+        f"📡 <b>【M1 v2.0｜T+20 AI 波段多單 Top 5 ＆ 現貨護盾】</b>（{latest_date}）",
         f"⚙️ {mode_str}｜訓練截止 {meta.get('train_end_date')}",
-        f"📊 全池預估20日均報：<b>{mkt_avg_exp:+.2f}%</b>｜高確信達標廣度：<b>{breadth_pass_ratio}%</b>"
+        f"📊 全池預估20日均報：<b>{mkt_avg_exp:+.2f}%</b>｜高確信廣度：<b>{breadth_pass_ratio}%</b>"
         + (f"｜溫度 <b>{mkt_temp}/100</b>" if mkt_temp is not None else ""),
     ]
     if is_defensive:
-        lines.append("🛡️ <b>【現貨護盾減倉警示】大盤溫度或全池絕對期望值偏弱，建議降低個股多單總水位並留意早盤 09:15 I2b/S2 日內對沖！</b>")
+        lines.append("🛡️ <b>【現貨護盾減倉警示】大盤溫度或全池期望值偏弱，M1 自動暫停開新倉！</b>")
     lines.append("━━━━━━━━━━━━━━━━━━")
 
     for x in top5_list:
         icon = "🆕" if x["tag"] == "新進" else ("🔁" if "續留" in x["tag"] else "📍")
         nm_str = f" <b>{x['name']}</b>" if x["name"] else ""
         dual_badge = " 🔥<b>雙模共振</b>" if x["dual_resonance"] else ""
+        hl_badge = f" 🏦({'/'.join(x['chip_highlights'])})" if x["chip_highlights"] else ""
         chip_warn = f" ⚠️惡化{x['v7_bs']}分" if x["v7_bs"] >= 2 else ""
         lines.append(
-            f"{x['rank']}. <code>{x['code']}</code>{nm_str} {icon}{x['tag']}{dual_badge}\n"
+            f"{x['rank']}. <code>{x['code']}</code>{nm_str} {icon}{x['tag']}{dual_badge}{hl_badge}\n"
             f"   └ 相對勝率 <b>{x['prob_pct']}%</b>｜預估淨報 <b>{x['exp_ret_pct']:+.1f}%</b>｜收 {x['close']}｜ATR {x['atr10_pct']}%{chip_warn}"
         )
     if dropped_codes:
