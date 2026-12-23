@@ -32,11 +32,12 @@ const isExcludedMegaCap = (code) => {
 const FALLBACK_LIVE_CATALOG = [
   { id: 'I2b', name: '⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)', asset: '台指期(1m日內)', dir: '放空', hold: '09:16-13:30(週三休)', sharpe: 1.67, tierTag: '🏆 5/5關・AA級(1.0%)' },
   { id: 'I6',  name: '⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)',    asset: '台指期(1m日內)', dir: '做多', hold: '09:31-13:30',         sharpe: 1.16, tierTag: '🏆 5/5關・A級(0.75%)' },
+  { id: 'N1',  name: '🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)',      asset: '台指期(15:15夜盤)', dir: '做多', hold: '15:15-隔早08:45',  sharpe: 1.12, tierTag: '🏆 5/5關・A級(0.75%)' },
   { id: 'S8',  name: '⑧ 月結算日偏多順勢',                             asset: '台指期(08:45日盤)', dir: '做多', hold: '1日',              sharpe: 0.84, tierTag: '🏆 5/5關・AA級(1.0%)' },
   { id: 'S7',  name: '⑦ 法人賣超正價差空 (TXO濾網)',                  asset: '台指期(08:45日盤)', dir: '放空', hold: '1日',              sharpe: 0.78, tierTag: '🟡 3/5關・B級(0.5~1.0%)' },
+  { id: 'M1',  name: '🤖 AI自動選股波段多單 (T+20吊燈防禦)',          asset: '個股波段多(5槽×10萬)', dir: '做多', hold: '最長20日(吊燈出)', sharpe: 1.10, tierTag: '🤖 v2.0完全體・上限50萬' },
   { id: 'S2',  name: '② 隔日沖爆量破VWAP空 (09:15當沖空)',            asset: '個股5m當沖空',     dir: '放空', hold: '09:15-13:20',       sharpe: 1.45, tierTag: '✅ 4/5關・B級(0.5%)' },
-  { id: 'S1',  name: '① 隔日打黑K v5.0 (09:15無量誘多空)',            asset: '個股當沖/隔日空',   dir: '放空', hold: '1日',              sharpe: 0.95, tierTag: '📋 樣本外・B級(0.5%)' },
-  { id: 'M1',  name: '🤖 AI自動選股波段多單 (T+20吊燈防禦)',          asset: '個股波段多(5槽×10萬)', dir: '做多', hold: '最長20日(吊燈出)', sharpe: 1.10, tierTag: '🤖 上限50萬・冷卻3日' }
+  { id: 'S1',  name: '① 隔日打黑K v5.0 (09:15無量誘多空)',            asset: '個股當沖/隔日空',   dir: '放空', hold: '1日',              sharpe: 0.95, tierTag: '📋 樣本外・B級(0.5%)' }
 ];
 
 function b64ToBytes(b64) {
@@ -85,6 +86,7 @@ export default function App() {
   const [certReport, setCertReport] = useState(null);
   const [registryData, setRegistryData] = useState(null);
   const [t20Forward, setT20Forward] = useState(null);
+  const [cbRadar, setCbRadar] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('home');
   const [diagQuery, setDiagQuery] = useState('');
@@ -193,6 +195,13 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (json) setT20Forward(json);
+      })
+      .catch(() => {});
+
+    fetch('/cb_sponsor_radar.json?t=' + Date.now())
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json) setCbRadar(json);
       })
       .catch(() => {});
   }, []);
@@ -955,8 +964,8 @@ export default function App() {
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">
                       {isVaultUnlocked
-                        ? '已解鎖：檢視 09:15 I2b / 09:30 I6 / M1 波段與日線實盤損益'
-                        : '僅限本人輸入金庫密碼解鎖檢視策略訊號與真實部位'}
+                        ? '已解鎖：檢視日夜盤台指、M1波段與全市場CB/CBAS私房雷達'
+                        : '僅限本人輸入金庫密碼解鎖檢視策略訊號、CB雷達與真實部位'}
                     </p>
                   </button>
                 </div>
@@ -1981,7 +1990,7 @@ export default function App() {
                 </div>
                 <h2 className="text-lg font-bold text-white text-center">正式上線策略與實盤訊號金庫</h2>
                 <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
-                  包含 09:15 I2b(Parkinson 1.5R) / 09:30 I6 / M1 波段與日線微台實盤紀錄、動態停損點位與樣本外追蹤榜，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定。
+                  包含 09:15 I2b / 09:30 I6 / 15:15 N1 夜盤多 / M1 波段 v2.0 與全市場 CB/CBAS 私房雷達，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定。
                 </p>
 
                 <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
@@ -2049,13 +2058,13 @@ export default function App() {
                   )}
                 </div>
 
-                {/* M1 T+20 AI 雙引擎波段多單即時 Top 5 看板 */}
+                {/* M1 v2.0 (T+20 Sponsor 籌碼完全體) 即時 Top 5 看板 */}
                 {t20Forward && (
                   <div className="bg-slate-900/90 border border-indigo-500/35 rounded-xl p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <h3 className="text-sm font-bold text-indigo-300">
-                          🤖 M1（T+20 AI 雙引擎波段多單・5槽×10萬・吊燈防禦）即時 Top 5
+                          🤖 M1 v2.0（T+20 Sponsor 54因子雙引擎・5槽×10萬・吊燈防禦）即時 Top 5
                         </h3>
                         <p className="text-[11px] text-slate-400">
                           訊號日：{t20Forward.signal_date}｜全池預估均報 {(t20Forward.market_avg_exp_ret20 ?? 0) >= 0 ? '+' : ''}{fmtNum(t20Forward.market_avg_exp_ret20, 2)}%｜達標廣度 {fmtNum(t20Forward.high_conv_breadth_pct, 1)}%
@@ -2071,10 +2080,10 @@ export default function App() {
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                       {(t20Forward.top5 || []).map((x) => (
-                        <div key={x.code} className="bg-slate-950/90 border border-slate-800 rounded-lg p-3 text-xs space-y-1">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-white">{x.rank}. {x.code} {x.name}</span>
-                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300">{x.tag}</span>
+                        <div key={x.code} className="bg-slate-950/90 border border-slate-800 rounded-lg p-3 text-xs space-y-1.5">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-white truncate">{x.rank}. {x.code} {x.name}</span>
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 shrink-0">{x.tag}</span>
                           </div>
                           <div className="font-mono text-[11px] text-slate-300">
                             勝率 <strong className="text-rose-300">{x.prob_pct}%</strong>｜淨報 <strong className="text-amber-300">{x.exp_ret_pct >= 0 ? '+' : ''}{x.exp_ret_pct}%</strong>
@@ -2082,8 +2091,131 @@ export default function App() {
                           <div className="font-mono text-[10px] text-slate-400">
                             收 {x.close}｜ATR {x.atr10_pct}%{x.v7_bs >= 2 ? `｜⚠️惡化${x.v7_bs}分` : ''}
                           </div>
+                          {(x.dual_resonance || (x.chip_highlights && x.chip_highlights.length > 0)) && (
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                              {x.dual_resonance && (
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-semibold">
+                                  🔥雙模共振
+                                </span>
+                              )}
+                              {(x.chip_highlights || []).map((hl, hIdx) => (
+                                <span key={hIdx} className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono">
+                                  {hl}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 研究員私房雷達：全市場 CB/CBAS 鎖倉 & 大戶吸籌看板 */}
+                {cbRadar && (
+                  <div className="bg-slate-900/90 border border-teal-500/35 rounded-xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-bold text-teal-300">
+                          💎 研究員私房雷達：全市場 CB/CBAS 鎖倉 ＆ 大戶吸籌榜
+                        </h3>
+                        <p className="text-[11px] text-slate-400">
+                          訊號日：{cbRadar.signal_date}｜掃描全市場 <strong className="text-slate-200">{cbRadar.scanned_active_cbs}</strong> 檔現役可轉債（A級已過濾 400張大戶減碼股）
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 text-xs font-mono">
+                        <span className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                          🔥 A級共振：<strong>{(cbRadar.tier_a_resonance || []).length} 檔</strong>
+                        </span>
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          ⚡ B級觀察：<strong>{(cbRadar.tier_b_watch || []).length} 檔</strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                      <div className="bg-slate-950/80 border border-rose-500/25 rounded-lg p-3 space-y-2">
+                        <div className="text-xs font-bold text-rose-300">
+                          🔥 [A級] CB/CBAS 點火 ＋ 集保大戶未減碼／資減共振
+                        </div>
+                        {(cbRadar.tier_a_resonance || []).length === 0 ? (
+                          <p className="text-xs text-slate-500 py-4 text-center">當日無同時滿足 CB 點火與大戶未減碼共振之標的</p>
+                        ) : (
+                          <div className="space-y-2">
+                            {(cbRadar.tier_a_resonance || []).slice(0, 6).map((r) => (
+                              <div key={r.cb_id} className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-xs space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <span className="font-bold text-white">{r.code} {r.stock_name}</span>
+                                    <span className="ml-2 font-mono text-[11px] text-teal-300">
+                                      債 {r.cb_id} 收 {r.cb_close} ({r.cb_vol}張・{r.cb_vol_r20}x)
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 font-mono text-[11px]">
+                                    {r.cbas_z60 >= 1.5 && (
+                                      <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 font-bold">
+                                        CBAS +{r.cbas_z60}σ
+                                      </span>
+                                    )}
+                                    {r.conv_premium_pct !== null && r.conv_premium_pct !== undefined && (
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                                        溢價 {r.conv_premium_pct > 0 ? `+${r.conv_premium_pct}%` : `${r.conv_premium_pct}%`}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                                  <span>
+                                    現貨 <strong className="text-slate-200">{r.stock_close}</strong> ({pctSign(r.stock_ret_pct)}・月乖離 {pctSign(r.bias_ma20_pct)})
+                                  </span>
+                                  <span>
+                                    400張大戶 <strong className={pctColor(r.tdcc_big400_chg2w)}>{r.tdcc_big400_chg2w > 0 ? `+${r.tdcc_big400_chg2w}%` : `${r.tdcc_big400_chg2w}%`}</strong>
+                                    {' '}｜10日資 <strong className={r.margin_chg_10d_pct < 0 ? 'text-rose-300' : 'text-slate-300'}>{r.margin_chg_10d_pct > 0 ? `+${r.margin_chg_10d_pct}%` : `${r.margin_chg_10d_pct}%`}</strong>
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="bg-slate-950/80 border border-amber-500/25 rounded-lg p-3 space-y-2">
+                        <div className="text-xs font-bold text-amber-300">
+                          ⚡ [B級] CB 甜蜜區爆量 ／ CBAS 拆解異常觀察
+                        </div>
+                        {(cbRadar.tier_b_watch || []).length === 0 ? (
+                          <p className="text-xs text-slate-500 py-4 text-center">當日無額外 B 級觀察標的</p>
+                        ) : (
+                          <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                            {(cbRadar.tier_b_watch || []).slice(0, 6).map((r) => (
+                              <div key={r.cb_id} className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 text-xs space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <span className="font-bold text-slate-100">{r.code} {r.stock_name}</span>
+                                    <span className="ml-2 font-mono text-[11px] text-amber-300">
+                                      債 {r.cb_id} 收 {r.cb_close} ({r.cb_vol}張・{r.cb_vol_r20}x)
+                                    </span>
+                                  </div>
+                                  {r.cbas_z60 >= 1.5 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono text-[11px] font-bold">
+                                      CBAS +{r.cbas_z60}σ
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+                                  <span>
+                                    現貨 <strong className="text-slate-200">{r.stock_close}</strong> ({pctSign(r.stock_ret_pct)}・月乖離 {pctSign(r.bias_ma20_pct)})
+                                  </span>
+                                  <span>
+                                    400張大戶 <strong className={pctColor(r.tdcc_big400_chg2w)}>{r.tdcc_big400_chg2w > 0 ? `+${r.tdcc_big400_chg2w}%` : `${r.tdcc_big400_chg2w}%`}</strong>
+                                    {' '}｜10日資 <strong>{r.margin_chg_10d_pct > 0 ? `+${r.margin_chg_10d_pct}%` : `${r.margin_chg_10d_pct}%`}</strong>
+                                  </span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2091,11 +2223,11 @@ export default function App() {
                 {/* 1. 明日進場指令看板 */}
                 <div className="bg-slate-900/90 border border-amber-500/35 rounded-xl p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <h3 className="text-sm font-bold text-amber-300">🎯 下一交易日準備進場指令（日線策略排隊）</h3>
-                    <span className="text-[11px] text-slate-400">日內當沖 09:15/09:30 即時推播・日線期貨隔日 08:45 進場・個股 09:00 開盤執行</span>
+                    <h3 className="text-sm font-bold text-amber-300">🎯 下一交易日準備進場指令（日線與波段策略排隊）</h3>
+                    <span className="text-[11px] text-slate-400">日內 09:15/09:30・夜盤 15:10 即時推播・日線期貨隔早 08:45・個股 09:00 開盤執行</span>
                   </div>
                   {(unlockedLiveLedger?.pending_signals || []).length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-400">目前無待執行之日線新訊號（盤中請留意 09:15 I2b 與 09:30 I6 即時雷達）</p>
+                    <p className="py-6 text-center text-xs text-slate-400">目前無待執行之日線新訊號（盤中請留意 09:15 / 09:30 與 15:10 N1 夜盤雷達）</p>
                   ) : (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                       {(unlockedLiveLedger?.pending_signals || []).map((sig, idx) => (
@@ -2123,7 +2255,7 @@ export default function App() {
                 <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-sm font-bold text-sky-300">📦 目前持有中波段部位與動態保護線</h3>
-                    <span className="text-[11px] text-slate-400">短線個股上限 3 檔・M1 波段 5 槽×10萬・日內當沖 13:30 準時平倉不留倉</span>
+                    <span className="text-[11px] text-slate-400">短線個股上限 3 檔・M1 波段 5 槽×10萬・日內 13:30 / 夜盤 N1 隔早 08:45 準時平倉</span>
                   </div>
                   {(unlockedLiveLedger?.open_positions || []).length === 0 ? (
                     <p className="py-6 text-center text-xs text-slate-400">目前無持有中波段追蹤部位</p>
@@ -2197,7 +2329,7 @@ export default function App() {
                           const tot = closed.reduce((acc, t) => acc + Number(t.net_pnl || 0), 0);
                           const totNtd = closed.reduce((acc, t) => acc + Number(t.net_ntd || 0), 0);
                           const isFut = cat.asset.includes('台指期');
-                          const isTopTier = ['I2b', 'I6', 'S8'].includes(cat.id);
+                          const isTopTier = ['I2b', 'I6', 'N1', 'S8'].includes(cat.id);
                           return (
                             <tr key={cat.id} className="hover:bg-slate-800/40 whitespace-nowrap">
                               <td className="py-2.5 font-bold text-slate-100">{cat.name}</td>
@@ -2471,7 +2603,7 @@ export default function App() {
                       { id: 'EVOLUTION', label: '🧬 核心策略演進樹' },
                       { id: 'STOCK', label: '📈 個股短線/籌碼' },
                       { id: 'FUT_SWING', label: '🌊 台指期波段' },
-                      { id: 'FUT_SHORT', label: '⚡ 台指期短線/日內' },
+                      { id: 'FUT_SHORT', label: '⚡ 台指期短線/日內/夜盤' },
                       { id: 'LIT', label: '📖 經典理論知識庫' }
                     ].map((cat) => (
                       <button
@@ -2497,7 +2629,7 @@ export default function App() {
                         type="text"
                         value={labSearch}
                         onChange={(e) => setLabSearch(e.target.value)}
-                        placeholder="搜尋假說關鍵字（如 Parkinson、結算、外資）..."
+                        placeholder="搜尋假說關鍵字（如 Parkinson、夜盤、結算）..."
                         className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-9 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
                       />
                     </div>
@@ -2598,6 +2730,8 @@ export default function App() {
                                         ? '✓ 1m逐棒認證'
                                         : item.engine_ver === 'v2_special_chip'
                                         ? '✓ 樣本外籌碼實測'
+                                        : item.engine_ver === 'v2_ml_walkforward'
+                                        ? '✓ 3年滾動盲測'
                                         : isUnverifiable
                                         ? '📦 缺5年分點封存'
                                         : '✓ v2無偷看重測'}
