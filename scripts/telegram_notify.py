@@ -25,9 +25,13 @@ except Exception:
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
-FINMIND_TOKEN = os.environ.get("FINMIND_TOKEN", "").strip()
+FINMIND_TOKEN = (
+    os.environ.get("FINMIND_TOKEN", "").strip()
+    or os.environ.get("FINMIND_API_TOKEN", "").strip()
+)
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 DATA_PATH = "public/market_dashboard_data.json"
+SECTOR_MAP_PATH = "scripts/sector_mapping.json"
 HISTORY_PATH = "public/black_k_history.json"
 NOTIFY_STATE_PATH = "public/tg_notify_state.json"
 TX_1M_CACHE_PATH = "data/tx_1m_5y.parquet"
@@ -68,6 +72,93 @@ def sfloat(val, default=0.0):
 def is_excluded(code):
     c = str(code).strip()
     return len(c) != 4 or c.startswith(("28", "58", "60", "00")) or (c in HEAVY_EXCLUDE)
+
+
+def build_hot_sector_context(data, top_n=10, min_ret_pct=4.0, floor_ret_pct=1.5):
+    """
+    建立 107 細產業強勢族群防軋空對照上下文：
+    - hot_sectors: {sector_name: daily_ret_pct}（當日漲幅前 top_n 且 >= floor_ret_pct，或 >= min_ret_pct）
+    - stock_secs_map: {code: [sector_names...]}（優先讀 stock_sectors / v7_stocks，備援讀 scripts/sector_mapping.json）
+    """
+    hot_sectors = {}
+    sectors = (data or {}).get("sectors", [])
+    ranked = sorted(
+        [s for s in sectors if s.get("n") and s.get("d") is not None],
+        key=lambda x: float(x.get("d", 0.0)),
+        reverse=True,
+    )
+    for idx, s in enumerate(ranked):
+        sn = str(s["n"]).strip()
+        dv = float(s.get("d", 0.0))
+        if (idx < top_n and dv >= floor_ret_pct) or dv >= min_ret_pct:
+            hot_sectors[sn] = dv
+
+    stock_secs_map = {}
+    raw_ss = (data or {}).get("stock_sectors")
+    if isinstance(raw_ss, dict) and raw_ss:
+        for c, secs in raw_ss.items():
+            if isinstance(secs, list) and secs:
+                stock_secs_map[str(c).strip()] = [str(x).strip() for x in secs if str(x).strip()]
+
+    for item in (data or {}).get("v7_stocks", []):
+        c = str(item.get("c", "")).strip()
+        if not c or c in stock_secs_map:
+            continue
+        secs = item.get("secs")
+        if isinstance(secs, list) and secs:
+            stock_secs_map[c] = [str(x).strip() for x in secs if str(x).strip()]
+        else:
+            sec_one = str(item.get("sec") or item.get("sector") or "").strip()
+            if sec_one:
+                stock_secs_map[c] = [sec_one]
+
+    # 若 JSON 尚未跑過新版爬蟲（尚無 stock_sectors），直接備援讀取 scripts/sector_mapping.json
+    if not stock_secs_map and os.path.exists(SECTOR_MAP_PATH):
+        try:
+            quotes_map = (data or {}).get("all_quotes", {})
+            rev_name = {str(v.get("n", "")).strip(): str(k).strip() for k, v in quotes_map.items() if v.get("n")}
+            with open(SECTOR_MAP_PATH, "r", encoding="utf-8") as f:
+                s_map = json.load(f)
+            for sec in s_map:
+                sn = str(sec.get("name", "")).strip()
+                if not sn:
+                    continue
+                for m in sec.get("members", []):
+                    mc = str(m.get("c") or rev_name.get(str(m.get("n", "")).strip(), "") or "").strip()
+                    if mc:
+                        lst = stock_secs_map.setdefault(mc, [])
+                        if sn not in lst:
+                            lst.append(sn)
+        except Exception:
+            pass
+
+    return hot_sectors, stock_secs_map
+
+
+def match_hot_sector_warning(code, hot_sectors, stock_secs_map, fallback_item=None):
+    """若個股屬於強勢細產業，回傳 (sector_name, sector_ret_pct)；否則回傳 (None, None)"""
+    if not hot_sectors:
+        return None, None
+    c = str(code).strip()
+    secs = list(stock_secs_map.get(c, []))
+    if fallback_item:
+        fb_secs = fallback_item.get("secs")
+        if isinstance(fb_secs, list):
+            for x in fb_secs:
+                xs = str(x).strip()
+                if xs and xs not in secs:
+                    secs.append(xs)
+        fb_one = str(fallback_item.get("sec") or fallback_item.get("sector") or "").strip()
+        if fb_one and fb_one not in secs:
+            secs.append(fb_one)
+
+    best_sec, best_ret = None, None
+    for sn in secs:
+        if sn in hot_sectors:
+            rv = float(hot_sectors[sn])
+            if best_ret is None or rv > best_ret:
+                best_sec, best_ret = sn, rv
+    return best_sec, best_ret
 
 
 def load_notify_state():
@@ -756,7 +847,9 @@ def build_i2b_0915_block(today_str, expected_date):
     return lines, tx_q, snap, wd, True
 
 
-def build_s2_0915_vwap_short_block(data, expected_date):
+def build_s2_0915_vwap_short_block(data, expected_date, hot_sectors=None, stock_secs_map=None):
+    hot_sectors = hot_sectors or {}
+    stock_secs_map = stock_secs_map or {}
     lines = [
         "━━━━━━━━━━━━━━━━━━",
         "⚡ <b>【09:15 個股 S2 隔日沖爆量破VWAP空】（✅4/5關・B級・13:20尾盤補）</b>",
@@ -782,7 +875,7 @@ def build_s2_0915_vwap_short_block(data, expected_date):
         name = str(v7_item.get("n") or q_item.get("n") or c)
 
         if prev_c >= 15.0 and prev_chg >= 5.5 and prev_vol > 0 and (prev_c * prev_vol >= 80_000):
-            cand_pool[c] = {"c": c, "n": name, "prev_c": prev_c, "prev_chg": prev_chg, "prev_vol": prev_vol}
+            cand_pool[c] = {"c": c, "n": name, "prev_c": prev_c, "prev_chg": prev_chg, "prev_vol": prev_vol, "v7": v7_item}
 
     if not cand_pool:
         lines.append("ℹ️ 昨日無符合「漲幅 ≥+5.5% 且成交 ≥8,000萬」之隔日沖觀察母體。")
@@ -822,9 +915,11 @@ def build_s2_0915_vwap_short_block(data, expected_date):
 
         if cur_p < vwap_val:
             sl_p = round(min(cur_p * 1.045, max(hi_p * 1.008, cur_p * 1.015)), 2)
+            hot_sec, hot_ret = match_hot_sector_warning(c, hot_sectors, stock_secs_map, fallback_item=info["v7"])
             hits.append({
                 "c": c, "n": info["n"], "prev_chg": info["prev_chg"], "gap": gap_pct,
-                "p": cur_p, "chg": q["chg_pct"], "vwap": vwap_val, "vol_share": vol_share, "sl_p": sl_p
+                "p": cur_p, "chg": q["chg_pct"], "vwap": vwap_val, "vol_share": vol_share,
+                "sl_p": sl_p, "hot_sec": hot_sec, "hot_ret": hot_ret
             })
 
     hits.sort(key=lambda x: x["vol_share"], reverse=True)
@@ -834,9 +929,13 @@ def build_s2_0915_vwap_short_block(data, expected_date):
         lines.append(f"ℹ️ 掃描昨強勢股 {len(cand_pool)} 檔，09:15 無符合「開高爆量跌破VWAP」之隔日沖倒貨標的。")
     else:
         for idx, h in enumerate(top_hits, 1):
+            sec_warn = (
+                f"\n   ├ 🛡️ <b>強勢族群防軋空警戒</b>：【{h['hot_sec']}】昨漲 {h['hot_ret']:+.2f}%（勿逆勢空強勢族群小弟，確認龍頭轉弱才打）"
+                if h.get("hot_sec") else ""
+            )
             lines.append(
                 f"{idx}. 💣 <b>{h['c']} {h['n']}</b>（昨 {h['prev_chg']:+.1f}%｜開高 {h['gap']:+.2f}%）\n"
-                f"   ├ 現價 <b>{h['p']:.2f}</b> ({h['chg']:+.2f}%) ＜ VWAP <b>{h['vwap']:.2f}</b>｜15分爆昨量 <b>{h['vol_share']*100:.0f}%</b>\n"
+                f"   ├ 現價 <b>{h['p']:.2f}</b> ({h['chg']:+.2f}%) ＜ VWAP <b>{h['vwap']:.2f}</b>｜15分爆昨量 <b>{h['vol_share']*100:.0f}%</b>{sec_warn}\n"
                 f"   └ 🛡️ 停損參考：<b>{h['sl_p']:.2f}</b>｜⏰ <b>13:20</b> 尾盤回補（請先確認現沖賣出資格）"
             )
     return lines
@@ -876,6 +975,7 @@ def run_intraday_black_k_alert():
     if os.path.exists(DATA_PATH):
         with open(DATA_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
+        hot_sectors, stock_secs_map = build_hot_sector_context(data)
         v7 = data.get("v7_stocks", [])
         is_complete, comp_ratio = check_chip_data_completeness(v7)
         if not is_complete:
@@ -902,20 +1002,28 @@ def run_intraday_black_k_alert():
                 est_vr = round(q["vol_lots"] * pace_factor / prev_vol, 2)
                 chg_pct = q["chg_pct"]
                 if 1.0 <= chg_pct <= 4.5 and est_vr <= 0.75:
+                    hot_sec, hot_ret = match_hot_sector_warning(code, hot_sectors, stock_secs_map, fallback_item=s)
                     hits.append({
                         "c": code, "n": name, "p": q["price"],
-                        "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1)
+                        "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1),
+                        "hot_sec": hot_sec, "hot_ret": hot_ret
                     })
             if not hits:
                 bk_lines.append("ℹ️ 早盤無同時符合「無量誘多開高」之個股（嚴守紀律不硬空）。")
             else:
+                # 非強勢族群優先排前，強勢族群小弟排後並附上防軋空警戒
+                hits.sort(key=lambda x: (1 if x.get("hot_sec") else 0, x["est_vr"]))
                 for idx, h in enumerate(hits, 1):
+                    sec_tag = (
+                        f"｜🛡️<b>強勢族群({h['hot_sec']} {h['hot_ret']:+.1f}%)防軋空</b>"
+                        if h.get("hot_sec") else ""
+                    )
                     bk_lines.append(
                         f"{idx}. 🔥 <b>{h['c']} {h['n']}</b>（惡化 {h['bs']}分）\n"
-                        f"   └ 現價 <b>{h['p']:.2f}</b> (<b>{h['chg']:+.2f}%</b>)｜預估量比 <b>{h['est_vr']:.2f}x</b>"
+                        f"   └ 現價 <b>{h['p']:.2f}</b> (<b>{h['chg']:+.2f}%</b>)｜預估量比 <b>{h['est_vr']:.2f}x</b>{sec_tag}"
                     )
 
-        s2_lines = build_s2_0915_vwap_short_block(data, expected_date)
+        s2_lines = build_s2_0915_vwap_short_block(data, expected_date, hot_sectors=hot_sectors, stock_secs_map=stock_secs_map)
 
     full_msg = "\n".join(i2b_lines + tendency_lines + bk_lines + s2_lines)
     if send_telegram(full_msg):
@@ -1113,9 +1221,11 @@ def get_finmind_today_market_and_ohlc():
     return latest_date, prices, idx_info
 
 
-def format_sniper_block(sniper_list, vetoed_list=None):
+def format_sniper_block(sniper_list, vetoed_list=None, hot_sectors=None, stock_secs_map=None):
     if not sniper_list and not vetoed_list:
         return []
+    hot_sectors = hot_sectors or {}
+    stock_secs_map = stock_secs_map or {}
     block = [
         "──────────────────",
         f"🎯 <b>【事件狙擊雷達警報】</b>（通過V7防軋空檢核 {len(sniper_list)} 檔）"
@@ -1127,9 +1237,11 @@ def format_sniper_block(sniper_list, vetoed_list=None):
         strat_name = item.get("strategy", "高檔爆量長影主力倒貨空")
         mc_val = int(round(sfloat(item.get("margin_chg", 0))))
         mc_str = f"｜資增 <b>{mc_val:+,}張</b>" if mc_val != 0 else ""
+        hot_sec, hot_ret = match_hot_sector_warning(item.get("c", ""), hot_sectors, stock_secs_map, fallback_item=item)
+        sec_warn = f"｜🛡️強勢族群({hot_sec} {hot_ret:+.1f}%)防軋空" if hot_sec else ""
         block.append(
             f"{idx}. 🚨 <b>{item['c']} {item['n']}</b>｜收 {item['p']} ({item['chg']:+.2f}%)【{h_tag}】\n"
-            f"   ├ 策略：{strat_name}\n"
+            f"   ├ 策略：{strat_name}{sec_warn}\n"
             f"   └ 月乖離 <b>+{item['bias_ma20']:.1f}%</b>｜量比 <b>{item['vr5']:.2f}x</b>｜外資 <b>{item['foreign_lots']:,}張</b>{mc_str}"
         )
     return block
@@ -1145,6 +1257,7 @@ def run_night_picks():
     chip_date = str(data.get("v7_trade_date", data.get("trade_date", ""))).strip()
     v7 = data.get("v7_stocks", [])
     quotes_map = data.get("all_quotes", {})
+    hot_sectors, stock_secs_map = build_hot_sector_context(data)
     sniper_list, vetoed_snipers = filter_sniper_with_v7_veto(data.get("event_sniper_picks", []), v7)
     active_etf_lines = build_active_etf_midcap_night_block(v7, quotes_map)
 
@@ -1155,7 +1268,7 @@ def run_night_picks():
             f"📅 籌碼基準日：<code>{chip_date}</code>\n",
             f"⚠️ <b>資料尚未更新完全（分點有效覆蓋率僅 {comp_ratio}%）</b>",
             "🛡️ 為確保實盤勝率，系統已自動暫停產出打黑K名單，請待資料補齊後再行評估，切勿使用殘缺數據進場。",
-            *format_sniper_block(sniper_list, vetoed_snipers),
+            *format_sniper_block(sniper_list, vetoed_snipers, hot_sectors=hot_sectors, stock_secs_map=stock_secs_map),
             *active_etf_lines
         ]
         send_telegram("\n".join(warn_lines))
@@ -1189,7 +1302,7 @@ def run_night_picks():
         print(f"⏭️ 籌碼基準日 {chip_date} 已推播過相同名單，本次自動跳過。")
         return
 
-    sniper_lines = format_sniper_block(sniper_list, vetoed_snipers)
+    sniper_lines = format_sniper_block(sniper_list, vetoed_snipers, hot_sectors=hot_sectors, stock_secs_map=stock_secs_map)
 
     if not prime_list:
         msg_lines = [
@@ -1239,9 +1352,11 @@ def run_night_picks():
             tags.append("投信賣")
         tag_str = "/".join(tags)
         star = "🔥" if s.get("_is_surge_weak") else "▼"
+        hot_sec, hot_ret = match_hot_sector_warning(s["c"], hot_sectors, stock_secs_map, fallback_item=s)
+        sec_warn = f"｜🛡️強勢族群({hot_sec} {hot_ret:+.1f}%)防軋空" if hot_sec else ""
         lines.append(
             f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n"
-            f"   └ 惡化 <b>{s['bs']}分</b>｜分散 {s.get('d1', 0):.1f}% [{tag_str}]"
+            f"   └ 惡化 <b>{s['bs']}分</b>｜分散 {s.get('d1', 0):.1f}% [{tag_str}]{sec_warn}"
         )
 
     lines.extend(sniper_lines)
