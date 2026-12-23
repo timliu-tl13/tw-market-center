@@ -50,6 +50,11 @@ M1_SLOT_ALLOC_NTD = 100_000
 M1_MAX_NEW_PER_DAY = 2
 M1_STOP_COOLDOWN_DAYS = 3
 
+# v3.3 全天候不對稱順勢三核 (A2 / A1 / A3L) 實盤對帳起算日與同向雙槽鎖
+CONVEX_GROUP_IDS = ("A2", "A1", "A3L")
+CONVEX_MAX_SAME_DIR_SLOTS = 2
+CONVEX_LIVE_START_DATE = "2026-12-23"
+
 HEAVY_EXCLUDE = {
     "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
     "6505", "1301", "1303", "2002", "1216", "2633", "2912", "9904"
@@ -60,11 +65,20 @@ DEFAULT_STRATEGIES = [
     {"id": "I6",  "name": "⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)",    "asset_type": "futures", "tier": "A",  "risk_pct": 0.0075, "risk_mult": 0.50, "priority": 1.35, "active": True},
     {"id": "N1",  "name": "🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)",      "asset_type": "futures", "tier": "A",  "risk_pct": 0.0075, "risk_mult": 0.50, "priority": 1.30, "active": True},
     {"id": "S8",  "name": "⑧ 月結算日偏多順勢",                             "asset_type": "futures", "tier": "AA", "risk_pct": 0.010,  "risk_mult": 0.67, "priority": 1.28, "active": True},
+    {"id": "A2",  "name": "🌪️ 30m 壓縮甦醒全天候突破 (多36h/空8h)",         "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.25, "active": True},
+    {"id": "A1",  "name": "⚡ 15m 衝擊波肯特納順勢 (多16h/閃崩空4.5h)",     "asset_type": "futures", "tier": "A",  "risk_pct": 0.0035, "risk_mult": 0.23, "priority": 1.22, "active": True},
+    {"id": "A3L", "name": "🚀 15m 急跌深V絕地大軋空 (純多16h)",             "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.20, "active": True},
     {"id": "S7",  "name": "⑦ 法人賣超正價差空 (TXO濾網)",                  "asset_type": "futures", "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.34, "priority": 1.18, "active": True},
     {"id": "M1",  "name": "🤖 AI自動選股波段多單 (T+20吊燈防禦)",          "asset_type": "stock",   "tier": "A",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.12, "active": True},
     {"id": "S2",  "name": "② 隔日沖爆量破VWAP空 (09:15當沖空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 1.02, "active": True},
     {"id": "S1",  "name": "① 隔日打黑K v5.0 (09:15無量誘多空)",            "asset_type": "stock",   "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.35, "priority": 0.95, "active": True},
 ]
+
+
+def _park5_fallback_arr(hi_arr, lo_arr):
+    hl = np.log(np.maximum(hi_arr, 1.0) / np.maximum(lo_arr, 1.0))
+    sigma = np.sqrt(np.mean(hl ** 2) / (4.0 * np.log(2.0)))
+    return float(sigma * hi_arr[-1] * 1.6)
 
 
 def load_hot_sectors_map(top_n=10, min_ret_pct=4.0):
@@ -79,7 +93,7 @@ def load_hot_sectors_map(top_n=10, min_ret_pct=4.0):
             key=lambda x: float(x.get("d", 0.0)),
             reverse=True,
         )
-        hot = {str(s["n"]).strip() for s in ranked[:top_n]}
+        hot = {str(s["n"]).strip() for s in ranked[:top_n] if float(s.get("d", 0.0)) >= 1.5}
         for s in ranked:
             if float(s.get("d", 0.0)) >= min_ret_pct:
                 hot.add(str(s["n"]).strip())
@@ -98,7 +112,7 @@ def load_active_strategy_config():
             if raw:
                 items = raw
         except Exception as e:
-            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 8 大認證精銳：{e}")
+            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 11 大認證精銳：{e}")
     return {x["id"]: x for x in items}, items
 
 
@@ -512,6 +526,390 @@ def settle_n1_night_session(ledger, tx, latest_date, strat_cfg):
     return settled_msgs
 
 
+# ==============================================================================
+# v3.3 新增：全天候順勢三核 (A2 / A1 / A3L) 自動對帳與雙槽互斥追蹤引擎
+# ==============================================================================
+def _resample_recent_15_30_from_1m(m1_raw):
+    m1 = m1_raw.copy()
+    m1["date"] = m1["date"].astype(str).str.strip().str.replace("/", "-", regex=False).str.slice(0, 10)
+    m1["t5"] = m1["time"].astype(str).str.strip().str.slice(0, 5)
+    for c in ("open", "max", "min", "close"):
+        m1[c] = pd.to_numeric(m1[c], errors="coerce")
+    m1 = m1[
+        (m1["close"] > 0)
+        & m1["date"].str.match(r"^\d{4}-\d{2}-\d{2}$", na=False)
+        & m1["t5"].str.match(r"^\d{2}:\d{2}$", na=False)
+    ].reset_index(drop=True)
+    if len(m1) < 500:
+        return None
+
+    day_mask = (m1["t5"] >= "08:45") & (m1["t5"] <= "13:45")
+    day_ohlc = m1[day_mask].groupby("date", as_index=False).agg(
+        d_op=("open", "first"), d_hi=("max", "max"), d_lo=("min", "min"), d_cl=("close", "last"), cnt=("close", "count")
+    )
+    day_ohlc = day_ohlc[day_ohlc["cnt"] >= 60].sort_values("date").reset_index(drop=True)
+    if len(day_ohlc) < 15:
+        return None
+
+    hi_d, lo_d, cl_d = day_ohlc["d_hi"].to_numpy(float), day_ohlc["d_lo"].to_numpy(float), day_ohlc["d_cl"].to_numpy(float)
+    p5_vals = []
+    for i in range(len(day_ohlc)):
+        if i < 4:
+            p5_vals.append(250.0)
+        elif calc_parkinson_range_pts is not None:
+            v = calc_parkinson_range_pts(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1], cl_d[i - 4:i + 1], window=5)
+            p5_vals.append(float(v) if (v and v > 0) else _park5_fallback_arr(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
+        else:
+            p5_vals.append(_park5_fallback_arr(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
+    p5_vals_arr = np.asarray(p5_vals, dtype=float)
+
+    ma20_arr = day_ohlc["d_cl"].rolling(20, min_periods=10).mean().bfill().to_numpy(float)
+    hi3d_arr = day_ohlc["d_hi"].rolling(3, min_periods=1).max().to_numpy(float)
+    lo3d_arr = day_ohlc["d_lo"].rolling(3, min_periods=1).min().to_numpy(float)
+
+    op15 = m1[(m1["t5"] >= "15:00") & (m1["t5"] <= "15:20")].groupby("date", as_index=False)["open"].first().rename(columns={"open": "op15"})
+    chk = day_ohlc[["date", "d_cl"]].merge(op15, on="date", how="inner")
+    chk["prev_cl"] = chk["d_cl"].shift(1)
+    is_cal_ts = True
+    if len(chk) >= 5:
+        is_cal_ts = float((chk["op15"] - chk["d_cl"]).abs().median()) <= float((chk["op15"] - chk["prev_cl"]).abs().median())
+
+    d_arr = m1["date"].to_numpy(dtype="U10")
+    uniq_d, inv_d = np.unique(d_arr, return_inverse=True)
+    uniq_day_min = uniq_d.astype("datetime64[D]").astype(np.int64) * 1440
+
+    hh = m1["t5"].str.slice(0, 2).to_numpy(dtype=np.int64)
+    mm = m1["t5"].str.slice(3, 5).to_numpy(dtype=np.int64)
+    day_base_min = uniq_day_min[inv_d].copy()
+
+    td_dates_arr = day_ohlc["date"].to_numpy(dtype="U10")
+    if not is_cal_ts:
+        prev_td_map = {td_dates_arr[k]: td_dates_arr[k - 1] for k in range(1, len(td_dates_arr))}
+        mapped_prev_d = np.array([prev_td_map.get(d, d) for d in uniq_d], dtype="U10")
+        prev_min_lookup = mapped_prev_d.astype("datetime64[D]").astype(np.int64) * 1440
+        aft_mask = hh >= 15
+        day_base_min[aft_mask] = prev_min_lookup[inv_d[aft_mask]]
+
+    ts_min = day_base_min + hh * 60 + mm
+    order = np.argsort(ts_min, kind="mergesort")
+    ts_min = ts_min[order]
+    op_a = m1["open"].to_numpy(float)[order]
+    hi_a = m1["max"].to_numpy(float)[order]
+    lo_a = m1["min"].to_numpy(float)[order]
+    cl_a = m1["close"].to_numpy(float)[order]
+    hh_a = hh[order]
+    mm_a = mm[order]
+
+    dedup_mask = np.r_[True, ts_min[1:] != ts_min[:-1]]
+    if not dedup_mask.all():
+        ts_min, op_a, hi_a, lo_a, cl_a, hh_a, mm_a = (
+            ts_min[dedup_mask], op_a[dedup_mask], hi_a[dedup_mask],
+            lo_a[dedup_mask], cl_a[dedup_mask], hh_a[dedup_mask], mm_a[dedup_mask]
+        )
+
+    uniq_epoch_days, inv_ed = np.unique(ts_min // 1440, return_inverse=True)
+    cal_dates_sorted = uniq_epoch_days.astype("datetime64[D]").astype("U10")[inv_ed]
+
+    td_close_ts = td_dates_arr.astype("datetime64[D]").astype(np.int64) * 1440 + (13 * 60 + 45)
+    known_idx = np.clip(np.searchsorted(td_close_ts, ts_min, side="right") - 1, 0, len(td_close_ts) - 1)
+    p5_1m = p5_vals_arr[known_idx]
+    ma20_1m = ma20_arr[known_idx]
+    hi3d_1m = hi3d_arr[known_idx]
+    lo3d_1m = lo3d_arr[known_idx]
+
+    time_gap = np.r_[9999, ts_min[1:] - ts_min[:-1]]
+    sess_id_1m = np.cumsum(time_gap >= 60).astype(np.int64)
+
+    def _agg(freq):
+        b = (ts_min - 45) // freq if freq == 15 else (ts_min // freq)
+        starts = np.flatnonzero(np.r_[True, (b[1:] != b[:-1]) | (sess_id_1m[1:] != sess_id_1m[:-1])])
+        ends = np.r_[starts[1:] - 1, len(b) - 1]
+        df_tf = pd.DataFrame({
+            "date": cal_dates_sorted[starts],
+            "end_date": cal_dates_sorted[ends],
+            "hh": hh_a[starts],
+            "mm": mm_a[starts],
+            "end_hh": hh_a[ends],
+            "end_mm": mm_a[ends],
+            "ts_min": ts_min[starts],
+            "end_ts_min": ts_min[ends],
+            "sess_id": sess_id_1m[starts],
+            "open": op_a[starts],
+            "high": np.maximum.reduceat(hi_a, starts),
+            "low": np.minimum.reduceat(lo_a, starts),
+            "close": cl_a[ends],
+            "park5": p5_1m[ends],
+            "d_ma20": ma20_1m[ends],
+            "d_hi3": hi3d_1m[ends],
+            "d_lo3": lo3d_1m[ends],
+        })
+        s_starts = np.flatnonzero(np.r_[True, df_tf["sess_id"].to_numpy()[1:] != df_tf["sess_id"].to_numpy()[:-1]])
+        s_inv = np.repeat(np.arange(len(s_starts)), np.diff(np.r_[s_starts, len(df_tf)]))
+        df_tf["sess_open"] = df_tf["open"].to_numpy()[s_starts[s_inv]]
+        df_tf["sess_bar_no"] = np.arange(len(df_tf)) - s_starts[s_inv]
+        df_tf["sess_cum_lo"] = df_tf.groupby("sess_id")["low"].cummin()
+        df_tf["sess_prev_lo"] = df_tf.groupby("sess_id")["sess_cum_lo"].shift(1).fillna(df_tf["sess_open"])
+        return df_tf
+
+    return {15: _agg(15), 30: _agg(30)}
+
+
+def _gen_live_convex_signals(df15, df30):
+    # A2: 30m 不對稱 10h 壓縮甦醒突破
+    cl30, op30, hi30, lo30 = df30["close"].to_numpy(float), df30["open"].to_numpy(float), df30["high"].to_numpy(float), df30["low"].to_numpy(float)
+    p5_30, ma30 = df30["park5"].to_numpy(float), df30["d_ma20"].to_numpy(float)
+    box_hi = pd.Series(hi30).shift(1).rolling(20).max().to_numpy(float)
+    box_lo = pd.Series(lo30).shift(1).rolling(20).min().to_numpy(float)
+    box_rng = box_hi - box_lo
+    a2_l = (box_rng > 25.0) & (box_rng <= 0.78 * p5_30) & (cl30 > ma30) & (cl30 > box_hi + 0.12 * p5_30) & ((cl30 - op30) >= 0.14 * p5_30)
+    a2_s = (box_rng > 25.0) & (box_rng <= 0.72 * p5_30) & (cl30 < ma30) & (cl30 < box_lo - 0.22 * p5_30) & ((op30 - cl30) >= 0.22 * p5_30)
+    sig_a2 = np.where(a2_l, 1, np.where(a2_s, -1, 0))
+
+    # A1: 15m 不對稱衝擊波肯特納突破
+    cl15, op15, hi15, lo15 = df15["close"].to_numpy(float), df15["open"].to_numpy(float), df15["high"].to_numpy(float), df15["low"].to_numpy(float)
+    p5_15, ma15 = df15["park5"].to_numpy(float), df15["d_ma20"].to_numpy(float)
+    hi3_15, lo3_15 = df15["d_hi3"].to_numpy(float), df15["d_lo3"].to_numpy(float)
+    prev_cl15 = np.r_[cl15[0], cl15[:-1]]
+    tr15 = np.maximum(hi15 - lo15, np.maximum(np.abs(hi15 - prev_cl15), np.abs(lo15 - prev_cl15)))
+    atr20 = pd.Series(tr15).rolling(20, min_periods=10).mean().bfill().to_numpy(float)
+    ema20 = pd.Series(cl15).ewm(span=20, adjust=False).mean().shift(1).bfill().to_numpy(float)
+    prev_atr = np.r_[atr20[0], atr20[:-1]]
+    body15 = cl15 - op15
+    a1_l = (cl15 > ma15) & (cl15 > hi3_15) & (cl15 > ema20 + 2.6 * prev_atr) & (body15 >= 1.6 * prev_atr) & ((cl15 - prev_cl15) >= 0.26 * p5_15)
+    a1_s = (cl15 < lo3_15) & (cl15 < ema20 - 3.6 * prev_atr) & (-body15 >= 2.2 * prev_atr) & ((prev_cl15 - cl15) >= 0.40 * p5_15)
+    sig_a1 = np.where(a1_l, 1, np.where(a1_s, -1, 0))
+
+    # A3L: 15m 純多急跌深V絕地大軋空
+    s_id = df15["sess_id"].to_numpy(int)
+    s_op = df15["sess_open"].to_numpy(float)
+    s_plo = df15["sess_prev_lo"].to_numpy(float)
+    b_no = df15["sess_bar_no"].to_numpy(int)
+    raw_a3l = (b_no >= 2) & ((s_op - s_plo) >= 0.45 * p5_15) & (cl15 >= s_op + 0.22 * p5_15) & (body15 >= 0.15 * p5_15)
+    sig_a3l = np.zeros(len(cl15), dtype=int)
+    last_sid = -1
+    for idx in np.flatnonzero(raw_a3l):
+        if s_id[idx] != last_sid:
+            sig_a3l[idx] = 1
+            last_sid = s_id[idx]
+
+    return sig_a2, sig_a1, sig_a3l
+
+
+def _trace_convex_candidates(df_tf, sig_dir, long_cfg, short_cfg, strat_id, strat_name, risk_pct, bar_mins):
+    n = len(df_tf)
+    ops, his, los, cls = df_tf["open"].to_numpy(float), df_tf["high"].to_numpy(float), df_tf["low"].to_numpy(float), df_tf["close"].to_numpy(float)
+    p5s = df_tf["park5"].to_numpy(float)
+    dates, end_dates = df_tf["date"].to_numpy(str), df_tf["end_date"].to_numpy(str)
+    hhs, mms = df_tf["hh"].to_numpy(int), df_tf["mm"].to_numpy(int)
+    ehhs, emms = df_tf["end_hh"].to_numpy(int), df_tf["end_mm"].to_numpy(int)
+    ts_s, ts_e = df_tf["ts_min"].to_numpy(np.int64), df_tf["end_ts_min"].to_numpy(np.int64)
+
+    out = []
+    next_free = 40
+    for i in range(40, n - 1):
+        if i < next_free or sig_dir[i] == 0:
+            continue
+        en_i = i + 1
+        d_sign = int(sig_dir[i])
+        en_p = float(ops[en_i])
+        if en_p <= 0:
+            continue
+
+        ec = long_cfg if d_sign == 1 else short_cfg
+        vol_ref = float(p5s[i])
+        init_sl = round(float(np.clip(vol_ref * ec["sl_m"], 70.0, 900.0)), 0)
+        cur_sl = init_sl
+        best_pnl = 0.0
+        be_r = ec.get("be_r")
+        tr_trig_r = ec.get("tr_trig_r")
+        tr_back_r = ec.get("tr_back_r", 1.1)
+        tp_r = ec.get("tp_r")
+        tp_pts = (init_sl * tp_r) if (tp_r is not None) else 1e9
+        hold_bars = int(ec["hold_bars"])
+        target_end_i = en_i + hold_bars - 1
+        end_i = min(target_end_i, n - 1)
+
+        raw_pnl, ex_i, exit_reason, is_closed = None, end_i, "", False
+
+        for j in range(en_i, end_i + 1):
+            if j > en_i:
+                op_pnl = d_sign * (float(ops[j]) - en_p)
+                if op_pnl <= -cur_sl:
+                    raw_pnl, ex_i, is_closed = op_pnl, j, True
+                    exit_reason = "跳空鎖利保本" if cur_sl <= 0 else "跳空觸停損"
+                    break
+                if op_pnl >= tp_pts:
+                    raw_pnl, ex_i, is_closed = op_pnl, j, True
+                    exit_reason = f"跳空達{tp_r:.1f}R停利"
+                    break
+
+            worst_pnl = d_sign * ((float(los[j]) - en_p) if d_sign == 1 else (float(his[j]) - en_p))
+            peak_bar = d_sign * ((float(his[j]) - en_p) if d_sign == 1 else (float(los[j]) - en_p))
+
+            if worst_pnl <= -cur_sl:
+                raw_pnl, ex_i, is_closed = -cur_sl, j, True
+                exit_reason = "吊燈/保本鎖利出場" if cur_sl <= 0 else "觸及Parkinson停損"
+                break
+            if peak_bar >= tp_pts:
+                raw_pnl, ex_i, is_closed = tp_pts, j, True
+                exit_reason = f"觸及{tp_r:.1f}R目標停利"
+                break
+
+            if peak_bar > best_pnl:
+                best_pnl = peak_bar
+            if be_r is not None and best_pnl >= be_r * init_sl:
+                cur_sl = min(cur_sl, -round(0.08 * init_sl, 1))
+            if tr_trig_r is not None and best_pnl >= tr_trig_r * init_sl:
+                cur_sl = min(cur_sl, -round(best_pnl - tr_back_r * init_sl, 1))
+
+        if (not is_closed) and (target_end_i <= n - 1):
+            raw_pnl = d_sign * (float(cls[end_i]) - en_p)
+            ex_i = end_i
+            is_closed = True
+            exit_reason = f"抱滿{round(hold_bars * bar_mins / 60.0, 1)}h到期平倉"
+
+        next_free = ex_i
+        tmf_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * risk_pct) // (init_sl * TMF_POINT_VALUE))))
+        en_t_str = f"{hhs[en_i]:02d}:{mms[en_i]:02d}"
+        ex_t_str = f"{ehhs[ex_i]:02d}:{emms[ex_i]:02d}"
+        tid = f"{strat_id}_{dates[en_i]}_{en_t_str.replace(':', '')}_TX"
+        cur_stop_price = round(en_p - cur_sl, 1) if d_sign == 1 else round(en_p + cur_sl, 1)
+
+        if is_closed:
+            net_pts = round(float(raw_pnl - 6.0), 1)
+            ex_p = round(en_p + raw_pnl, 1) if d_sign == 1 else round(en_p - raw_pnl, 1)
+        else:
+            unreal_raw = d_sign * (float(cls[n - 1]) - en_p)
+            net_pts = round(float(unreal_raw - 6.0), 1)
+            ex_p = round(float(cls[n - 1]), 1)
+
+        out.append({
+            "id": tid,
+            "strat_id": strat_id,
+            "strat_name": strat_name,
+            "direction": "做多" if d_sign == 1 else "放空",
+            "dir_sign": d_sign,
+            "entry_date": str(dates[en_i]),
+            "exit_date": str(end_dates[ex_i]),
+            "entry_time": en_t_str,
+            "exit_time": ex_t_str,
+            "entry_ts": int(ts_s[en_i]),
+            "exit_ts": int(ts_e[ex_i]) if is_closed else int(ts_e[n - 1] + 999999),
+            "entry_price": round(en_p, 1),
+            "exit_price": ex_p,
+            "vol_ref": round(vol_ref, 1),
+            "stop_pts": init_sl,
+            "cur_stop_price": cur_stop_price,
+            "tmf_lots": tmf_lots,
+            "net_pnl": net_pts,
+            "net_ntd": int(round(net_pts * TMF_POINT_VALUE * tmf_lots, 0)),
+            "is_closed": is_closed,
+            "bars_held": int(ex_i - en_i + 1),
+            "hold_bars": hold_bars,
+            "bar_mins": bar_mins,
+            "exit_reason": exit_reason,
+        })
+    return out
+
+
+def settle_and_track_convex_strategies(ledger, latest_date, strat_cfg):
+    """自動重取樣近 85 日台指 1m，依同向雙槽鎖對帳 A2 / A1 / A3L 之新平倉單與持有中跨時段部位"""
+    settled_msgs, active_msgs, open_convex_records = [], [], []
+    if not any(k in strat_cfg for k in CONVEX_GROUP_IDS) or not os.path.exists(TX_1M_CACHE_PATH):
+        return settled_msgs, active_msgs, open_convex_records
+
+    try:
+        dt_cut = datetime.strptime(latest_date, "%Y-%m-%d") - timedelta(days=85)
+        cut_str = dt_cut.strftime("%Y-%m-%d")
+        raw_1m = pd.read_parquet(TX_1M_CACHE_PATH)
+        raw_1m = raw_1m[raw_1m["date"].astype(str).str.slice(0, 10) >= cut_str]
+        tfs = _resample_recent_15_30_from_1m(raw_1m)
+        if not tfs:
+            return settled_msgs, active_msgs, open_convex_records
+
+        df15, df30 = tfs[15], tfs[30]
+        sig_a2, sig_a1, sig_a3l = _gen_live_convex_signals(df15, df30)
+
+        L_WIDE_15M  = {"sl_m": 0.50, "be_r": 1.6, "tr_trig_r": 2.2, "tr_back_r": 1.25, "tp_r": None, "hold_bars": 64}
+        S_FAST_15M  = {"sl_m": 0.45, "be_r": 1.1, "tr_trig_r": 1.7, "tr_back_r": 0.80, "tp_r": 3.5,  "hold_bars": 18}
+        L_SWING_30M = {"sl_m": 0.55, "be_r": 1.8, "tr_trig_r": 2.3, "tr_back_r": 1.30, "tp_r": None, "hold_bars": 72}
+        S_FAST_30M  = {"sl_m": 0.45, "be_r": 1.1, "tr_trig_r": 1.7, "tr_back_r": 0.85, "tp_r": 3.2,  "hold_bars": 16}
+
+        all_cands = []
+        if "A2" in strat_cfg:
+            all_cands.extend(_trace_convex_candidates(
+                df30, sig_a2, L_SWING_30M, S_FAST_30M, "A2", strat_cfg["A2"]["name"],
+                float(strat_cfg["A2"].get("risk_pct", 0.0030)), 30
+            ))
+        if "A1" in strat_cfg:
+            all_cands.extend(_trace_convex_candidates(
+                df15, sig_a1, L_WIDE_15M, S_FAST_15M, "A1", strat_cfg["A1"]["name"],
+                float(strat_cfg["A1"].get("risk_pct", 0.0035)), 15
+            ))
+        if "A3L" in strat_cfg:
+            all_cands.extend(_trace_convex_candidates(
+                df15, sig_a3l, L_WIDE_15M, S_FAST_15M, "A3L", strat_cfg["A3L"]["name"],
+                float(strat_cfg["A3L"].get("risk_pct", 0.0030)), 15
+            ))
+
+        prio_map = {"A2": 0, "A1": 1, "A3L": 2}
+        all_cands.sort(key=lambda x: (x["entry_ts"], prio_map.get(x["strat_id"], 9)))
+
+        accepted = []
+        active_slots = []
+        for tr in all_cands:
+            en_t = tr["entry_ts"]
+            active_slots = [(ext, d) for (ext, d) in active_slots if ext > en_t]
+            if sum(1 for (_, d) in active_slots if d == tr["dir_sign"]) >= CONVEX_MAX_SAME_DIR_SLOTS:
+                continue
+            accepted.append(tr)
+            active_slots.append((tr["exit_ts"], tr["dir_sign"]))
+
+        existing_closed_ids = {t.get("id") for t in ledger.get("closed_trades", [])}
+        for tr in accepted:
+            if tr["entry_date"] < CONVEX_LIVE_START_DATE:
+                continue
+            if tr["is_closed"]:
+                if tr["id"] in existing_closed_ids:
+                    continue
+                ledger["closed_trades"].append({
+                    "id": tr["id"], "strat_id": tr["strat_id"], "strat_name": tr["strat_name"],
+                    "asset": "futures", "code": "TX", "name": f"台指期({tr['bar_mins']}m全天候)",
+                    "direction": tr["direction"], "entry_date": tr["entry_date"], "exit_date": tr["exit_date"],
+                    "entry_time": tr["entry_time"], "exit_time": tr["exit_time"],
+                    "entry_price": tr["entry_price"], "exit_price": tr["exit_price"],
+                    "hold_days": 1, "days_held": 1, "vol_ref": tr["vol_ref"],
+                    "stop_pts": tr["stop_pts"], "tmf_lots": tr["tmf_lots"],
+                    "net_pnl": tr["net_pnl"], "net_ntd": tr["net_ntd"], "unit": "點",
+                    "exit_reason": f"{tr['exit_reason']}({tr['exit_date']} {tr['exit_time']})",
+                })
+                existing_closed_ids.add(tr["id"])
+                settled_msgs.append(
+                    f"• <b>[{tr['strat_name']}]</b> {tr['direction']} {tr['tmf_lots']}口微台 ({tr['exit_reason']})："
+                    f"<b>{tr['net_pnl']:+.1f} 點（{tr['net_ntd']:+,}元）</b>"
+                )
+            else:
+                hrs_held = round(tr["bars_held"] * tr["bar_mins"] / 60.0, 1)
+                hrs_max = round(tr["hold_bars"] * tr["bar_mins"] / 60.0, 1)
+                open_convex_records.append({
+                    "id": tr["id"], "strat_id": tr["strat_id"], "strat_name": tr["strat_name"],
+                    "asset": "futures", "code": "TX", "name": f"台指期({tr['bar_mins']}m順勢)",
+                    "direction": tr["direction"], "entry_date": tr["entry_date"], "entry_time": tr["entry_time"],
+                    "entry_price": tr["entry_price"], "hold_days": 2, "days_held": 1,
+                    "stop_pts": tr["stop_pts"], "trail_stop_price": tr["cur_stop_price"],
+                    "unreal_pts": tr["net_pnl"], "tmf_lots": tr["tmf_lots"], "auto_convex": True,
+                })
+                active_msgs.append(
+                    f"• <b>[{tr['strat_name']}]</b> {tr['direction']} <b>{tr['tmf_lots']}口微台</b> "
+                    f"({tr['entry_date']} {tr['entry_time']}進 {tr['entry_price']:,.0f}｜已抱 {hrs_held}/{hrs_max}h)："
+                    f"保護線 <b>{tr['cur_stop_price']:,.0f}</b>｜浮動 <b>{tr['net_pnl']:+.1f} 點</b>"
+                )
+    except Exception as e:
+        print(f"⚠️ 全天候順勢三核 (A2/A1/A3L) 對帳警告：{e}")
+
+    return settled_msgs, active_msgs, open_convex_records
+
+
 def settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map):
     settled_msgs = []
     if "S2" not in strat_cfg:
@@ -787,6 +1185,12 @@ def run_live_strategies():
     print(f"📡 啟動【正式上線策略庫（{active_count} 大認證精銳）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
+    # 先移除前次自動同步之全天候順勢三核暫存開倉紀錄（稍後由最新 15m/30m 狀態機重建）
+    ledger["open_positions"] = [
+        p for p in ledger.get("open_positions", [])
+        if not (p.get("auto_convex") or p.get("strat_id") in CONVEX_GROUP_IDS)
+    ]
+
     name_map = get_stock_name_map()
     hot_sectors = load_hot_sectors_map()
     market_temp, target_exp_pct, temp_cmd_txt = get_today_temperature()
@@ -835,6 +1239,11 @@ def run_live_strategies():
     day_atr3, day_park5, intraday_settled_msgs = get_day_vol_and_settle_intraday(ledger, latest_date, strat_cfg)
     exited_today_msgs.extend(intraday_settled_msgs)
     exited_today_msgs.extend(settle_n1_night_session(ledger, tx, latest_date, strat_cfg))
+
+    convex_settled_msgs, convex_active_msgs, open_convex_records = settle_and_track_convex_strategies(ledger, latest_date, strat_cfg)
+    exited_today_msgs.extend(convex_settled_msgs)
+    holding_msgs.extend(convex_active_msgs)
+
     exited_today_msgs.extend(settle_s2_stock_5m_intraday(ledger, latest_date, strat_cfg, name_map))
 
     remaining_pending = []
@@ -1019,6 +1428,7 @@ def run_live_strategies():
         else:
             still_open.append(pos)
 
+    still_open.extend(open_convex_records)
     ledger["open_positions"] = still_open
 
     raw_candidates = []
@@ -1156,6 +1566,12 @@ def run_live_strategies():
         and float(tx_today.get("day_ret_1d", 0.0)) > 0.0
     )
 
+    a2_sl_l = round(float(np.clip(day_park5 * 0.55, 70.0, 900.0)), 0)
+    a1_sl_l = round(float(np.clip(day_park5 * 0.50, 70.0, 900.0)), 0)
+    a2_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * float(strat_cfg.get("A2", {}).get("risk_pct", 0.0030))) // (a2_sl_l * TMF_POINT_VALUE))))
+    a1_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * float(strat_cfg.get("A1", {}).get("risk_pct", 0.0035))) // (a1_sl_l * TMF_POINT_VALUE))))
+    a3_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * float(strat_cfg.get("A3L", {}).get("risk_pct", 0.0030))) // (a1_sl_l * TMF_POINT_VALUE))))
+
     i2b_line = (
         "• <b>[09:15 I2b 週三避險]</b> 🛑 SKIP 休兵 (0口)" if prep_wd == 2
         else f"• <b>[09:15 I2b AA 1.0%]</b> Parkinson5={day_park5:.0f}點 ➔ <b>{i2b_lots}口微台</b> (SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
@@ -1168,6 +1584,11 @@ def run_live_strategies():
     elif "N1" in strat_cfg:
         intraday_ready_lines.append(
             f"• <b>[15:15 N1 夜盤多 A {n1_risk_p*100:.2f}%]</b> 預備 <b>{n1_lots}口微台</b> (SL {n1_sl:.0f}點｜15:10 自動檢核外資≥150億)"
+        )
+    if any(k in strat_cfg for k in CONVEX_GROUP_IDS):
+        intraday_ready_lines.append(
+            f"• <b>[全天候順勢三核 A2/A1/A3L]</b> 雙槽鎖(上限0.65%) ➔ 預備 <b>{a2_lots}/{a1_lots}/{a3_lots}口微台</b> "
+            f"(在途 <b>{len(open_convex_records)}筆</b>｜對帳啟用)"
         )
     intraday_ready_lines.extend([
         f"• <b>[09:15 S1/S2 B級]</b> S1 <b>{len(s1_dash_candidates)}檔</b>｜S2 <b>{s2_watch_cnt}檔</b>",
@@ -1222,7 +1643,7 @@ def run_live_strategies():
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🎯 今日開盤準備訊號</b>", *next_sig_lines])
     if summary_lines:
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
-    send_telegram_text("\n".join(report), label="8大認證精銳戰報")
+    send_telegram_text("\n".join(report), label=f"{active_count}大認證精銳戰報")
     print(f"🎉 正式上線 {active_count} 大認證精銳策略庫追蹤完成！")
 
 
