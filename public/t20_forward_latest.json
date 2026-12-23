@@ -1,13 +1,13 @@
 {
-  "updated_at": "2026-12-23 08:27",
+  "updated_at": "2026-12-23 23:31",
   "model_version": "m1_v2_sponsor",
-  "signal_date": "2026-12-22",
-  "retrained_today": true,
+  "signal_date": "2026-12-23",
+  "retrained_today": false,
   "model_month": "2026-12",
-  "market_temperature": 54,
-  "market_avg_exp_ret20": 1.7,
-  "high_conv_breadth_pct": 52.0,
-  "defensive_shield_alert": false,
+  "market_temperature": 42,
+  "market_avg_exp_ret20": 1.76,
+  "high_conv_breadth_pct": 72.0,
+  "defensive_shield_alert": true,
   "active_factors": [
     "up_dn_vol_ratio_20d",
     "pos_60d_range",
@@ -22,42 +22,26 @@
   "top5": [
     {
       "rank": 1,
-      "code": "3529",
-      "name": "力旺",
-      "prob_pct": 60.7,
-      "exp_ret_pct": 2.17,
+      "code": "3596",
+      "name": "智易",
+      "prob_pct": 60.5,
+      "exp_ret_pct": 2.13,
       "dual_resonance": true,
-      "close": 4025.0,
-      "atr10_pct": 8.5,
+      "close": 208.0,
+      "atr10_pct": 5.8,
       "v7_bs": 0,
-      "tag": "新進",
-      "chip_highlights": [
-        "資減26.4%",
-        "大戶+0.6%"
-      ]
-    },
-    {
-      "rank": 2,
-      "code": "2379",
-      "name": "瑞昱",
-      "prob_pct": 60.2,
-      "exp_ret_pct": 2.01,
-      "dual_resonance": true,
-      "close": 850.0,
-      "atr10_pct": 6.5,
-      "v7_bs": 1,
       "tag": "新進",
       "chip_highlights": []
     },
     {
-      "rank": 3,
+      "rank": 2,
       "code": "5388",
       "name": "中磊",
-      "prob_pct": 59.9,
-      "exp_ret_pct": 1.93,
+      "prob_pct": 60.5,
+      "exp_ret_pct": 2.12,
       "dual_resonance": true,
-      "close": 93.2,
-      "atr10_pct": 3.7,
+      "close": 102.0,
+      "atr10_pct": 4.6,
       "v7_bs": 0,
       "tag": "新進",
       "chip_highlights": [
@@ -65,38 +49,50 @@
       ]
     },
     {
-      "rank": 4,
-      "code": "2049",
-      "name": "上銀",
-      "prob_pct": 59.0,
-      "exp_ret_pct": 2.04,
+      "rank": 3,
+      "code": "6446",
+      "name": "藥華藥",
+      "prob_pct": 60.4,
+      "exp_ret_pct": 2.03,
       "dual_resonance": true,
-      "close": 411.0,
-      "atr10_pct": 7.9,
+      "close": 1445.0,
+      "atr10_pct": 6.0,
       "v7_bs": 0,
       "tag": "新進",
-      "chip_highlights": [
-        "大戶+0.7%"
-      ]
+      "chip_highlights": []
+    },
+    {
+      "rank": 4,
+      "code": "2379",
+      "name": "瑞昱",
+      "prob_pct": 60.1,
+      "exp_ret_pct": 2.01,
+      "dual_resonance": true,
+      "close": 856.0,
+      "atr10_pct": 6.6,
+      "v7_bs": 1,
+      "tag": "新進",
+      "chip_highlights": []
     },
     {
       "rank": 5,
-      "code": "7765",
-      "name": "中華資安",
-      "prob_pct": 58.9,
-      "exp_ret_pct": 1.98,
+      "code": "3704",
+      "name": "合勤控",
+      "prob_pct": 59.5,
+      "exp_ret_pct": 2.18,
       "dual_resonance": true,
-      "close": 614.0,
-      "atr10_pct": 10.5,
+      "close": 55.9,
+      "atr10_pct": 8.2,
       "v7_bs": 1,
-      "tag": "續留4日",
+      "tag": "新進",
       "chip_highlights": []
     }
   ],
   "dropped_from_prev": [
-    "2368",
-    "3037",
-    "4958",
-    "6223"
+    "2049",
+    "3260",
+    "6526",
+    "7750",
+    "7765"
   ]
 }
