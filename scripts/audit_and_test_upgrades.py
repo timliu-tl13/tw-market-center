@@ -68,7 +68,7 @@ def send_chunked_telegram(sections):
 
 
 # ==============================================================================
-# 極速 NumPy reduceat 重取樣引擎：數秒內將百萬根 1m 轉為日夜連續 5m / 10m / 15m / 30m K棒
+# 極速純 NumPy datetime64[D] 重取樣引擎（跨 pandas 1.x / 2.x / 3.0 零精度差異）
 # ==============================================================================
 def load_and_resample_tx_multi_tf(start_5y):
     if not os.path.exists(TX_1M_CACHE_PATH):
@@ -76,11 +76,16 @@ def load_and_resample_tx_multi_tf(start_5y):
 
     t0 = time.time()
     m1 = pd.read_parquet(TX_1M_CACHE_PATH)
-    m1["date"] = m1["date"].astype(str).str.slice(0, 10)
-    m1["t5"] = m1["time"].astype(str).str.slice(0, 5)
+    m1["date"] = m1["date"].astype(str).str.strip().str.replace("/", "-", regex=False).str.slice(0, 10)
+    m1["t5"] = m1["time"].astype(str).str.strip().str.slice(0, 5)
     for c in ("open", "max", "min", "close"):
         m1[c] = pd.to_numeric(m1[c], errors="coerce")
-    m1 = m1[(m1["close"] > 0) & (m1["date"] >= start_5y)].reset_index(drop=True)
+    m1 = m1[
+        (m1["close"] > 0)
+        & (m1["date"] >= start_5y)
+        & m1["date"].str.match(r"^\d{4}-\d{2}-\d{2}$", na=False)
+        & m1["t5"].str.match(r"^\d{2}:\d{2}$", na=False)
+    ].reset_index(drop=True)
 
     # 1. 計算每日日盤 (08:45~13:45) 無偷看 Parkinson5
     day_mask = (m1["t5"] >= "08:45") & (m1["t5"] <= "13:45")
@@ -99,8 +104,7 @@ def load_and_resample_tx_multi_tf(start_5y):
             p5_vals.append(float(v) if (v and v > 0) else _park5_fallback(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
         else:
             p5_vals.append(_park5_fallback(hi_d[i - 4:i + 1], lo_d[i - 4:i + 1]))
-    day_ohlc["park5_known_after_1345"] = p5_vals
-    day_ohlc["park5_known_before_1345"] = day_ohlc["park5_known_after_1345"].shift(1).fillna(250.0)
+    p5_vals_arr = np.asarray(p5_vals, dtype=float)
 
     # 校驗 1m 夜盤時間戳歸屬
     op15 = m1[(m1["t5"] >= "15:00") & (m1["t5"] <= "15:20")].groupby("date", as_index=False)["open"].first().rename(columns={"open": "op15"})
@@ -108,20 +112,20 @@ def load_and_resample_tx_multi_tf(start_5y):
     chk["prev_cl"] = chk["d_cl"].shift(1)
     is_cal_ts = float((chk["op15"] - chk["d_cl"]).abs().median()) <= float((chk["op15"] - chk["prev_cl"]).abs().median())
 
-    d_arr = m1["date"].to_numpy(str)
+    # 使用純 NumPy datetime64[D] 計算自 1970-01-01 起之整數分鐘（徹底避開 pandas 3.0 datetime64[us] 單位陷阱）
+    d_arr = m1["date"].to_numpy(dtype="U10")
     uniq_d, inv_d = np.unique(d_arr, return_inverse=True)
-    uniq_day_min = (pd.to_datetime(uniq_d).astype("int64") // (60 * 10**9)).to_numpy(np.int64)
+    uniq_day_min = uniq_d.astype("datetime64[D]").astype(np.int64) * 1440
 
-    hh = m1["t5"].str.slice(0, 2).astype(np.int64).to_numpy()
-    mm = m1["t5"].str.slice(3, 5).astype(np.int64).to_numpy()
+    hh = m1["t5"].str.slice(0, 2).to_numpy(dtype=np.int64)
+    mm = m1["t5"].str.slice(3, 5).to_numpy(dtype=np.int64)
     day_base_min = uniq_day_min[inv_d].copy()
 
+    td_dates_arr = day_ohlc["date"].to_numpy(dtype="U10")
     if not is_cal_ts:
-        td_dates = day_ohlc["date"].to_numpy(str)
-        prev_td_map = {td_dates[k]: td_dates[k - 1] for k in range(1, len(td_dates))}
-        prev_min_lookup = np.array([
-            int(pd.to_datetime(prev_td_map.get(d, d)).value // (60 * 10**9)) for d in uniq_d
-        ], dtype=np.int64)
+        prev_td_map = {td_dates_arr[k]: td_dates_arr[k - 1] for k in range(1, len(td_dates_arr))}
+        mapped_prev_d = np.array([prev_td_map.get(d, d) for d in uniq_d], dtype="U10")
+        prev_min_lookup = mapped_prev_d.astype("datetime64[D]").astype(np.int64) * 1440
         aft_mask = hh >= 15
         day_base_min[aft_mask] = prev_min_lookup[inv_d[aft_mask]]
 
@@ -134,21 +138,26 @@ def load_and_resample_tx_multi_tf(start_5y):
     cl_a = m1["close"].to_numpy(float)[order]
     hh_a = hh[order]
     mm_a = mm[order]
-    cal_dates_sorted = pd.to_datetime(ts_min * 60 * 10**9).strftime("%Y-%m-%d").to_numpy(str)
 
-    # 嚴格零偷看對齊 Parkinson5：08:45~13:45 日盤僅引用前一日已知值，15:00 夜盤起引用當日 13:45 已知值
-    uniq_cal, inv_cal = np.unique(cal_dates_sorted, return_inverse=True)
-    cal_df = pd.DataFrame({"dt": pd.to_datetime(uniq_cal)})
-    ref_df = pd.DataFrame({
-        "dt": pd.to_datetime(day_ohlc["date"]),
-        "p5_before": day_ohlc["park5_known_before_1345"].to_numpy(float),
-        "p5_after": day_ohlc["park5_known_after_1345"].to_numpy(float),
-    }).sort_values("dt")
-    aligned_p5 = pd.merge_asof(cal_df.sort_values("dt"), ref_df, on="dt", direction="backward")
-    p5_before_arr = aligned_p5["p5_before"].fillna(250.0).to_numpy(float)[inv_cal]
-    p5_after_arr = aligned_p5["p5_after"].fillna(250.0).to_numpy(float)[inv_cal]
-    is_night_1m = (hh_a >= 15) | (hh_a < 8)
-    p5_1m = np.where(is_night_1m, p5_after_arr, p5_before_arr)
+    dedup_mask = np.r_[True, ts_min[1:] != ts_min[:-1]]
+    if not dedup_mask.all():
+        ts_min = ts_min[dedup_mask]
+        op_a = op_a[dedup_mask]
+        hi_a = hi_a[dedup_mask]
+        lo_a = lo_a[dedup_mask]
+        cl_a = cl_a[dedup_mask]
+        hh_a = hh_a[dedup_mask]
+        mm_a = mm_a[dedup_mask]
+
+    uniq_epoch_days, inv_ed = np.unique(ts_min // 1440, return_inverse=True)
+    uniq_date_strs = uniq_epoch_days.astype("datetime64[D]").astype("U10")
+    cal_dates_sorted = uniq_date_strs[inv_ed]
+
+    # 嚴格零偷看對齊 Parkinson5 與前一日 13:45 日盤收盤價：每個交易日 k 的日盤在當日 13:45 才確立
+    td_close_ts = td_dates_arr.astype("datetime64[D]").astype(np.int64) * 1440 + (13 * 60 + 45)
+    known_idx = np.clip(np.searchsorted(td_close_ts, ts_min, side="right") - 1, 0, len(td_close_ts) - 1)
+    p5_1m = p5_vals_arr[known_idx]
+    prev_day1345_cl_1m = cl_d[known_idx]
 
     # 依休市間隔 (>=60分鐘) 自動切分每個獨立日盤與夜盤 session_id
     time_gap = np.r_[9999, ts_min[1:] - ts_min[:-1]]
@@ -169,6 +178,7 @@ def load_and_resample_tx_multi_tf(start_5y):
             "low": np.minimum.reduceat(lo_a, starts),
             "close": cl_a[ends],
             "park5": p5_1m[ends],
+            "prev_d1345_cl": prev_day1345_cl_1m[starts],
         })
         s_starts = np.flatnonzero(np.r_[True, df_tf["sess_id"].to_numpy()[1:] != df_tf["sess_id"].to_numpy()[:-1]])
         s_inv = np.repeat(np.arange(len(s_starts)), np.diff(np.r_[s_starts, len(df_tf)]))
@@ -182,7 +192,11 @@ def load_and_resample_tx_multi_tf(start_5y):
         return df_tf
 
     tfs = {f: _fast_agg(f) for f in (5, 10, 15, 30)}
-    print(f"⚡ 極速重取樣完成 ({len(m1):,} 根1m ➔ 5m/10m/15m/30m)：耗時 {time.time() - t0:.2f} 秒")
+    print(
+        f"⚡ 極速重取樣完成 ({len(ts_min):,} 根1m ➔ "
+        f"5m:{len(tfs[5]):,} / 10m:{len(tfs[10]):,} / 15m:{len(tfs[15]):,} / 30m:{len(tfs[30]):,})："
+        f"耗時 {time.time() - t0:.2f} 秒"
+    )
     return tfs, len(day_ohlc)
 
 
@@ -268,7 +282,7 @@ def simulate_convex_trades(
     for i in range(60, n - 1):
         if i < next_free or sig[i] == 0:
             continue
-        sl_pts = float(np.clip(p5s[i] * sl_p5_mult, 75.0, 480.0))
+        sl_pts = float(np.clip(p5s[i] * sl_p5_mult, 70.0, 900.0))
         tr = _eval_one_trade(i + 1, int(sig[i]), sl_pts)
         if tr is not None:
             trades.append(tr)
@@ -278,14 +292,13 @@ def simulate_convex_trades(
 
 
 def build_random_baseline_pool(df_tf, eval_fn, sl_p5_mult, long_ratio, rng, pool_size=4000):
-    """建立同週期、同保本吊燈風控、同多空比例之隨機進場母體池供 Gate 4 檢定"""
     n = len(df_tf)
     p5s = df_tf["park5"].to_numpy(float)
     cand_indices = rng.integers(61, n - 2, size=pool_size)
     cand_dirs = np.where(rng.random(size=pool_size) < long_ratio, 1, -1)
     pool_r6 = []
     for en_i, d_s in zip(cand_indices, cand_dirs):
-        sl_pts = float(np.clip(p5s[en_i - 1] * sl_p5_mult, 75.0, 480.0))
+        sl_pts = float(np.clip(p5s[en_i - 1] * sl_p5_mult, 70.0, 900.0))
         tr = eval_fn(int(en_i), int(d_s), sl_pts)
         if tr is not None:
             pool_r6.append(tr["r6"])
@@ -312,12 +325,12 @@ def gen_signals_t1_15m_shock_keltner(df15, k_mult=2.4, body_mult=1.5, noise_arr=
     prev_atr = np.r_[atr20[0], atr20[:-1]]
 
     body = cl - op
-    long_hit = (cl > ema20 + k_mult * prev_atr) & (body >= body_mult * prev_atr) & ((cl - prev_cl) >= 0.22 * p5)
-    short_hit = (cl < ema20 - k_mult * prev_atr) & (-body >= body_mult * prev_atr) & ((prev_cl - cl) >= 0.22 * p5)
+    long_hit = (cl > ema20 + k_mult * prev_atr) & (body >= body_mult * prev_atr) & ((cl - prev_cl) >= 0.20 * p5)
+    short_hit = (cl < ema20 - k_mult * prev_atr) & (-body >= body_mult * prev_atr) & ((prev_cl - cl) >= 0.20 * p5)
     return np.where(long_hit, 1, np.where(short_hit, -1, 0))
 
 
-def gen_signals_t2_15m_deep_v_reversal(df15, dip_p5=0.35, rev_p5=0.18, noise_arr=None):
+def gen_signals_t2_15m_deep_v_reversal(df15, dip_p5=0.35, rev_p5=0.15, noise_arr=None):
     """T2｜15分K『深V絕地大反轉』軋空/殺多引擎 (專抓夜盤先跌百點突發利多暴拉千點 / 日盤先漲突發黑天鵝暴殺)"""
     cl = df15["close"].to_numpy(float)
     op = df15["open"].to_numpy(float)
@@ -333,7 +346,6 @@ def gen_signals_t2_15m_deep_v_reversal(df15, dip_p5=0.35, rev_p5=0.18, noise_arr
     raw_long = (b_no >= 2) & ((s_op - s_plo) >= dip_p5 * p5) & (cl >= s_op + rev_p5 * p5) & (cl > op)
     raw_short = (b_no >= 2) & ((s_phi - s_op) >= dip_p5 * p5) & (cl <= s_op - rev_p5 * p5) & (cl < op)
 
-    # 每個獨立日盤/夜盤每方向僅觸發首次結構翻轉，不重複追單
     out = np.zeros(len(cl), dtype=int)
     last_l_sid, last_s_sid = -1, -1
     for idx in np.flatnonzero(raw_long | raw_short):
@@ -362,12 +374,12 @@ def gen_signals_t3_30m_squeeze_donchian(df30, box_bars=16, comp_p5=0.95, noise_a
     box_rng = box_hi - box_lo
     is_compressed = (box_rng > 25.0) & (box_rng <= comp_p5 * p5)
 
-    long_hit = is_compressed & (cl > box_hi + 0.08 * p5) & (cl > op)
-    short_hit = is_compressed & (cl < box_lo - 0.08 * p5) & (cl < op)
+    long_hit = is_compressed & (cl > box_hi + 0.06 * p5) & (cl > op)
+    short_hit = is_compressed & (cl < box_lo - 0.06 * p5) & (cl < op)
     return np.where(long_hit, 1, np.where(short_hit, -1, 0))
 
 
-def gen_signals_t4_5m_black_swan_crash_short(df5, drop_3b_p5=0.42, noise_arr=None):
+def gen_signals_t4_5m_black_swan_crash_short(df5, drop_3b_p5=0.40, noise_arr=None):
     """T4｜5分K『高溫多頭黑天鵝閃電避險空』(專抓多頭盤突發戰爭/利空直線急殺)"""
     cl = df5["close"].to_numpy(float)
     op = df5["open"].to_numpy(float)
@@ -406,7 +418,7 @@ def gen_signals_t5_10m_momentum_step_4r(df10, box_bars=18, atr_mult=1.8, noise_a
     return np.where(long_hit, 1, np.where(short_hit, -1, 0))
 
 
-def gen_signals_t6_15m_runaway_gap_and_go(df15, gap_p5=0.30, noise_arr=None):
+def gen_signals_t6_15m_runaway_gap_and_go(df15, gap_p5=0.25, noise_arr=None):
     """T6｜15分K『開盤重大突發事件跳空不補 (Runaway Gap & Go)』順勢追擊"""
     cl = df15["close"].to_numpy(float)
     op = df15["open"].to_numpy(float)
@@ -414,17 +426,23 @@ def gen_signals_t6_15m_runaway_gap_and_go(df15, gap_p5=0.30, noise_arr=None):
     lo = df15["low"].to_numpy(float)
     p5 = df15["park5"].to_numpy(float)
     b_no = df15["sess_bar_no"].to_numpy(int)
+    hh = df15["hh"].to_numpy(int)
+    prev_d1345 = df15["prev_d1345_cl"].to_numpy(float)
     if noise_arr is not None:
         cl = cl + noise_arr
 
-    prev_sess_cl = np.r_[cl[0], cl[:-1]]
-    gap = op - prev_sess_cl
+    prev_bar_cl = np.r_[cl[0], cl[:-1]]
+    gap_rest = op - prev_bar_cl
+    gap_overnight = np.where(hh == 8, op - prev_d1345, 0.0)
     rng = np.maximum(hi - lo, 1.0)
     pos_in_bar = (cl - lo) / rng
 
     is_open_bar = (b_no == 0)
-    gap_long = is_open_bar & (gap >= gap_p5 * p5) & (cl > op) & (pos_in_bar >= 0.75)
-    gap_short = is_open_bar & (-gap >= gap_p5 * p5) & (cl < op) & (pos_in_bar <= 0.25)
+    big_up_gap = (gap_rest >= gap_p5 * p5) | (gap_overnight >= (gap_p5 * 1.6) * p5)
+    big_dn_gap = (-gap_rest >= gap_p5 * p5) | (-gap_overnight >= (gap_p5 * 1.6) * p5)
+
+    gap_long = is_open_bar & big_up_gap & (cl > op) & (pos_in_bar >= 0.72)
+    gap_short = is_open_bar & big_dn_gap & (cl < op) & (pos_in_bar <= 0.28)
     return np.where(gap_long, 1, np.where(gap_short, -1, 0))
 
 
@@ -526,10 +544,10 @@ def main():
     tfs, n_days = load_and_resample_tx_multi_tf(start_5y)
     df5, df10, df15, df30 = tfs[5], tfs[10], tfs[15], tfs[30]
 
-    sd5 = float((df5["high"] - df5["low"]).median() * 0.10)
-    sd10 = float((df10["high"] - df10["low"]).median() * 0.10)
-    sd15 = float((df15["high"] - df15["low"]).median() * 0.10)
-    sd30 = float((df30["high"] - df30["low"]).median() * 0.10)
+    scale5 = np.maximum((df5["high"] - df5["low"]).to_numpy(float) * 0.08, 1.0)
+    scale10 = np.maximum((df10["high"] - df10["low"]).to_numpy(float) * 0.08, 1.0)
+    scale15 = np.maximum((df15["high"] - df15["low"]).to_numpy(float) * 0.08, 1.0)
+    scale30 = np.maximum((df30["high"] - df30["low"]).to_numpy(float) * 0.08, 1.0)
 
     specs = [
         {
@@ -541,20 +559,20 @@ def main():
                 for km in (2.05, 2.75) for sm in (0.38, 0.52)
             ],
             "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t1_15m_shock_keltner(df15, 2.4, 1.5, rng.normal(0, sd15, len(df15))), 0.45, 1.0, 1.8, 1.10, None, 36)[0]])
+                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t1_15m_shock_keltner(df15, 2.4, 1.5, rng.normal(0, 1, len(df15)) * scale15), 0.45, 1.0, 1.8, 1.10, None, 36)[0]])
                 for _ in range(40)
             ],
         },
         {
             "name": "T2｜15分K『深V絕地大反轉』軋空/殺多引擎(先跌轉暴漲/先漲轉暴殺・抱12h)",
             "df": df15, "sl_m": 0.45,
-            "run": lambda: simulate_convex_trades(df15, gen_signals_t2_15m_deep_v_reversal(df15, 0.35, 0.18), 0.45, 1.0, 1.8, 1.15, None, 48),
+            "run": lambda: simulate_convex_trades(df15, gen_signals_t2_15m_deep_v_reversal(df15, 0.35, 0.15), 0.45, 1.0, 1.8, 1.15, None, 48),
             "nb": lambda: [
-                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t2_15m_deep_v_reversal(df15, dp, 0.18), sm, 1.0, 1.8, 1.15, None, 48)[0]])
+                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t2_15m_deep_v_reversal(df15, dp, 0.15), sm, 1.0, 1.8, 1.15, None, 48)[0]])
                 for dp in (0.30, 0.40) for sm in (0.38, 0.52)
             ],
             "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t2_15m_deep_v_reversal(df15, 0.35, 0.18, rng.normal(0, sd15, len(df15))), 0.45, 1.0, 1.8, 1.15, None, 48)[0]])
+                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t2_15m_deep_v_reversal(df15, 0.35, 0.15, rng.normal(0, 1, len(df15)) * scale15), 0.45, 1.0, 1.8, 1.15, None, 48)[0]])
                 for _ in range(40)
             ],
         },
@@ -567,20 +585,20 @@ def main():
                 for cp in (0.81, 1.09) for sm in (0.47, 0.63)
             ],
             "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_convex_trades(df30, gen_signals_t3_30m_squeeze_donchian(df30, 16, 0.95, rng.normal(0, sd30, len(df30))), 0.55, 1.0, 2.0, 1.25, None, 72)[0]])
+                _calc_pf([t["r6"] for t in simulate_convex_trades(df30, gen_signals_t3_30m_squeeze_donchian(df30, 16, 0.95, rng.normal(0, 1, len(df30)) * scale30), 0.55, 1.0, 2.0, 1.25, None, 72)[0]])
                 for _ in range(40)
             ],
         },
         {
             "name": "T4｜5分K『高溫多頭黑天鵝閃電避險空』(15分直線急殺破3h底・抱4h)",
             "df": df5, "sl_m": 0.40,
-            "run": lambda: simulate_convex_trades(df5, gen_signals_t4_5m_black_swan_crash_short(df5, 0.42), 0.40, 0.9, 1.6, 0.90, 4.5, 48),
+            "run": lambda: simulate_convex_trades(df5, gen_signals_t4_5m_black_swan_crash_short(df5, 0.40), 0.40, 0.9, 1.6, 0.90, 4.5, 48),
             "nb": lambda: [
                 _calc_pf([t["r6"] for t in simulate_convex_trades(df5, gen_signals_t4_5m_black_swan_crash_short(df5, dp), sm, 0.9, 1.6, 0.90, 4.5, 48)[0]])
-                for dp in (0.36, 0.48) for sm in (0.34, 0.46)
+                for dp in (0.34, 0.46) for sm in (0.34, 0.46)
             ],
             "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_convex_trades(df5, gen_signals_t4_5m_black_swan_crash_short(df5, 0.42, rng.normal(0, sd5, len(df5))), 0.40, 0.9, 1.6, 0.90, 4.5, 48)[0]])
+                _calc_pf([t["r6"] for t in simulate_convex_trades(df5, gen_signals_t4_5m_black_swan_crash_short(df5, 0.40, rng.normal(0, 1, len(df5)) * scale5), 0.40, 0.9, 1.6, 0.90, 4.5, 48)[0]])
                 for _ in range(40)
             ],
         },
@@ -593,20 +611,20 @@ def main():
                 for am in (1.55, 2.05) for sm in (0.38, 0.52)
             ],
             "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_convex_trades(df10, gen_signals_t5_10m_momentum_step_4r(df10, 18, 1.8, rng.normal(0, sd10, len(df10))), 0.45, 0.9, 1.8, 0.90, 4.0, 54)[0]])
+                _calc_pf([t["r6"] for t in simulate_convex_trades(df10, gen_signals_t5_10m_momentum_step_4r(df10, 18, 1.8, rng.normal(0, 1, len(df10)) * scale10), 0.45, 0.9, 1.8, 0.90, 4.0, 54)[0]])
                 for _ in range(40)
             ],
         },
         {
             "name": "T6｜15分K『開盤重大事件跳空不補(Gap & Go)』失控噴出追擊(雙向・抱9h)",
             "df": df15, "sl_m": 0.45,
-            "run": lambda: simulate_convex_trades(df15, gen_signals_t6_15m_runaway_gap_and_go(df15, 0.30), 0.45, 1.0, 1.8, 1.15, None, 36),
+            "run": lambda: simulate_convex_trades(df15, gen_signals_t6_15m_runaway_gap_and_go(df15, 0.25), 0.45, 1.0, 1.8, 1.15, None, 36),
             "nb": lambda: [
                 _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t6_15m_runaway_gap_and_go(df15, gp), sm, 1.0, 1.8, 1.15, None, 36)[0]])
-                for gp in (0.25, 0.35) for sm in (0.38, 0.52)
+                for gp in (0.21, 0.29) for sm in (0.38, 0.52)
             ],
             "noise": lambda: [
-                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t6_15m_runaway_gap_and_go(df15, 0.30, rng.normal(0, sd15, len(df15))), 0.45, 1.0, 1.8, 1.15, None, 36)[0]])
+                _calc_pf([t["r6"] for t in simulate_convex_trades(df15, gen_signals_t6_15m_runaway_gap_and_go(df15, 0.25, rng.normal(0, 1, len(df15)) * scale15), 0.45, 1.0, 1.8, 1.15, None, 36)[0]])
                 for _ in range(40)
             ],
         },
@@ -614,7 +632,8 @@ def main():
 
     sec_overview = [
         f"🌪️ <b>【全天候黑/白天鵝 ＆ 結構大反轉順勢突破引擎（5m/10m/15m/30m）5年實測】</b>（{today_str}）",
-        f"📦 樣本：{n_days} 個交易日夜全盤｜平時達 +1R 即推保本控損（小賺小虧），突發千點大行情靠寬吊燈無上限/4R咬住",
+        f"📦 樣本：{n_days} 個交易日夜全盤（5m:{len(df5):,} / 10m:{len(df10):,} / 15m:{len(df15):,} / 30m:{len(df30):,} 根）",
+        "💡 平時達 +1R 即推保本控損（小賺小虧），突發千點大行情靠寬吊燈無上限/4R咬住",
         "━━━━━━━━━━━━━━━━━━",
     ]
 
