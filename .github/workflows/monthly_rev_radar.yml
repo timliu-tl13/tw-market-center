@@ -39,25 +39,29 @@ jobs:
         run: |
           pip install --quiet numpy pandas pyarrow requests cryptography
 
-      - name: Run Monthly Revenue Dual-King & Sector Divergence Radar
+      - name: Run Monthly Revenue Dual-King & Sector Divergence Radar (AES-256 Vault)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          ALPHA_LAB_PASSWORD: ${{ secrets.ALPHA_LAB_PASSWORD }}
         run: |
           python scripts/run_monthly_rev_radar.py
 
-      - name: Commit and push updated monthly_rev_radar.json
+      - name: Commit encrypted monthly_rev_radar_vault.json & remove legacy plaintext
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ -f public/monthly_rev_radar.json ]; then
+          if [ -f public/monthly_rev_radar_vault.json ]; then
+            git add public/monthly_rev_radar_vault.json
+            git rm -f --ignore-unmatch public/monthly_rev_radar.json || true
+          elif [ -f public/monthly_rev_radar.json ]; then
             git add public/monthly_rev_radar.json
-            if ! git diff --cached --quiet; then
-              git commit -m "chore: update monthly revenue radar state & JSON"
-              for i in 1 2 3; do
-                git pull --rebase origin main && git push origin main && break
-                sleep 4
-              done
-            fi
+          fi
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update AES-256 encrypted monthly revenue radar vault"
+            for i in 1 2 3; do
+              git pull --rebase origin main && git push origin main && break
+              sleep 4
+            done
           fi
