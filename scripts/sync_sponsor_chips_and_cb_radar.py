@@ -2,6 +2,7 @@ import os
 import re
 import sys
 import json
+import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
@@ -56,14 +57,41 @@ def send_tg(msg):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         return
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
-    try:
-        _SESSION.post(
-            url,
-            json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True},
-            timeout=20,
-        )
-    except Exception as e:
-        print(f"⚠️ Telegram 推播異常: {e}")
+    safe_html = (
+        msg.replace("<b>", "__B_OPEN__").replace("</b>", "__B_CLOSE__")
+        .replace("<code>", "__C_OPEN__").replace("</code>", "__C_CLOSE__")
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("__B_OPEN__", "<b>").replace("__B_CLOSE__", "</b>")
+        .replace("__C_OPEN__", "<code>").replace("__C_CLOSE__", "</code>")
+    )
+    for chunk in [safe_html[i:i + 3800] for i in range(0, len(safe_html), 3800)]:
+        payload = {
+            "chat_id": TG_CHAT_ID,
+            "text": chunk,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        for attempt in range(3):
+            try:
+                resp = _SESSION.post(url, json=payload, timeout=20)
+                if resp.status_code == 200:
+                    break
+                if resp.status_code == 400 and "parse entities" in resp.text:
+                    plain_text = (
+                        chunk.replace("<b>", "").replace("</b>", "")
+                        .replace("<code>", "").replace("</code>", "")
+                        .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                    )
+                    r2 = _SESSION.post(
+                        url,
+                        json={"chat_id": TG_CHAT_ID, "text": plain_text, "disable_web_page_preview": True},
+                        timeout=20,
+                    )
+                    if r2.status_code == 200:
+                        break
+            except Exception as e:
+                print(f"⚠️ Telegram 推播異常 (第 {attempt + 1} 次): {e}")
+            time.sleep(2 * (attempt + 1))
 
 
 def finmind_query(dataset, data_id=None, start_date=None, end_date=None, timeout=20):
@@ -285,6 +313,127 @@ def load_dashboard_name_and_v7():
         except Exception:
             pass
     return name_map, v7_bs_map
+
+
+def _group_cb_records_by_stock(records, exclude_codes=None):
+    """將同一檔現貨母股的多檔異動可轉債自動合併為單一母股卡片（例如 35266 + 35267 合併為 3526 凡甲 雙債共振）"""
+    exclude_codes = exclude_codes or set()
+    grouped = {}
+    order = []
+    for r in records:
+        uc = str(r["code"]).strip()
+        if uc in exclude_codes:
+            continue
+        if uc not in grouped:
+            grouped[uc] = {"lead": r, "cbs": [r]}
+            order.append(uc)
+        else:
+            grouped[uc]["cbs"].append(r)
+            if r["score"] > grouped[uc]["lead"]["score"]:
+                grouped[uc]["lead"] = r
+    return [grouped[uc] for uc in order]
+
+
+def _describe_single_cb_trigger(cb_rec):
+    parts = [f"債<code>{cb_rec['cb_id']}</code>收<b>{cb_rec['cb_close']}</b>"]
+    if cb_rec["cb_vol_r20"] >= 1.8:
+        parts.append(f"爆量<b>{cb_rec['cb_vol_r20']}x</b>({cb_rec['cb_vol']}張)")
+    else:
+        parts.append(f"量{cb_rec['cb_vol']}張")
+    if cb_rec["cbas_z60"] >= 1.5:
+        parts.append(f"CBAS看漲拆解<b>{cb_rec['cbas_z60']:+.1f}σ</b>")
+    if cb_rec.get("conv_premium_pct") is not None:
+        parts.append(f"溢價{cb_rec['conv_premium_pct']:+.1f}%")
+    return "・".join(parts)
+
+
+def _diagnose_tier_b_caution(lead_rec):
+    """自動診斷為何該股落入 B 級觀察區，直接點出風險避免研究員盲目接刀"""
+    warns = []
+    bias = float(lead_rec.get("bias_ma20_pct", 0.0))
+    tdcc = float(lead_rec.get("tdcc_big400_chg2w", 0.0))
+    m10 = float(lead_rec.get("margin_chg_10d_pct", 0.0))
+    vbs = int(lead_rec.get("v7_bs", 0) or 0)
+
+    if bias < -4.0:
+        warns.append(f"⚠️現貨破月線弱勢({bias:+.1f}%・勿急接刀)")
+    elif bias > 9.0:
+        warns.append(f"⚠️短線乖離偏高({bias:+.1f}%・勿追高)")
+    if tdcc < -0.20:
+        warns.append(f"⚠️400張大戶減碼({tdcc:+.2f}%)")
+    if m10 >= 10.0:
+        warns.append(f"⚠️10日散戶融資大增({m10:+.1f}%)")
+    if vbs >= 2:
+        warns.append(f"⚠️短線分點惡化({vbs}分)")
+    if not warns:
+        warns.append("現貨大戶尚未明顯加碼(先放觀察)")
+    return " / ".join(warns)
+
+
+def format_cb_cbas_telegram_message(latest_d, total_scanned_cbs, tier_a, tier_b):
+    """標題下第一行直接寫多方研究結論、合併同公司多檔可轉債，並標明 B 級風險原因"""
+    a_groups = _group_cb_records_by_stock(tier_a)
+    a_codes = {g["lead"]["code"] for g in a_groups}
+    b_groups = _group_cb_records_by_stock(tier_b, exclude_codes=a_codes)
+
+    header = f"💎 <b>【22:40 波段多方挖寶｜CB/CBAS 可轉債大戶鎖倉雷達】</b>（{latest_d}）"
+
+    if a_groups:
+        top_a_labels = []
+        for g in a_groups[:3]:
+            ld = g["lead"]
+            cb_cnt_tag = f"/{len(g['cbs'])}債齊點火" if len(g["cbs"]) >= 2 else ""
+            top_a_labels.append(f"{ld['code']} {ld['stock_name']}(現{ld['stock_close']}{cb_cnt_tag})")
+        more_a = f" 等{len(a_groups)}檔" if len(a_groups) > 3 else ""
+        conclusion = (
+            f"👉 <b>結論：🔥 優先納入基本面做多研究 {len(a_groups)} 檔 ➔ {'、'.join(top_a_labels)}{more_a}</b>"
+            f"（債市點火＋現貨大戶吸籌共振；下方 B 級僅供觀察勿直接接刀）"
+        )
+    elif b_groups:
+        conclusion = (
+            f"👉 <b>結論：⚪ 今日無「債＋股大戶共振」之 A 級首選</b>"
+            f"（下方 B 級 {len(b_groups)} 檔僅可轉債單邊異動、現貨籌碼未跟上，先觀察勿盲買）"
+        )
+    else:
+        conclusion = "👉 <b>結論：⚪ 今日全市場可轉債無顯著甜蜜區爆量或 CBAS 鎖倉異動</b>"
+
+    lines = [header, conclusion, "━━━━━━━━━━━━━━━━━━"]
+
+    if a_groups:
+        lines.append(f"🔥 <b>【A級｜優先研究做多】（共 {len(a_groups)} 檔母股｜債市鎖碼＋現貨大戶吸籌／資減）</b>")
+        for idx, g in enumerate(a_groups[:5], 1):
+            ld = g["lead"]
+            cbs = g["cbs"]
+            ma20_ref = round(ld["stock_close"] / max(0.2, (1.0 + ld["bias_ma20_pct"] / 100.0)), 2)
+            multi_badge = f" 🔥<b>{len(cbs)}檔可轉債同步點火</b>" if len(cbs) >= 2 else ""
+            cb_desc = " ； ".join([_describe_single_cb_trigger(c) for c in cbs[:3]])
+            lines.append(
+                f"{idx}. 🔥 <code>{ld['code']}</code> <b>{ld['stock_name']}</b>{multi_badge}｜現貨 <b>{ld['stock_close']}</b> ({ld['stock_ret_pct']:+.1f}%)｜🛡️月線支撐參考 <b>{ma20_ref}</b>\n"
+                f"   ├ 債市訊號：{cb_desc}\n"
+                f"   └ 現貨驗證：400張大戶2週 <b>{ld['tdcc_big400_chg2w']:+.2f}%</b> ｜ 10日融資 <b>{ld['margin_chg_10d_pct']:+.1f}%</b> ｜ 月乖離 {ld['bias_ma20_pct']:+.1f}%"
+            )
+    else:
+        lines.append("🔥 <b>【A級｜優先研究做多】</b>今日無同時滿足「債市點火＋現貨大戶未減碼」之標的。")
+
+    if b_groups:
+        lines.append("──────────────────")
+        lines.append(f"⚡ <b>【B級｜僅供觀察勿盲買】（共 {len(b_groups)} 檔母股｜單純債市異動，留意下方現貨風險）</b>")
+        for idx, g in enumerate(b_groups[:4], 1):
+            ld = g["lead"]
+            cbs = g["cbs"]
+            cb_desc = " ； ".join([_describe_single_cb_trigger(c) for c in cbs[:2]])
+            caution_txt = _diagnose_tier_b_caution(ld)
+            lines.append(
+                f"{idx}. ⚡ <code>{ld['code']}</code> <b>{ld['stock_name']}</b>｜現貨 <b>{ld['stock_close']}</b> ({ld['stock_ret_pct']:+.1f}%・月乖離 {ld['bias_ma20_pct']:+.1f}%)\n"
+                f"   ├ 債市異動：{cb_desc}\n"
+                f"   └ 暫列B級原因：{caution_txt}"
+            )
+
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        f"🔎 掃描母體：全市場 <b>{total_scanned_cbs} 檔</b>現役可轉債（註：本榜為<b>多方波段研究</b>線索，非當沖放空訊號）",
+    ])
+    return "\n".join(lines)
 
 
 def run_full_market_cb_cbas_radar(info_df, today_str):
@@ -531,41 +680,7 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
     with open(OUT_RADAR_JSON, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    lines = [
-        f"💎 <b>【研究員私房雷達：全市場 CB/CBAS 鎖倉 ＆ 大戶吸籌榜】</b>（{latest_d}）",
-        f"🔎 掃描全市場 <b>{len(active_cbs)} 檔</b> 現役可轉債｜A級共振 <b>{len(tier_a)} 檔</b>｜B級觀察 <b>{len(tier_b)} 檔</b>",
-        "━━━━━━━━━━━━━━━━━━",
-    ]
-
-    def _fmt_cb_row(idx, r, icon):
-        prem_s = f"｜溢價 {r['conv_premium_pct']:+.1f}%" if r["conv_premium_pct"] is not None else ""
-        cbas_s = f"｜CBAS Z <b>{r['cbas_z60']:+.1f}σ</b>" if r["cbas_z60"] >= 1.5 else ""
-        chip_tags = []
-        if r["tdcc_big400_chg2w"] < -0.5:
-            chip_tags.append(f"⚠️400張大戶2週 {r['tdcc_big400_chg2w']:+.2f}%")
-        elif r["tdcc_big400_chg2w"] != 0:
-            chip_tags.append(f"400張大戶2週 {r['tdcc_big400_chg2w']:+.2f}%")
-        if r["margin_chg_10d_pct"] != 0:
-            chip_tags.append(f"10日資 {r['margin_chg_10d_pct']:+.1f}%")
-        chip_s = " / ".join(chip_tags) if chip_tags else "籌碼中性"
-        return (
-            f"{idx}. {icon} <code>{r['code']}</code> <b>{r['stock_name']}</b>（債 <code>{r['cb_id']}</code> 收 <b>{r['cb_close']}</b> / 量 {r['cb_vol']}張・<b>{r['cb_vol_r20']}x</b>{prem_s}{cbas_s}）\n"
-            f"   └ 現貨 {r['stock_close']} ({r['stock_ret_pct']:+.1f}%・月乖離 {r['bias_ma20_pct']:+.1f}%)｜{chip_s}"
-        )
-
-    if tier_a:
-        lines.append("🔥 <b>[A級] CB/CBAS 點火 ＋ 大戶吸籌／資減共振（已過濾大戶減碼股）：</b>")
-        for i, r in enumerate(tier_a[:5], 1):
-            lines.append(_fmt_cb_row(i, r, "🔥"))
-    else:
-        lines.append("• 今日無同時滿足『CB/CBAS 甜蜜區爆量 ＋ 大戶未減碼共振』之 A 級標的")
-
-    if tier_b:
-        lines.append("⚡ <b>[B級] CB 甜蜜區爆量 ／ CBAS 拆解異常觀察：</b>")
-        for i, r in enumerate(tier_b[:4], 1):
-            lines.append(_fmt_cb_row(i, r, "⚡"))
-
-    msg = "\n".join(lines)
+    msg = format_cb_cbas_telegram_message(latest_d, len(active_cbs), tier_a, tier_b)
     print(msg)
     send_tg(msg)
 
