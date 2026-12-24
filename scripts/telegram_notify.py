@@ -779,7 +779,6 @@ def resolve_i2b_v2_track2_chip(today_str, prev_tx_date="", prev_bias20=None):
                 if not sub.empty:
                     last_row = sub.iloc[-1]
                     b_date = str(last_row["date"])
-                    # 若與已知最近交易日一致，或距今 <= 5 個日曆日內（涵蓋週末連假）則直接採用
                     gap_days = (datetime.strptime(today_str, "%Y-%m-%d") - datetime.strptime(b_date, "%Y-%m-%d")).days
                     if (not prev_tx_date and gap_days <= 5) or (b_date >= prev_tx_date):
                         if pd.notna(last_row.get("tech_bk_ratio")) and pd.notna(last_row.get("tech_up_ratio")) and pd.notna(last_row.get("elec_fin_foreign_yi")):
@@ -799,7 +798,8 @@ def resolve_i2b_v2_track2_chip(today_str, prev_tx_date="", prev_bias20=None):
         return {
             "ready": False, "armed": False, "ref_date": prev_tx_date,
             "drain": None, "ef_yi": None, "bias20": prev_bias20,
-            "status_line": "• 軌二跨日乾柴：⚪ 昨日電金廣度資料未就緒（本次僅監控軌一）",
+            "fail_brief": "昨廣度資料未就緒",
+            "compact_line": "⚪未上膛 (昨電金廣度未就緒，僅監控軌一)",
         }
 
     drain = chip_info["tech_drain_spread"]
@@ -808,8 +808,17 @@ def resolve_i2b_v2_track2_chip(today_str, prev_tx_date="", prev_bias20=None):
     e_ok = ef_yi <= I2B_T2_ELEC_FIN_YI_MAX
     b_ok = True if prev_bias20 is None else (prev_bias20 < I2B_T2_BIAS20_MAX)
     armed = bool(d_ok and e_ok and b_ok)
-    b_txt = f"｜月乖離 <b>{prev_bias20:+.1f}%</b> ({'✅' if b_ok else '❌'} &lt;2.5%)" if prev_bias20 is not None else ""
-    badge = "🔥 <b>已上膛</b>" if armed else "⚪ 未上膛"
+
+    fails = []
+    if not d_ok:
+        fails.append(f"破位差{drain:+.2f}<0.25")
+    if not e_ok:
+        fails.append(f"外資電金{ef_yi:+.0f}億>-15億")
+    if not b_ok and prev_bias20 is not None:
+        fails.append(f"月乖離{prev_bias20:+.1f}%≥2.5%")
+
+    b_txt = f" / 乖離{prev_bias20:+.1f}%{'✅' if b_ok else '❌'}" if prev_bias20 is not None else ""
+    badge = "🔥<b>已上膛</b>" if armed else "⚪未上膛"
 
     return {
         "ready": True,
@@ -818,9 +827,10 @@ def resolve_i2b_v2_track2_chip(today_str, prev_tx_date="", prev_bias20=None):
         "drain": drain,
         "ef_yi": ef_yi,
         "bias20": prev_bias20,
-        "status_line": (
-            f"• 昨({chip_info['ref_date']})軌二乾柴：{badge}｜電子破位差 <b>{drain:+.2f}</b> ({'✅' if d_ok else '❌'} ≥0.25)｜"
-            f"外資電金差 <b>{ef_yi:+.0f}億</b> ({'✅' if e_ok else '❌'} ≤-15億){b_txt}"
+        "fail_brief": "、".join(fails) if fails else "",
+        "compact_line": (
+            f"{badge} (昨{chip_info['ref_date']} 破位差{drain:+.2f}{'✅' if d_ok else '❌'} / "
+            f"外資電金{ef_yi:+.0f}億{'✅' if e_ok else '❌'}{b_txt})"
         ),
     }
 
@@ -890,83 +900,49 @@ def fetch_live_bundle_with_retry(expected_date, retries=2, sleep_sec=30):
     return None, None
 
 
-def build_0915_kbar_tendency_lines(tx_q, snap, wd=None, t2_hit=False):
+def summarize_0915_tendency_1liner(tx_q, snap, wd=None, t2_hit=False):
     r15 = float(tx_q.get("ret_open_pct", 0.0))
     gap = float(tx_q.get("gap_pct", 0.0))
     tsmc_r = float(snap.get("tsmc_ret", 0.0))
     tech_bk = float(snap.get("tech_bk_ratio", 0.5))
 
-    lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        f"🔮 <b>【09:15 日內紅黑K與續航傾向】</b>（較08:45開盤 <b>{r15:+.2f}%</b>）"
-    ]
     if gap >= 0.15 and tsmc_r <= 0.0 and tech_bk >= 0.65:
-        lines.extend([
-            "🟢 燈號：<b>開高翻黑誘多壓盤日</b>（3年盲測收黑K約 <b>81%</b>｜續跌率約 <b>67%</b>）",
-            "💡 建議：歷史盲測 09:15 後平均再跌約 78~162 點，利於空方訊號執行，現貨多單暫勿急接。"
-        ])
+        base = "🟢開高翻黑壓盤日(歷史黑K約81%)"
     elif t2_hit:
-        lines.extend([
-            "🩸 燈號：<b>跨日電子失血延續補跌日</b>（3年盲測空方勝率約 <b>65%</b>｜賺賠比約 <b>2.8:1</b>）",
-            "💡 建議：昨日外資抽血電子板塊且今早半數電子續翻黑，易現拉積掩護中游出貨補跌，順勢執行 I2b 軌二空單。"
-        ])
+        base = "🩸跨日失血補跌日(空方勝率約65%)"
     elif r15 <= -0.30 and tsmc_r <= 0.0 and tech_bk >= 0.65:
-        lines.extend([
-            "🟢 燈號：<b>強空共振破線日</b>（3年盲測收黑K約 <b>86%</b>｜續跌率約 <b>61%</b>）",
-            "💡 建議：歷史盲測 09:15 後平均再跌約 58~88 點，空方動能偏強，多頭反彈宜防守減碼。"
-        ])
+        base = "🟢強空共振破線日(歷史黑K約86%)"
     elif r15 >= 0.30 and tsmc_r > 0.0 and tech_bk <= 0.20:
-        lines.extend([
-            "⚠️ 燈號：<b>早盤急拉防追高警示</b>（盲測全日雖易收紅K約 <b>71%</b>，但追高續漲率僅約 <b>33%</b>）",
-            "💡 建議：歷史盲測 09:15 追價至尾盤平均回吐約 38~79 點，忌在此刻追多加碼，靜待 09:30 看電子擴散。"
-        ])
+        base = "⚠️急拉防追高(追多續漲率僅約33%)"
     else:
-        lines.extend([
-            "⚪ 燈號：<b>早盤中性拉鋸</b>（未觸發極端單邊條件，紅黑K接近常態五五波）",
-            "💡 建議：盤中方向尚無顯著統計優勢，依個別策略點位紀律操作，不額外加減碼。"
-        ])
+        base = f"⚪早盤中性拉鋸(較開盤{r15:+.2f}%)"
 
     if wd == 1:
-        lines.append("🖤 <b>週二日曆順風</b>：近3年盲測週二台指收黑K率 64.5%、個股5年黑K率 54.1% 均居全週最高，空單與打黑K順風。")
+        base += "｜🖤週二空方順風"
     elif wd == 2:
-        lines.append("⚠️ <b>週三結算提醒</b>：週選結算日午盤易有莊家 Gamma 釘住支撐（台指黑K率僅 44%），個股空單若有獲利宜逢低分批落袋。")
-    return lines
+        base += "｜⚠️週三結算防拉尾盤"
+    return base
 
 
-def build_0930_kbar_tendency_lines(tx_q, snap):
+def summarize_0930_tendency_1liner(tx_q, snap):
     r30 = float(tx_q.get("ret_open_pct", 0.0))
     pos30 = float(tx_q.get("day_pos", 0.5))
     tech_r = float(snap.get("tech_ret", 0.0))
     core_bk = float(snap.get("core_bk_ratio", 0.5))
 
-    lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        f"🔮 <b>【09:30 日內紅黑K與續航傾向】</b>（較開盤 <b>{r30:+.2f}%</b>｜早盤高低位階 <b>{pos30*100:.0f}%</b>）"
-    ]
     if tech_r >= 0.50 and core_bk <= 0.20:
-        lines.extend([
-            "🔴 燈號：<b>強電子真擴散推升日</b>（3年盲測收紅K約 <b>73%</b>｜續漲率約 <b>61%</b>）",
-            "💡 建議：非單純拉積盤（歷史盲測 09:30 後均再漲約 50~86 點），多單可續抱或逢回加碼，個股空單宜縮手。"
-        ])
-    elif r30 <= -0.40 and pos30 <= 0.30 and core_bk >= 0.70:
-        lines.extend([
-            "🟢 燈號：<b>空方主導極弱壓盤日</b>（3年盲測收黑K約 <b>87%</b>｜續跌率約 <b>61%</b>）",
-            "💡 建議：指數壓在早盤低檔 30% 內（歷史盲測 09:30 後均再跌約 90~116 點），空單順風續抱、多單反彈宜減碼。"
-        ])
-    elif r30 >= 0.40 and pos30 >= 0.70 and core_bk <= 0.30:
-        lines.extend([
-            "🟡 燈號：<b>偏多高檔鈍化</b>（盲測收紅K約 <b>76%</b>，但 6大電子均漲未達 +0.5%，追價空間較有限）",
-            "💡 建議：底倉續抱即可，逢回承接不追高。"
-        ])
-    else:
-        lines.extend([
-            "⚪ 燈號：<b>盤中區間震盪</b>（無顯著單邊續航傾向）",
-            "💡 建議：維持原定箱型停損停利紀律，不額外加減碼。"
-        ])
-    return lines
+        return "🔴強電子真擴散推升日(歷史紅K約73%)"
+    if r30 <= -0.40 and pos30 <= 0.30 and core_bk >= 0.70:
+        return "🟢空方極弱壓盤日(歷史黑K約87%)"
+    if r30 >= 0.40 and pos30 >= 0.70 and core_bk <= 0.30:
+        return "🟡偏多高檔鈍化(逢回不追高)"
+    return f"⚪盤中區間震盪(較開盤{r30:+.2f}%)"
 
 
 def build_i2b_0915_block(today_str, expected_date):
+    """
+    09:15 台指期 I2b v2.0 雙軌雷達（策略標題下第一行直接給操作結論，細節置於下方）
+    """
     snap, tx_q = fetch_live_bundle_with_retry(expected_date, retries=2, sleep_sec=30)
     if snap is None or tx_q is None:
         return None, None, None, None, False, False
@@ -977,7 +953,6 @@ def build_i2b_0915_block(today_str, expected_date):
         wd = (datetime.utcnow() + timedelta(hours=8)).weekday()
     wd_name = WEEKDAY_ZH.get(wd, "")
     is_wed_skip = (wd == 2)
-    is_tue_tailwind = (wd == 1)
 
     eq_ntd, t1_risk_pct, t2_risk_pct, _ = load_live_registry_risk()
     atr3, park5, prev_tx_date, prev_bias20 = get_latest_day_vol_and_bias_metrics(today_str)
@@ -989,6 +964,8 @@ def build_i2b_0915_block(today_str, expected_date):
     gap_v = float(tx_q["gap_pct"])
     tsmc_v = float(snap["tsmc_ret"])
     tbk_v = float(snap["tech_bk_ratio"])
+    tbk_cnt = int(snap["tech_bk_cnt"])
+    tbk_tot = int(snap["tech_total"])
 
     # 軌一：原版盤中背離 (AA 1.0%)
     t1_gap_ok = gap_v >= 0.15
@@ -1010,82 +987,104 @@ def build_i2b_0915_block(today_str, expected_date):
     tx_p = tx_q["price"]
     sl_price = round(tx_p + sl_pts)
     tp_price = round(tx_p - tp_pts)
+    tend_txt = summarize_0915_tendency_1liner(tx_q, snap, wd=wd, t2_hit=(hit_t2 and not is_wed_skip))
+
+    t1_chk_line = (
+        f"├ 軌一檢核(AA)：跳空 <b>{gap_v:+.2f}%</b>{'✅' if t1_gap_ok else '❌'}(≥+0.15%) ｜ "
+        f"台積 <b>{tsmc_v:+.2f}%</b>{'✅' if t1_tsmc_ok else '❌'}(≤0%) ｜ "
+        f"電子黑K <b>{tbk_cnt}/{tbk_tot}({tbk_v*100:.0f}%)</b>{'✅' if t1_tech_ok else '❌'}(≥65%)"
+    )
+    if t2_chip["armed"]:
+        t2_chk_line = (
+            f"├ 軌二檢核(A)：{t2_chip['compact_line']} ➔ "
+            f"今跳空{'✅' if t2_gap_ok else '❌'}(>-0.35%) / 電子黑K{'✅' if t2_tech_ok else '❌'}(≥50%)"
+        )
+    else:
+        t2_chk_line = f"├ 軌二檢核(A)：{t2_chip['compact_line']}"
+
+    header = "⚡ <b>【09:15 台指期自動策略｜I2b v2.0 雙軌空】</b>"
 
     if is_wed_skip:
-        wd_line = f"🗓️ 日曆風控：<b>🛑 {wd_name}週選結算 SKIP 避險日</b>（避開結算 Gamma 釘住逆風，雙軌例行休兵）"
-    elif is_tue_tailwind:
-        wd_line = f"🗓️ 日曆風控：<b>🖤 {wd_name}空方順風日</b>（3年週二勝率 65.2%・均 +124 點）"
+        sub_note = "雖達條件但逢週三結算強制休兵" if triggered_any else "逢週三週選結算例行休兵"
+        lines = [
+            header,
+            f"👉 <b>結論：🛑 今日空手 0 口（{sub_note}）</b>",
+            t1_chk_line,
+            t2_chk_line,
+            f"└ 現價 <b>{tx_p:,.0f}</b> ({tx_q['source']})｜P5={park5:.0f}點｜{tend_txt}",
+        ]
+    elif triggered_any:
+        if hit_t1 and hit_t2:
+            mode_tag = f"🔥雙軌共振（合併單筆・AA級 {use_risk_pct*100:.1f}%）"
+        elif hit_t1:
+            mode_tag = f"軌一：開高台積翻黑（AA級 {use_risk_pct*100:.1f}%）"
+        else:
+            mode_tag = f"🩸軌二：跨日電子失血×早盤翻黑（A級 {use_risk_pct*100:.2f}%）"
+
+        lines = [
+            header,
+            f"👉 <b>結論：🚨 09:16 立即放空微台 {tmf_lots} 口＠{tx_p:,.0f}（停損 {sl_price:,} / 停利 {tp_price:,} / 13:30平）</b>",
+            f"├ 觸發軌道：{mode_tag}｜風控 +{sl_pts:.0f}點 / -{tp_pts:.0f}點(1.5R)｜實險 {actual_risk_ntd:,}元",
+            t1_chk_line,
+            t2_chk_line,
+            f"└ 報價 {tx_q['source']}｜P5={park5:.0f}點｜{tend_txt}",
+        ]
     else:
-        wd_line = f"🗓️ 日曆風控：{wd_name}常態交易日（軌一AA {t1_risk_pct*100:.1f}% / 軌二A {t2_risk_pct*100:.2f}%）"
+        t1_fails = []
+        if not t1_gap_ok:
+            t1_fails.append(f"台指未開高({gap_v:+.2f}%)")
+        if not t1_tsmc_ok:
+            t1_fails.append(f"台積未翻黑({tsmc_v:+.2f}%)")
+        if not t1_tech_ok:
+            t1_fails.append(f"電子翻黑不足({tbk_cnt}/{tbk_tot})")
 
-    gap_chk_txt = f"{'✅' if t1_gap_ok else '❌'}軌一≥+0.15%"
-    if t2_chip["armed"]:
-        gap_chk_txt += f" / {'✅' if t2_gap_ok else '❌'}軌二&gt;-0.35%"
-    tbk_chk_txt = f"{'✅' if t1_tech_ok else '❌'}軌一≥65%"
-    if t2_chip["armed"]:
-        tbk_chk_txt += f" / {'✅' if t2_tech_ok else '❌'}軌二≥50%"
+        if t2_chip["armed"]:
+            t2_fails = []
+            if not t2_gap_ok:
+                t2_fails.append(f"開低過深({gap_v:+.2f}%)")
+            if not t2_tech_ok:
+                t2_fails.append(f"電子翻黑未過半({tbk_cnt}/{tbk_tot})")
+            short_why = f"軌一缺{'、'.join(t1_fails)}；軌二缺{'、'.join(t2_fails)}"
+        else:
+            t2_brief = f"({t2_chip['fail_brief']})" if t2_chip.get("fail_brief") else ""
+            short_why = f"軌一缺{'、'.join(t1_fails)}；軌二昨未上膛{t2_brief}"
 
-    lines = [
-        "⚡ <b>【09:15 台指日內 I2b v2.0 雙軌雷達】（🏆雙軌5/5關・週三休兵）</b>",
-        f"📊 報價源：{tx_q['source']} / {snap['source']}",
-        wd_line,
-        f"📐 5日Parkinson波動：<b>{park5:.0f} 點</b>（參考ATR3：{atr3:.0f} 點）",
-        t2_chip["status_line"],
-        f"• 台指開盤跳空：<b>{gap_v:+.2f}%</b> ({gap_chk_txt})｜現價 <b>{tx_p:,.0f}</b>",
-        f"• 台積相對開盤：<b>{tsmc_v:+.2f}%</b> ({'✅' if t1_tsmc_ok else '❌'}軌一≤0.00%｜軌二不限)",
-        f"• 6大電子翻黑：<b>{snap['tech_bk_cnt']}/{snap['tech_total']} ({tbk_v*100:.0f}%)</b> ({tbk_chk_txt})",
-    ]
-
-    if triggered_any and is_wed_skip:
-        which_hit = "雙軌共振" if (hit_t1 and hit_t2) else ("軌一" if hit_t1 else "軌二")
-        lines.extend([
-            f"🛑 <b>【週三結算風控閘門啟動：{which_hit}雖達標，強制 SKIP 休兵】</b>",
-            "🎯 建議部位：<b>強制空手 0 口</b>（依紀律避開週三週選結算拉抬）",
-            f"📝 觀察參考點位：現價 {tx_p:,.0f}（原定停損 {sl_price:,} / 停利 {tp_price:,}，僅供覆盤不進場）"
-        ])
-    elif hit_t1 and hit_t2:
-        lines.extend([
-            "🔥 <b>【I2b v2.0 雙軌共振成立！建議 09:16~09:18 進場放空（合併單筆不疊倉）】</b>",
-            f"🎯 建議部位：<b>放空微台 {tmf_lots} 口</b>（AA級 {use_risk_pct*100:.1f}% 預算 {budget_ntd:,}元 / 實際風險 {actual_risk_ntd:,}元）",
-            f"🛡️ 停損設定：<b>{sl_price:,}</b>（+{sl_pts:.0f} 點｜0.55×Parkinson5）",
-            f"💰 停利設定：<b>{tp_price:,}</b>（-{tp_pts:.0f} 點｜1.5R 箱型）",
-            "⏰ 未觸價則 <b>13:30</b> 準時收盤平倉（歷史雙軌共振單筆期望值顯著放大）"
-        ])
-        if is_tue_tailwind:
-            lines.append("🖤 <b>週二順風加成</b>：歷史週二貢獻過半空方獲利，請按紀律執行。")
-    elif hit_t1:
-        lines.extend([
-            "🚨 <b>【I2b v2.0 軌一成立（開高台積翻黑）！建議 09:16~09:18 進場放空】</b>",
-            f"🎯 建議部位：<b>放空微台 {tmf_lots} 口</b>（AA級 {use_risk_pct*100:.1f}% 預算 {budget_ntd:,}元 / 實際風險 {actual_risk_ntd:,}元）",
-            f"🛡️ 停損設定：<b>{sl_price:,}</b>（+{sl_pts:.0f} 點｜0.55×Parkinson5）",
-            f"💰 停利設定：<b>{tp_price:,}</b>（-{tp_pts:.0f} 點｜1.5R 箱型）",
-            "⏰ 未觸價則 <b>13:30</b> 準時收盤平倉（不留倉）"
-        ])
-        if is_tue_tailwind:
-            lines.append("🖤 <b>週二順風加成</b>：歷史週二貢獻本策略過半獲利 (+10.2R)，請按紀律執行。")
-    elif hit_t2:
-        lines.extend([
-            "🩸 <b>【I2b v2.0 軌二成立（跨日電子失血×今早電子翻黑）！建議 09:16~09:18 進場放空】</b>",
-            f"🎯 建議部位：<b>放空微台 {tmf_lots} 口</b>（A級 {use_risk_pct*100:.2f}% 預算 {budget_ntd:,}元 / 實際風險 {actual_risk_ntd:,}元）",
-            f"🛡️ 停損設定：<b>{sl_price:,}</b>（+{sl_pts:.0f} 點｜0.55×Parkinson5）",
-            f"💰 停利設定：<b>{tp_price:,}</b>（-{tp_pts:.0f} 點｜1.5R 箱型）",
-            "⏰ 未觸價則 <b>13:30</b> 準時收盤平倉（專抓平開陰跌與拉積掩護中游出貨盤）"
-        ])
-    else:
-        skip_note = "（且今日為週三週選結算 SKIP 避險日）" if is_wed_skip else ""
-        lines.append(f"ℹ️ 09:15 未滿足 I2b v2.0 軌一或軌二觸發條件{skip_note}，空手觀望。")
+        lines = [
+            header,
+            f"👉 <b>結論：🛑 今日空手免動作</b>（{short_why}）",
+            t1_chk_line,
+            t2_chk_line,
+            f"└ 現價 <b>{tx_p:,.0f}</b> ({tx_q['source']})｜P5={park5:.0f}點｜{tend_txt}",
+        ]
 
     return lines, tx_q, snap, wd, True, (hit_t2 and not is_wed_skip)
 
 
+def _extract_s1_reason_tags(s_item):
+    tags = []
+    if s_item.get("smf"):
+        tags.append("主力倒")
+    if s_item.get("sm"):
+        tags.append("融資增")
+    if s_item.get("sit"):
+        tags.append("投信賣")
+    if s_item.get("sd"):
+        tags.append("分點散")
+    if s_item.get("sdt"):
+        tags.append("當沖熱")
+    if s_item.get("_is_surge_weak"):
+        tags.append(f"昨爆量{s_item.get('_vol_ratio', 1.5):.1f}x")
+    return ("[" + "/".join(tags[:3]) + "]") if tags else ""
+
+
 def build_s2_0915_vwap_short_block(data, expected_date, hot_sectors=None, stock_secs_map=None):
+    """
+    手動個股空 ②｜S2 隔日沖爆量破 VWAP 空（策略標題下第一行直接給放空標的與停損停利結論，細節置於下方）
+    """
     hot_sectors = hot_sectors or {}
     stock_secs_map = stock_secs_map or {}
-    lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        "⚡ <b>【09:15 個股 S2 隔日沖爆量破VWAP空】（✅4/5關・B級・13:20尾盤補）</b>",
-        "條件：昨大漲 <b>≥+5.5%</b>(≥8千萬) ＋ 今開高 <b>+1%~+6.5%</b> ＋ 15分爆量 <b>≥昨20%</b> 且跌破開盤與VWAP"
-    ]
+    header = "💣 <b>【09:15 手動個股空 ②｜S2 隔日沖破均價線空】</b>"
+
     v7_stocks = data.get("v7_stocks", [])
     quotes_map = data.get("all_quotes", {})
     v7_map = {str(s.get("c", "")).strip(): s for s in v7_stocks}
@@ -1109,8 +1108,11 @@ def build_s2_0915_vwap_short_block(data, expected_date, hot_sectors=None, stock_
             cand_pool[c] = {"c": c, "n": name, "prev_c": prev_c, "prev_chg": prev_chg, "prev_vol": prev_vol, "v7": v7_item}
 
     if not cand_pool:
-        lines.append("ℹ️ 昨日無符合「漲幅 ≥+5.5% 且成交 ≥8,000萬」之隔日沖觀察母體。")
-        return lines
+        return [
+            "━━━━━━━━━━━━━━━━━━",
+            header,
+            "👉 <b>結論：🛑 今日空手免動作</b>（昨日無漲 ≥5.5% 且成交 ≥8千萬之隔日沖母體）"
+        ]
 
     manual_cutoff = "09:15" if is_manual_test_mode() else None
     mis_map = {} if manual_cutoff else fetch_twse_mis_batch(list(cand_pool.keys()), expected_tw_date=expected_date, include_otc=True, include_taiex=False)
@@ -1146,34 +1148,46 @@ def build_s2_0915_vwap_short_block(data, expected_date, hot_sectors=None, stock_
 
         if cur_p < vwap_val:
             sl_p = round(min(cur_p * 1.045, max(hi_p * 1.008, cur_p * 1.015)), 2)
+            sl_pct = round((sl_p - cur_p) / cur_p * 100.0, 1)
+            risk_pts = max(sl_p - cur_p, cur_p * 0.015)
+            tp_2r = round(max(prev_c * 0.91, cur_p - 2.0 * risk_pts), 2)
+            tp_pct = round((cur_p - tp_2r) / cur_p * 100.0, 1)
             hot_sec, hot_ret = match_hot_sector_warning(c, hot_sectors, stock_secs_map, fallback_item=info["v7"])
             hits.append({
                 "c": c, "n": info["n"], "prev_chg": info["prev_chg"], "gap": gap_pct,
                 "p": cur_p, "chg": q["chg_pct"], "vwap": vwap_val, "vol_share": vol_share,
-                "sl_p": sl_p, "hot_sec": hot_sec, "hot_ret": hot_ret
+                "sl_p": sl_p, "sl_pct": sl_pct, "tp_p": tp_2r, "tp_pct": tp_pct,
+                "hot_sec": hot_sec, "hot_ret": hot_ret
             })
 
     hits.sort(key=lambda x: x["vol_share"], reverse=True)
-    top_hits = hits[:3]
+    top_hits = hits[:5]
 
     if not top_hits:
-        lines.append(f"ℹ️ 掃描昨強勢股 {len(cand_pool)} 檔，09:15 無符合「開高爆量跌破VWAP」之隔日沖倒貨標的。")
-    else:
-        for idx, h in enumerate(top_hits, 1):
-            sec_warn = (
-                f"\n   ├ 🛡️ <b>強勢族群防軋空警戒</b>：【{h['hot_sec']}】昨漲 {h['hot_ret']:+.2f}%（勿逆勢空強勢族群小弟，確認龍頭轉弱才打）"
-                if h.get("hot_sec") else ""
-            )
-            lines.append(
-                f"{idx}. 💣 <b>{h['c']} {h['n']}</b>（昨 {h['prev_chg']:+.1f}%｜開高 {h['gap']:+.2f}%）\n"
-                f"   ├ 現價 <b>{h['p']:.2f}</b> ({h['chg']:+.2f}%) ＜ VWAP <b>{h['vwap']:.2f}</b>｜15分爆昨量 <b>{h['vol_share']*100:.0f}%</b>{sec_warn}\n"
-                f"   └ 🛡️ 停損參考：<b>{h['sl_p']:.2f}</b>｜⏰ <b>13:20</b> 尾盤回補（請先確認現沖賣出資格）"
-            )
+        return [
+            "━━━━━━━━━━━━━━━━━━",
+            header,
+            f"👉 <b>結論：🛑 今日空手免動作</b>（掃描昨強勢股 {len(cand_pool)} 檔，無開高爆量破VWAP標的）"
+        ]
+
+    quick_tags = [f"{h['c']} {h['n']}(現{h['p']:.2f}/損{h['sl_p']:.2f}/利{h['tp_p']:.2f})" for h in top_hits[:3]]
+    more_txt = f" 等{len(top_hits)}檔" if len(top_hits) > 3 else ""
+    lines = [
+        "━━━━━━━━━━━━━━━━━━",
+        header,
+        f"👉 <b>結論：🚨 可手動放空 {len(top_hits)} 檔 ➔ {'、'.join(quick_tags)}{more_txt}</b>（13:20前補・先確認現沖賣資格）",
+    ]
+    for idx, h in enumerate(top_hits, 1):
+        sec_warn = f" ｜ ⚠️<b>強勢族群({h['hot_sec']}{h['hot_ret']:+.1f}%)防軋空</b>" if h.get("hot_sec") else ""
+        lines.append(
+            f"{idx}. 💣 <b>{h['c']} {h['n']}</b>｜現價 <b>{h['p']:.2f}</b> ({h['chg']:+.2f}%)｜🛡️損 <b>{h['sl_p']:.2f}</b>(+{h['sl_pct']:.1f}%) / 💰利 <b>{h['tp_p']:.2f}</b>(-{h['tp_pct']:.1f}%)\n"
+            f"   └ 理由：昨大漲{h['prev_chg']:+.1f}% ＋ 今開高{h['gap']:+.1f}% 爆昨量<b>{h['vol_share']*100:.0f}%</b> 殺破均價({h['vwap']:.2f}){sec_warn}"
+        )
     return lines
 
 
 def run_intraday_black_k_alert():
-    """早盤 09:15 四合一雷達：I2b v2.0 雙軌台指空 ＋ 紅黑K傾向 ＋ S1 無量誘多空 ＋ S2 隔日沖爆量破VWAP空"""
+    """早盤 09:15 實戰簡潔雷達：每個策略標題下第一行直接寫操作結論，細節附於下方"""
     manual_test = is_manual_test_mode()
     now_tw = wait_until_tw_time(9, 15, 5, max_wait_mins=16)
     today_str = now_tw.strftime("%Y-%m-%d")
@@ -1195,14 +1209,9 @@ def run_intraday_black_k_alert():
         print(f"⏭️ {today_str} 台股休市或尚未取得當日即時報價，自動略過 09:15 雷達。")
         return
 
-    tendency_lines = build_0915_kbar_tendency_lines(tx_q, snap, wd=wd, t2_hit=t2_hit)
-
-    bk_lines = [
-        "━━━━━━━━━━━━━━━━━━",
-        "🎯 <b>【09:15 個股 S1 打黑K v5.0 無量誘多空】</b>",
-        "條件：籌碼惡化股 ＋ 開高 <b>+1.0%~+4.5%</b> ＋ 預估量縮 <b>≤ 0.75x</b>"
-    ]
+    bk_lines = []
     s2_lines = []
+    s1_header = "📉 <b>【09:15 手動個股空 ①｜S1 無量誘多空】</b>"
     if os.path.exists(DATA_PATH):
         with open(DATA_PATH, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -1210,7 +1219,11 @@ def run_intraday_black_k_alert():
         v7 = data.get("v7_stocks", [])
         is_complete, comp_ratio = check_chip_data_completeness(v7)
         if not is_complete:
-            bk_lines.append(f"⚠️ 昨日分點完整度僅 {comp_ratio}%，暫停 S1 打黑K點名。")
+            bk_lines = [
+                "━━━━━━━━━━━━━━━━━━",
+                s1_header,
+                f"👉 <b>結論：🛑 今日暫停點名</b>（昨日分點資料完整度僅 {comp_ratio}%）"
+            ]
         else:
             quotes_map = data.get("all_quotes", {})
             watch_list = select_black_k_prime_candidates(v7)[:25]
@@ -1231,31 +1244,48 @@ def run_intraday_black_k_alert():
                 if not q:
                     continue
                 est_vr = round(q["vol_lots"] * pace_factor / prev_vol, 2)
-                chg_pct = q["chg_pct"]
+                chg_pct = float(q["chg_pct"])
                 if 1.0 <= chg_pct <= 4.5 and est_vr <= 0.75:
+                    cur_p = float(q["price"])
+                    prev_c = float(q["prev_close"])
+                    sl_p = round(min(prev_c * 1.095, cur_p * 1.04), 2)
+                    sl_pct = round((sl_p - cur_p) / cur_p * 100.0, 1)
+                    tp_p = round(max(prev_c * 0.91, cur_p * 0.97), 2)
+                    tp_pct = round((cur_p - tp_p) / cur_p * 100.0, 1)
                     hot_sec, hot_ret = match_hot_sector_warning(code, hot_sectors, stock_secs_map, fallback_item=s)
                     hits.append({
-                        "c": code, "n": name, "p": q["price"],
+                        "c": code, "n": name, "p": cur_p, "prev_c": prev_c,
                         "chg": chg_pct, "est_vr": est_vr, "bs": s.get("bs", 1),
+                        "tag_txt": _extract_s1_reason_tags(s),
+                        "sl_p": sl_p, "sl_pct": sl_pct, "tp_p": tp_p, "tp_pct": tp_pct,
                         "hot_sec": hot_sec, "hot_ret": hot_ret
                     })
+
             if not hits:
-                bk_lines.append("ℹ️ 早盤無同時符合「無量誘多開高」之個股（嚴守紀律不硬空）。")
+                bk_lines = [
+                    "━━━━━━━━━━━━━━━━━━",
+                    s1_header,
+                    "👉 <b>結論：🛑 今日空手免動作</b>（無符合「籌碼惡化＋開高1%~4.5%＋量縮≤0.75x」標的）"
+                ]
             else:
                 hits.sort(key=lambda x: (1 if x.get("hot_sec") else 0, x["est_vr"]))
+                quick_s1 = [f"{h['c']} {h['n']}(現{h['p']:.2f}/損{h['sl_p']:.2f}/利{h['tp_p']:.2f})" for h in hits[:3]]
+                more_s1 = f" 等{len(hits)}檔" if len(hits) > 3 else ""
+                bk_lines = [
+                    "━━━━━━━━━━━━━━━━━━",
+                    s1_header,
+                    f"👉 <b>結論：🎯 可手動放空 {len(hits)} 檔 ➔ {'、'.join(quick_s1)}{more_s1}</b>（13:25前補）",
+                ]
                 for idx, h in enumerate(hits, 1):
-                    sec_tag = (
-                        f"｜🛡️<b>強勢族群({h['hot_sec']} {h['hot_ret']:+.1f}%)防軋空</b>"
-                        if h.get("hot_sec") else ""
-                    )
+                    sec_tag = f" ｜ ⚠️<b>強勢族群({h['hot_sec']}{h['hot_ret']:+.1f}%)防軋空</b>" if h.get("hot_sec") else ""
                     bk_lines.append(
-                        f"{idx}. 🔥 <b>{h['c']} {h['n']}</b>（惡化 {h['bs']}分）\n"
-                        f"   └ 現價 <b>{h['p']:.2f}</b> (<b>{h['chg']:+.2f}%</b>)｜預估量比 <b>{h['est_vr']:.2f}x</b>{sec_tag}"
+                        f"{idx}. 🎯 <b>{h['c']} {h['n']}</b>｜現價 <b>{h['p']:.2f}</b> ({h['chg']:+.2f}%)｜🛡️損 <b>{h['sl_p']:.2f}</b>(+{h['sl_pct']:.1f}%) / 💰利 <b>{h['tp_p']:.2f}</b>(-{h['tp_pct']:.1f}%)\n"
+                        f"   └ 理由：昨籌碼惡化{h['bs']}分{h['tag_txt']} ＋ 今開高無量追價(量比 <b>{h['est_vr']:.2f}x</b>){sec_tag}"
                     )
 
         s2_lines = build_s2_0915_vwap_short_block(data, expected_date, hot_sectors=hot_sectors, stock_secs_map=stock_secs_map)
 
-    full_msg = "\n".join(i2b_lines + tendency_lines + bk_lines + s2_lines)
+    full_msg = "\n".join(i2b_lines + bk_lines + s2_lines)
     if send_telegram(full_msg):
         if not manual_test:
             state["last_intraday_date"] = today_str
@@ -1263,7 +1293,7 @@ def run_intraday_black_k_alert():
 
 
 def run_intraday_0930_alert():
-    """早盤 09:30 台指日內雷達：由 5/5 關認證之 I6 平開強電子擴散順勢多（A級 0.75%・Parkinson 1.5R）獨挑大樑"""
+    """早盤 09:30 台指日內 I6 雷達（策略標題下第一行直接給操作結論，細節附於下方）"""
     manual_test = is_manual_test_mode()
     now_tw = wait_until_tw_time(9, 30, 5, max_wait_mins=16)
     today_str = now_tw.strftime("%Y-%m-%d")
@@ -1304,28 +1334,41 @@ def run_intraday_0930_alert():
     core_ok = (core_bk <= 0.25)
     i6_hit = gap_ok and pos_ok and tech_ok and core_ok
 
-    lines = [
-        f"⚡ <b>【09:30 台指日內 I6 雷達】（🏆5/5關認證・A級 {i6_risk_pct*100:.2f}%・強電子擴散多）</b>",
-        f"📊 報價源：{tx_q['source']} / {snap['source']}",
-        f"📐 5日Parkinson波動：<b>{park5:.0f} 點</b>（參考ATR3：{atr3:.0f} 點）",
-        f"• 台指開盤跳空：<b>{gap_v:+.2f}%</b> ({'✅' if gap_ok else '❌'} -0.25%~+0.80%)｜現價 <b>{tx_p:,.0f}</b>",
-        f"• 09:30 早盤位階：<b>{pos30*100:.0f}%</b> ({'✅' if pos_ok else '❌'} ≥65%)",
-        f"• 6大電子均漲：<b>{tech_ret:+.2f}%</b> ({'✅' if tech_ok else '❌'} ≥+0.35%)",
-        f"• 10大電金翻黑：<b>{snap['core_bk_cnt']}/{snap['n_valid']} ({core_bk*100:.0f}%)</b> ({'✅' if core_ok else '❌'} ≤25%)",
-    ]
+    sl_price = round(tx_p - i6_sl)
+    tp_price = round(tx_p + i6_tp)
+    tend30 = summarize_0930_tendency_1liner(tx_q, snap)
+    header = "⚡ <b>【09:30 台指期自動策略｜I6 強電子擴散多】</b>"
+    chk_line = (
+        f"├ 條件檢核：跳空 <b>{gap_v:+.2f}%</b>{'✅' if gap_ok else '❌'} ｜ "
+        f"位階 <b>{pos30*100:.0f}%</b>{'✅' if pos_ok else '❌'}(≥65%) ｜ "
+        f"電子均漲 <b>{tech_ret:+.2f}%</b>{'✅' if tech_ok else '❌'}(≥+0.35%) ｜ "
+        f"電金黑K <b>{snap['core_bk_cnt']}/{snap['n_valid']}</b>{'✅' if core_ok else '❌'}(≤25%)"
+    )
 
     if i6_hit:
-        lines.extend([
-            "🚨 <b>【I6 訊號成立！建議 09:31 進場順勢做多】</b>",
-            f"🎯 建議部位：<b>做多微台 {i6_lots} 口</b>（實際風險 {i6_risk:,}元 / A級預算 {budget_ntd:,}元）",
-            f"🛡️ 停損設定：<b>{round(tx_p - i6_sl):,}</b>（-{i6_sl:.0f} 點｜0.55×Parkinson5）",
-            f"💰 停利設定：<b>{round(tx_p + i6_tp):,}</b>（+{i6_tp:.0f} 點｜1.5R 箱型）",
-            "⏰ 未觸價則 <b>13:30</b> 準時收盤平倉（不留倉）"
-        ])
+        lines = [
+            header,
+            f"👉 <b>結論：🚨 09:31 立即做多微台 {i6_lots} 口＠{tx_p:,.0f}（停損 {sl_price:,} / 停利 {tp_price:,} / 13:30平）</b>",
+            f"├ 風控規格：A級 {i6_risk_pct*100:.2f}%（實險 {i6_risk:,}元）｜-{i6_sl:.0f}點(0.55×P5) / +{i6_tp:.0f}點(1.5R)",
+            chk_line,
+            f"└ 報價 {tx_q['source']}｜P5={park5:.0f}點｜{tend30}",
+        ]
     else:
-        lines.append("ℹ️ 09:30 未同時滿足 I6 四項擴散條件，空手觀望。")
-
-    lines.extend(build_0930_kbar_tendency_lines(tx_q, snap))
+        fails = []
+        if not gap_ok:
+            fails.append(f"跳空超界({gap_v:+.2f}%)")
+        if not pos_ok:
+            fails.append(f"位階不足({pos30*100:.0f}%<65%)")
+        if not tech_ok:
+            fails.append(f"電子均漲不足({tech_ret:+.2f}%<+0.35%)")
+        if not core_ok:
+            fails.append(f"電金翻黑過多({core_bk*100:.0f}%>25%)")
+        lines = [
+            header,
+            f"👉 <b>結論：🛑 今日空手免動作</b>（未過：{'、'.join(fails)}）",
+            chk_line,
+            f"└ 現價 <b>{tx_p:,.0f}</b> ({tx_q['source']})｜P5={park5:.0f}點｜{tend30}",
+        ]
 
     if send_telegram("\n".join(lines)):
         if not manual_test:
@@ -1355,6 +1398,7 @@ def build_active_etf_midcap_night_block(v7_stocks, quotes_map):
         )
 
         picks_lines = []
+        top_names = []
         for _, r in sub.iterrows():
             c = str(r["code"]).strip()
             v7 = v7_map.get(c, {})
@@ -1362,8 +1406,9 @@ def build_active_etf_midcap_night_block(v7_stocks, quotes_map):
                 continue
             nm = str(v7.get("n") or (quotes_map or {}).get(c, {}).get("n") or "")
             d1_txt = f"｜分點 {float(v7['d1']):+.1f}%" if "d1" in v7 else ""
+            top_names.append(f"{c} {nm}({int(r['buy_consensus'])}檔)")
             picks_lines.append(
-                f"• 🔥 <b>{c} {nm}</b>：<b>{int(r['buy_consensus'])}檔主動ETF共識</b> (新進{int(r['new_cnt'])}/大加碼{int(r['add_cnt'])})｜均權重 {r['avg_weight']:.2f}%{d1_txt}\n"
+                f"• 🔥 <b>{c} {nm}</b>：<b>{int(r['buy_consensus'])}檔主動ETF共識買進</b> (新進{int(r['new_cnt'])}/大加碼{int(r['add_cnt'])})｜均權重 {r['avg_weight']:.2f}%{d1_txt}\n"
                 f"  └ 認養：{r['etf_list']}"
             )
             if len(picks_lines) >= 6:
@@ -1373,7 +1418,8 @@ def build_active_etf_midcap_night_block(v7_stocks, quotes_map):
             return []
         return [
             "──────────────────",
-            f"🏦 <b>【12大主動式ETF・非權值共識建倉雷達】</b>（{latest_d} 揭露｜供波段研究參考）",
+            f"🏦 <b>【晚間研究 ③｜12大主動式ETF共識建倉多方榜】</b>（{latest_d}）",
+            f"👉 <b>結論：🔥 多家投信主動ETF同步建倉 {len(picks_lines)} 檔 ➔ {'、'.join(top_names[:3])}</b>（供基本面做多研究，非放空）",
             *picks_lines
         ]
     except Exception as e:
@@ -1457,23 +1503,34 @@ def format_sniper_block(sniper_list, vetoed_list=None, hot_sectors=None, stock_s
         return []
     hot_sectors = hot_sectors or {}
     stock_secs_map = stock_secs_map or {}
+    header = "🎯 <b>【晚間選股 ②｜事件狙擊波段空雷達】</b>"
+    if not sniper_list:
+        return [
+            "──────────────────",
+            header,
+            f"👉 <b>結論：🛑 無通過防軋空檢核標的</b>（V7濾網已自動攔截 {len(vetoed_list or [])} 檔主力鎖碼股）"
+        ]
+
+    top_sn = [f"{it['c']} {it['n']}" for it in sniper_list[:3]]
     block = [
         "──────────────────",
-        f"🎯 <b>【事件狙擊雷達警報】</b>（通過V7防軋空檢核 {len(sniper_list)} 檔）"
+        header,
+        f"👉 <b>結論：🚨 高檔主力倒貨波段空候選 {len(sniper_list)} 檔 ➔ {'、'.join(top_sn)}</b>（手動評估融券/股期，停損設+4%）"
     ]
     if vetoed_list:
-        block.append(f"🛡️ V7分點濾網已自動攔截 {len(vetoed_list)} 檔主力鎖碼/投信認養股（防軋空）：{', '.join(vetoed_list[:5])}")
+        block.append(f"🛡️ 已自動攔截 {len(vetoed_list)} 檔主力鎖碼/投信認養股防軋空：{', '.join(vetoed_list[:5])}")
     for idx, item in enumerate(sniper_list[:10], 1):
         h_tag = item.get("hold_tag", "3日波段空")
         strat_name = item.get("strategy", "高檔爆量長影主力倒貨空")
+        p_now = sfloat(item.get("p", 0))
+        sl_ref = round(p_now * 1.04, 2) if p_now > 0 else 0
         mc_val = int(round(sfloat(item.get("margin_chg", 0))))
         mc_str = f"｜資增 <b>{mc_val:+,}張</b>" if mc_val != 0 else ""
         hot_sec, hot_ret = match_hot_sector_warning(item.get("c", ""), hot_sectors, stock_secs_map, fallback_item=item)
-        sec_warn = f"｜🛡️強勢族群({hot_sec} {hot_ret:+.1f}%)防軋空" if hot_sec else ""
+        sec_warn = f"｜⚠️強勢族群({hot_sec} {hot_ret:+.1f}%)防軋空" if hot_sec else ""
         block.append(
-            f"{idx}. 🚨 <b>{item['c']} {item['n']}</b>｜收 {item['p']} ({item['chg']:+.2f}%)【{h_tag}】\n"
-            f"   ├ 策略：{strat_name}{sec_warn}\n"
-            f"   └ 月乖離 <b>+{item['bias_ma20']:.1f}%</b>｜量比 <b>{item['vr5']:.2f}x</b>｜外資 <b>{item['foreign_lots']:,}張</b>{mc_str}"
+            f"{idx}. 🚨 <b>{item['c']} {item['n']}</b>｜昨收 {item['p']} ({item['chg']:+.2f}%)｜🛡️停損參考 {sl_ref} (+4%)【{h_tag}】\n"
+            f"   └ 理由：{strat_name}｜月乖離 +{item['bias_ma20']:.1f}%｜量比 {item['vr5']:.2f}x｜外資 {item['foreign_lots']:,}張{mc_str}{sec_warn}"
         )
     return block
 
@@ -1491,14 +1548,13 @@ def run_night_picks():
     hot_sectors, stock_secs_map = build_hot_sector_context(data)
     sniper_list, vetoed_snipers = filter_sniper_with_v7_veto(data.get("event_sniper_picks", []), v7)
     active_etf_lines = build_active_etf_midcap_night_block(v7, quotes_map)
+    s1_night_header = f"🌙 <b>【晚間選股 ①｜S1 明日打黑K觀察母體】</b>（<code>{chip_date}</code>）"
 
     is_complete, comp_ratio = check_chip_data_completeness(v7)
     if not is_complete:
         warn_lines = [
-            "🌙 <b>【晚間選股總表｜明日打黑K首選】</b>",
-            f"📅 籌碼基準日：<code>{chip_date}</code>\n",
-            f"⚠️ <b>資料尚未更新完全（分點有效覆蓋率僅 {comp_ratio}%）</b>",
-            "🛡️ 為確保實盤勝率，系統已自動暫停產出打黑K名單，請待資料補齊後再行評估，切勿使用殘缺數據進場。",
+            s1_night_header,
+            f"👉 <b>結論：⚠️ 分點資料尚未補齊（覆蓋率 {comp_ratio}%），今晚暫停產出打黑K名單</b>",
             *format_sniper_block(sniper_list, vetoed_snipers, hot_sectors=hot_sectors, stock_secs_map=stock_secs_map),
             *active_etf_lines
         ]
@@ -1537,9 +1593,8 @@ def run_night_picks():
 
     if not prime_list:
         msg_lines = [
-            "🌙 <b>【晚間選股總表｜明日打黑K首選】</b>",
-            f"📅 籌碼基準日：<code>{chip_date}</code>（分點覆蓋率 {comp_ratio}%）\n",
-            "🟢 今日全市場籌碼面正面（已排除漲停防雷標的），無符合高檔惡化打黑K條件之標的。",
+            s1_night_header,
+            "👉 <b>結論：🟢 今日無高檔籌碼惡化股，明早 09:15 S1 無量空休兵</b>",
             *sniper_lines,
             *active_etf_lines
         ]
@@ -1551,21 +1606,14 @@ def run_night_picks():
 
     surge_items = [s for s in prime_list if s.get("_is_surge_weak")]
     non_surge_items = [s for s in prime_list if not s.get("_is_surge_weak")]
-    if len(surge_items) >= 10:
-        display_list = surge_items
-    else:
-        need = 10 - len(surge_items)
-        display_list = surge_items + non_surge_items[:need]
-
+    display_list = surge_items if len(surge_items) >= 10 else (surge_items + non_surge_items[:10 - len(surge_items)])
     hidden_cnt = len(prime_list) - len(display_list)
-    hidden_note = f"｜另有 {hidden_cnt} 檔已收錄驗收" if hidden_cnt > 0 else ""
+    hidden_note = f"（精選顯示 {len(display_list)} 檔，另 {hidden_cnt} 檔同步納入明早 09:15 掃描）" if hidden_cnt > 0 else ""
 
     lines = [
-        "🌙 <b>【晚間選股總表｜明日打黑K首選】</b>",
-        f"📅 籌碼基準日：<code>{chip_date}</code>（總候選 {len(prime_list)} 檔｜🔥爆量 {len(surge_items)} 檔）",
-        f"📋 精選顯示：<b>{len(display_list)}</b> 檔{hidden_note}",
-        f"✅ 分點覆蓋率：{comp_ratio}%｜明早 09:15 預估量 ≤ 0.75x 才空",
-        "──────────────────"
+        s1_night_header,
+        f"👉 <b>結論：⏳ 今晚免掛單！已鎖定 {len(prime_list)} 檔籌碼惡化股，明早 09:15 開高無量(≤0.75x)才會通知放空</b>",
+        f"📋 籌碼明細{hidden_note}：",
     ]
     for idx, s in enumerate(display_list, 1):
         tags = []
@@ -1584,16 +1632,13 @@ def run_night_picks():
         tag_str = "/".join(tags)
         star = "🔥" if s.get("_is_surge_weak") else "▼"
         hot_sec, hot_ret = match_hot_sector_warning(s["c"], hot_sectors, stock_secs_map, fallback_item=s)
-        sec_warn = f"｜🛡️強勢族群({hot_sec} {hot_ret:+.1f}%)防軋空" if hot_sec else ""
+        sec_warn = f"｜⚠️強勢族群({hot_sec} {hot_ret:+.1f}%)防軋空" if hot_sec else ""
         lines.append(
-            f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜收 {s['p']} ({s['chg']:+.2f}%)\n"
-            f"   └ 惡化 <b>{s['bs']}分</b>｜分散 {s.get('d1', 0):.1f}% [{tag_str}]{sec_warn}"
+            f"{idx}. {star}<b>{s['c']} {s['n']}</b>｜昨收 {s['p']} ({s['chg']:+.2f}%)｜惡化 <b>{s['bs']}分</b> [{tag_str}]{sec_warn}"
         )
 
     lines.extend(sniper_lines)
     lines.extend(active_etf_lines)
-    lines.append("──────────────────")
-    lines.append(f"💡 明日盤後將以「全部 {len(prime_list)} 檔」推薦名單計算真實黑K勝率")
     if send_telegram("\n".join(lines)):
         state["last_night_chip_date"] = chip_date
         state["last_night_signature"] = curr_sig
@@ -1661,30 +1706,18 @@ def run_afternoon_verify():
 
     avg_idx_chg = (taiex_chg + tpex_chg) / 2.0
     if avg_idx_chg > 0.8:
-        regime = "大盤長紅逆風盤"
-        target_bar = 40.0
+        regime, target_bar = "大盤長紅逆風盤", 40.0
     elif avg_idx_chg < -0.8:
-        regime = "大盤長黑順風盤"
-        target_bar = 80.0
+        regime, target_bar = "大盤長黑順風盤", 80.0
     else:
-        regime = "大盤震盪盤整盤"
-        target_bar = 55.0
+        regime, target_bar = "大盤震盪盤整盤", 55.0
 
-    if win_rate >= target_bar and alpha > 0:
-        verdict = f"🔥 達標（{regime}門檻 {target_bar:.0f}%）｜超額勝率 <b>{alpha:+.1f}%</b>，選股顯著優於大盤！"
-    elif win_rate >= target_bar or alpha >= 5.0:
-        verdict = f"✅ 合格（{regime}門檻 {target_bar:.0f}%）｜超額勝率 <b>{alpha:+.1f}%</b>，維持現行標準！"
-    else:
-        verdict = f"⚠️ 未達標（{regime}門檻 {target_bar:.0f}%）｜超額勝率 <b>{alpha:+.1f}%</b>，可觀察參數是否微調！"
+    badge = "🔥達標" if (win_rate >= target_bar and alpha > 0) else ("✅合格" if (win_rate >= target_bar or alpha >= 5.0) else "⚠️未達標")
 
     msg = "\n".join([
-        "📊 <b>【盤後驗收｜全部推薦打黑K勝率】</b>",
-        f"📅 驗證日：<code>{latest_date}</code>（基準：{target_pick_date}｜全體 {total_cnt} 檔）",
-        f"📈 大盤：加權 <b>{taiex_chg:+.2f}%</b> ｜ 櫃買 <b>{tpex_chg:+.2f}%</b>",
-        "──────────────────",
-        f"🎯 <b>黑K數 / 總數 ＝ {black_k_cnt} / {total_cnt} 檔</b>",
-        f"🏆 <b>當日黑K勝率：{win_rate}%</b>（全市場基準 {mkt_bk_rate}%）",
-        verdict,
+        f"📊 <b>【16:15 盤後驗收｜S1 打黑K推薦勝率】</b>（<code>{latest_date}</code>）",
+        f"👉 <b>結論：{badge}！今日黑K勝率 {win_rate}%（{black_k_cnt}/{total_cnt}檔｜勝全市場基準 {alpha:+.1f}%）</b>",
+        f"📈 盤勢背景：{regime}（加權 {taiex_chg:+.2f}% / 櫃買 {tpex_chg:+.2f}% / 全市場黑K率 {mkt_bk_rate}%）",
         "──────────────────",
         *detail_lines
     ])
