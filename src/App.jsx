@@ -2901,36 +2901,160 @@ export default function App() {
                   </div>
                 )}
 
-                {/* 1. 明日進場指令看板 */}
-                <div className="bg-slate-900/90 border border-amber-500/35 rounded-xl p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <h3 className="text-sm font-bold text-amber-300">🎯 下一交易日準備進場指令（日線與波段策略排隊）</h3>
-                    <span className="text-[11px] text-slate-400">日內 09:15/09:30・夜盤 15:10 即時推播・日線期貨隔早 08:45・個股 09:00 開盤執行</span>
-                  </div>
-                  {(unlockedLiveLedger?.pending_signals || []).length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-400">目前無待執行之日線新訊號（盤中請留意 09:15 / 09:30 與 15:10 N1 夜盤雷達）</p>
-                  ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      {(unlockedLiveLedger?.pending_signals || []).map((sig, idx) => (
-                        <div key={idx} className="bg-slate-950/90 border border-amber-500/30 rounded-xl p-3.5 space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-amber-300">{sig.strat_name}</span>
-                            <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                              sig.direction === '做多' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
-                            }`}>
-                              {sig.direction}・抱{sig.hold_days}日
-                            </span>
-                          </div>
-                          <div className="text-sm font-bold text-white">
-                            {sig.asset === 'futures' ? `台指期 TX（建議 ${sig.tmf_lots || 1} 口微台）` : `${sig.code} ${sig.name}`}
-                            <span className="ml-2 text-xs font-mono font-normal text-slate-400">訊號價 {fmtNum(sig.signal_close, sig.asset === 'futures' ? 0 : 2)}</span>
-                          </div>
-                          <p className="text-xs text-sky-300">{sig.note}</p>
+                {/* 1. 明日進場指令看板（日線開盤單置頂 ＋ S1 打黑K首選完整清單橫向捲軸） */}
+                {(() => {
+                  const rawPending = unlockedLiveLedger?.pending_signals || [];
+                  const directOpenOrders = rawPending.filter((sig) => sig.asset === 'futures' || sig.strat_id === 'M1');
+                  const ledgerS1 = rawPending.filter((sig) => sig.strat_id === 'S1');
+                  const seenCodes = new Set(ledgerS1.map((sig) => String(sig.code || '').trim()));
+                  const v7Map = new Map((evaluatedV7 || []).map((s) => [String(s.c || '').trim(), s]));
+
+                  const mergedS1List = [
+                    ...ledgerS1.map((sig) => ({
+                      ...sig,
+                      _v7: v7Map.get(String(sig.code || '').trim()) || null
+                    }))
+                  ];
+                  if (v7Stats.isChipDataComplete) {
+                    (v7Stats.pureBadList || []).forEach((s) => {
+                      const c = String(s.c || '').trim();
+                      if (!c || seenCodes.has(c)) return;
+                      seenCodes.add(c);
+                      mergedS1List.push({
+                        strat_id: 'S1',
+                        strat_name: '① 隔日打黑K v5.0 (09:15無量誘多空)',
+                        asset: 'stock',
+                        code: c,
+                        name: s.n,
+                        direction: '放空',
+                        hold_days: 1,
+                        signal_close: s.p,
+                        bs: s.bs,
+                        vol_ratio: s.volRatio,
+                        note: `惡化${s.bs}分/昨量${fmtNum(s.volRatio, 2)}x｜09:15開高+1~4.5%且預估量≤0.75x才空`,
+                        _v7: s
+                      });
+                    });
+                  }
+
+                  return (
+                    <div className="bg-slate-900/90 border border-amber-500/35 rounded-xl p-4 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-amber-300">🎯 下一交易日準備進場指令（日線開盤單 ＆ 打黑K完整首選池）</h3>
+                        <span className="text-[11px] text-slate-400">日線期貨隔早 08:45・M1波段 09:00 開盤執行・打黑K等 09:15 量縮確認</span>
+                      </div>
+
+                      {directOpenOrders.length > 0 && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          {directOpenOrders.map((sig, idx) => (
+                            <div key={idx} className="bg-slate-950/90 border border-rose-500/35 rounded-xl p-3.5 space-y-1.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-rose-300">🚨 開盤執行｜{sig.strat_name}</span>
+                                <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                                  sig.direction === '做多' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                                }`}>
+                                  {sig.direction}・抱{sig.hold_days}日
+                                </span>
+                              </div>
+                              <div className="text-sm font-bold text-white">
+                                {sig.asset === 'futures' ? `台指期 TX（建議 ${sig.tmf_lots || 1} 口微台）` : `${sig.code} ${sig.name}`}
+                                <span className="ml-2 text-xs font-mono font-normal text-slate-400">訊號價 {fmtNum(sig.signal_close, sig.asset === 'futures' ? 0 : 2)}</span>
+                              </div>
+                              <p className="text-xs text-sky-300">{sig.note}</p>
+                            </div>
+                          ))}
                         </div>
-                      ))}
+                      )}
+
+                      {mergedS1List.length > 0 ? (
+                        <div className="space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-xs font-bold text-emerald-300 flex items-center gap-2">
+                              <span>① 隔日打黑K v5.0 首選觀察母體（共 {mergedS1List.length} 檔・按契合度排序）</span>
+                              <span className="text-[11px] font-normal text-slate-400">拉動下方橫向捲軸或點箭頭向右檢視</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => document.getElementById('s1-pending-scroll')?.scrollBy({ left: -340, behavior: 'smooth' })}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition"
+                                title="向左滑動"
+                              >
+                                ◀
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => document.getElementById('s1-pending-scroll')?.scrollBy({ left: 340, behavior: 'smooth' })}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-bold transition"
+                                title="向右滑動"
+                              >
+                                ▶
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            id="s1-pending-scroll"
+                            className="flex overflow-x-auto gap-3 pb-3 pt-0.5 snap-x snap-mandatory"
+                          >
+                            {mergedS1List.map((sig, idx) => {
+                              const v7 = sig._v7;
+                              const closeP = Number(sig.signal_close || v7?.p || 0);
+                              const slRef = closeP > 0 ? fmtNum(closeP * 1.04, 2) : '-';
+                              const tierBadge = v7?.isSurgeVolWeak
+                                ? `🔥爆量轉弱(${fmtNum(v7.volRatio, 2)}x)`
+                                : (v7?.bs || sig.bs || 0) >= 2
+                                ? `▼高檔惡化(${v7?.bs || sig.bs}分)`
+                                : '⚡初期裂痕(1分)';
+                              return (
+                                <div
+                                  key={sig.code || idx}
+                                  className="w-[300px] sm:w-[325px] shrink-0 snap-start bg-slate-950/90 border border-amber-500/30 hover:border-amber-400/60 rounded-xl p-3.5 space-y-2 transition"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-xs font-bold text-amber-300">
+                                      #{idx + 1} 打黑K首選｜{tierBadge}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-500/20 text-emerald-300 shrink-0">
+                                      09:15量縮空
+                                    </span>
+                                  </div>
+
+                                  <div className="flex items-baseline justify-between gap-2">
+                                    <div className="text-sm font-bold text-white truncate">
+                                      {sig.code} {sig.name}
+                                    </div>
+                                    <div className="text-xs font-mono text-slate-300 shrink-0">
+                                      昨收 <strong className="text-white">{fmtNum(closeP, 2)}</strong>
+                                      <span className="text-slate-500 ml-1.5">初損參考 {slRef}</span>
+                                    </div>
+                                  </div>
+
+                                  {v7 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {v7.isSurgeVolWeak && <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-300 text-[10px] font-semibold">昨爆量≥1.5x</span>}
+                                      {v7.sd === 1 && <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px]">籌碼發散</span>}
+                                      {v7.sdt === 1 && <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">當沖過熱</span>}
+                                      {v7.sm === 1 && <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 text-[10px]">融資追價</span>}
+                                      {v7.smf === 1 && <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">主力倒貨</span>}
+                                      {v7.sit === 1 && <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 text-[10px]">投信倒貨</span>}
+                                    </div>
+                                  )}
+
+                                  <p className="text-[11px] text-sky-300 leading-relaxed">{sig.note}</p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : directOpenOrders.length === 0 ? (
+                        <p className="py-6 text-center text-xs text-slate-400">
+                          目前無待執行之日線新訊號與打黑K首選標的（盤中請留意 09:15 / 09:30 與 15:10 N1 夜盤雷達）
+                        </p>
+                      ) : null}
                     </div>
-                  )}
-                </div>
+                  );
+                })()}
 
                 {/* 2. 目前持有中部位 */}
                 <div className="bg-slate-900/90 border border-sky-500/30 rounded-xl p-4">
