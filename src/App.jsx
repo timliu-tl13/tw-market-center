@@ -2178,7 +2178,7 @@ export default function App() {
                           </span>
                         </h3>
                         <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                          收納 Telegram 摺疊之第 6～25 名完整雙王牌清單（附初始吊燈停損價、大小型股建議持有期、MOPS 官方營收備註）、穩健未過熱創高觀察池（R2a），以及 107 純細產業搶單 vs. 掉單破線警訊。與其他私人金庫共用同一組密碼，解鎖一次全站通用。
+                          完整雙王牌清單（附初始吊燈停損價、大小型股建議持有期、MOPS 官方營收備註）、穩健未過熱創高觀察池（R2a）
                         </p>
                       </div>
                     </div>
@@ -2217,7 +2217,7 @@ export default function App() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <h3 className="text-base font-bold text-white flex flex-wrap items-center gap-2">
-                        🏆 研究員私房雷達：月營收創高雙王牌 ＆ 107純細產業搶單/掉單看板
+                        🏆 研究員私房雷達：月營收創高雙王牌 (PR / R2b) ＆ 純同業搶單/掉單配對 (LS2)
                         <span className="text-xs font-mono px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
                           {unlockedRevRadar.target_ym} 月營收
                         </span>
@@ -2303,7 +2303,7 @@ export default function App() {
                           : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
                       }`}
                     >
-                      🌱 R2a 穩健未過熱創高觀察池（{revR2aList.length} 檔・Telegram 未列）
+                      🌱 R2a 穩健未過熱創高觀察池（{revR2aList.length} 檔）
                     </button>
                   </div>
 
