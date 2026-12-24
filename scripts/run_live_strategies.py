@@ -1355,7 +1355,7 @@ def run_live_strategies():
     for s in ledger["pending_signals"]:
         if s.get("asset") == "stock" and s.get("code") and s.get("strat_id") in strat_cfg:
             target_codes.append(str(s["code"]).strip())
-    for s in s1_dash_candidates[:15]:
+    for s in s1_dash_candidates:
         if len(str(s.get("c", "")).strip()) == 4:
             target_codes.append(str(s["c"]).strip())
     for x in t20_top5:
@@ -1796,15 +1796,16 @@ def run_live_strategies():
 
     raw_candidates.sort(key=lambda x: x["priority"], reverse=True)
     seen_s1_codes = {p["code"] for p in still_open if p.get("asset") == "stock" and p.get("strat_id") != "M1"}
-    selected_signals, short_added = [], 0
+    selected_signals, s1_rank_no = [], 0
     for cand in raw_candidates:
         if cand["asset"] == "futures" or cand["strat_id"] == "M1":
             selected_signals.append(cand)
         else:
-            if cand["code"] in seen_s1_codes or short_added >= MAX_DAILY_SHORTS:
+            if cand["code"] in seen_s1_codes:
                 continue
             seen_s1_codes.add(cand["code"])
-            short_added += 1
+            s1_rank_no += 1
+            cand["note"] = f"首選#{s1_rank_no}｜" + cand["note"]
             selected_signals.append(cand)
 
     existing_keys = {(x["strat_id"], x["signal_date"], x["code"]) for x in ledger["pending_signals"]}
