@@ -1,12 +1,12 @@
 {
-  "updated_at": "2026-12-23 23:31",
+  "updated_at": "2026-12-24 23:31",
   "model_version": "m1_v2_sponsor",
-  "signal_date": "2026-12-23",
+  "signal_date": "2026-12-24",
   "retrained_today": false,
   "model_month": "2026-12",
-  "market_temperature": 42,
-  "market_avg_exp_ret20": 1.76,
-  "high_conv_breadth_pct": 72.0,
+  "market_temperature": 38,
+  "market_avg_exp_ret20": 1.72,
+  "high_conv_breadth_pct": 64.0,
   "defensive_shield_alert": true,
   "active_factors": [
     "up_dn_vol_ratio_20d",
@@ -22,77 +22,75 @@
   "top5": [
     {
       "rank": 1,
-      "code": "3596",
-      "name": "智易",
-      "prob_pct": 60.5,
-      "exp_ret_pct": 2.13,
-      "dual_resonance": true,
-      "close": 208.0,
-      "atr10_pct": 5.8,
-      "v7_bs": 0,
-      "tag": "新進",
-      "chip_highlights": []
-    },
-    {
-      "rank": 2,
       "code": "5388",
       "name": "中磊",
-      "prob_pct": 60.5,
-      "exp_ret_pct": 2.12,
+      "prob_pct": 61.7,
+      "exp_ret_pct": 2.13,
       "dual_resonance": true,
-      "close": 102.0,
-      "atr10_pct": 4.6,
+      "close": 109.5,
+      "atr10_pct": 5.3,
       "v7_bs": 0,
-      "tag": "新進",
+      "tag": "續留2日",
       "chip_highlights": [
         "大戶+1.1%"
       ]
     },
     {
+      "rank": 2,
+      "code": "3596",
+      "name": "智易",
+      "prob_pct": 61.5,
+      "exp_ret_pct": 2.16,
+      "dual_resonance": true,
+      "close": 208.0,
+      "atr10_pct": 6.1,
+      "v7_bs": 0,
+      "tag": "續留2日",
+      "chip_highlights": []
+    },
+    {
       "rank": 3,
       "code": "6446",
       "name": "藥華藥",
-      "prob_pct": 60.4,
-      "exp_ret_pct": 2.03,
+      "prob_pct": 59.5,
+      "exp_ret_pct": 1.79,
       "dual_resonance": true,
-      "close": 1445.0,
-      "atr10_pct": 6.0,
+      "close": 1440.0,
+      "atr10_pct": 6.1,
       "v7_bs": 0,
-      "tag": "新進",
+      "tag": "續留2日",
       "chip_highlights": []
     },
     {
       "rank": 4,
       "code": "2379",
       "name": "瑞昱",
-      "prob_pct": 60.1,
-      "exp_ret_pct": 2.01,
+      "prob_pct": 58.5,
+      "exp_ret_pct": 1.98,
       "dual_resonance": true,
-      "close": 856.0,
-      "atr10_pct": 6.6,
+      "close": 830.0,
+      "atr10_pct": 6.8,
       "v7_bs": 1,
-      "tag": "新進",
+      "tag": "續留2日",
       "chip_highlights": []
     },
     {
       "rank": 5,
-      "code": "3704",
-      "name": "合勤控",
-      "prob_pct": 59.5,
-      "exp_ret_pct": 2.18,
+      "code": "3036",
+      "name": "文曄",
+      "prob_pct": 58.4,
+      "exp_ret_pct": 1.71,
       "dual_resonance": true,
-      "close": 55.9,
-      "atr10_pct": 8.2,
-      "v7_bs": 1,
+      "close": 214.5,
+      "atr10_pct": 5.8,
+      "v7_bs": 0,
       "tag": "新進",
-      "chip_highlights": []
+      "chip_highlights": [
+        "資減20.2%"
+      ]
     }
   ],
   "dropped_from_prev": [
-    "2049",
-    "3260",
-    "6526",
-    "7750",
-    "7765"
+    "3704"
   ]
 }
