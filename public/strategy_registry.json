@@ -1,5 +1,5 @@
 {
-  "version": "v3.4",
+  "version": "v3.5",
   "updated_at": "2026-12-24",
   "account_equity_ntd": 1000000,
   "convex_concurrency_rule": {
@@ -16,6 +16,13 @@
       "A3L"
     ],
     "execution_target": "Sinopac Shioaji API (15m/30m Continuous Daemon)"
+  },
+  "bear_hedge_rule": {
+    "strat_id": "H1",
+    "alpha_mode_risk_pct": 0.005,
+    "spot_overlay_hedge_ratio": 0.5,
+    "max_concurrent_slots": 1,
+    "exit_trigger": "2.0x Parkinson5 Chandelier OR Daily Close > MA20 (exit next 08:45 open) OR 25 trading days"
   },
   "strategies": [
     {
@@ -92,6 +99,22 @@
       "priority": 1.25,
       "lab_keyword": "A2",
       "execution_mode": "shioaji_continuous",
+      "active": true
+    },
+    {
+      "id": "H1",
+      "name": "🛡️ 空頭季線雙均底倉護盾 (破季線+外資5日賣・站回月線解)",
+      "asset_type": "futures",
+      "timeframe": "Daily Swing (Max 25d / MA20 Exit)",
+      "direction": "short",
+      "tier": "A",
+      "gates": "5/5",
+      "risk_pct": 0.005,
+      "spot_hedge_ratio": 0.5,
+      "risk_mult": 0.34,
+      "priority": 1.24,
+      "lab_keyword": "H1",
+      "execution_mode": "scheduled_daily_hedge",
       "active": true
     },
     {
