@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import warnings
 from datetime import datetime, timedelta
 import requests
@@ -84,14 +85,41 @@ def send_tg(msg):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
         return
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
-    try:
-        requests.post(
-            url,
-            json={"chat_id": TG_CHAT_ID, "text": msg, "parse_mode": "HTML", "disable_web_page_preview": True},
-            timeout=20,
-        )
-    except Exception as e:
-        print(f"⚠️ Telegram 發送異常: {e}")
+    safe_html = (
+        msg.replace("<b>", "__B_OPEN__").replace("</b>", "__B_CLOSE__")
+        .replace("<code>", "__C_OPEN__").replace("</code>", "__C_CLOSE__")
+        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("__B_OPEN__", "<b>").replace("__B_CLOSE__", "</b>")
+        .replace("__C_OPEN__", "<code>").replace("__C_CLOSE__", "</code>")
+    )
+    for chunk in [safe_html[i:i + 3800] for i in range(0, len(safe_html), 3800)]:
+        payload = {
+            "chat_id": TG_CHAT_ID,
+            "text": chunk,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        for attempt in range(3):
+            try:
+                resp = requests.post(url, json=payload, timeout=20)
+                if resp.status_code == 200:
+                    break
+                if resp.status_code == 400 and "parse entities" in resp.text:
+                    plain_text = (
+                        chunk.replace("<b>", "").replace("</b>", "")
+                        .replace("<code>", "").replace("</code>", "")
+                        .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+                    )
+                    r2 = requests.post(
+                        url,
+                        json={"chat_id": TG_CHAT_ID, "text": plain_text, "disable_web_page_preview": True},
+                        timeout=20,
+                    )
+                    if r2.status_code == 200:
+                        break
+            except Exception as e:
+                print(f"⚠️ Telegram 發送異常 (第 {attempt + 1} 次): {e}")
+            time.sleep(2 * (attempt + 1))
 
 
 def time_decay_weights(dates_series, ref_date_str, half_life_days=365.0, floor_w=0.30):
@@ -403,6 +431,65 @@ def count_streak(log_df, code, cur_date):
     return streak
 
 
+def format_m1_telegram_message(
+    latest_date, top5_list, dropped_codes, name_map, is_defensive,
+    mkt_temp, mkt_avg_exp, breadth_pass_ratio, retrained, meta, active_factors
+):
+    """標題下第一行直接寫明早操作結論與可買標的，每檔明確附上初始吊燈停損價，工程細節退至底部"""
+    header = f"📡 <b>【22:48 手動個股波段多｜M1 v2.0 AI 選股 Top 5】</b>（{latest_date}）"
+    eligible = [x for x in top5_list if x["v7_bs"] < 2]
+
+    if is_defensive:
+        t_txt = f"溫度 {mkt_temp}/100＜45" if (mkt_temp is not None and mkt_temp < 45) else f"全池期望值 {mkt_avg_exp:+.2f}% 偏弱"
+        conclusion = f"👉 <b>結論：🛑 明早暫停買進新倉</b>（現貨護盾啟動：{t_txt}，名單僅供觀察不接刀）"
+    elif eligible:
+        picks_brief = []
+        for x in eligible[:3]:
+            sl_w = float(np.clip(1.8 * x["atr10_pct"], 8.0, 14.0))
+            sl_p = round(x["close"] * (1.0 - sl_w / 100.0), 2)
+            nm = f" {x['name']}" if x["name"] else ""
+            picks_brief.append(f"{x['code']}{nm}(收{x['close']}/損{sl_p})")
+        more_s = f" 等{len(eligible)}檔" if len(eligible) > 3 else ""
+        conclusion = f"👉 <b>結論：🚀 明早 09:00 可手動評估買進 ➔ {'、'.join(picks_brief)}{more_s}</b>（最長抱20日・破吊燈停損）"
+    else:
+        conclusion = "👉 <b>結論：🛑 明早暫無合格買點</b>（Top 5 短線籌碼皆惡化≥2分，建議觀望）"
+
+    lines = [header, conclusion, "━━━━━━━━━━━━━━━━━━"]
+
+    for x in top5_list:
+        icon = "🆕" if x["tag"] == "新進" else ("🔁" if "續留" in x["tag"] else "📍")
+        nm_str = f" <b>{x['name']}</b>" if x["name"] else ""
+        dual_badge = " 🔥<b>雙模共振</b>" if x["dual_resonance"] else ""
+        hl_badge = f" [{ '/'.join(x['chip_highlights']) }]" if x["chip_highlights"] else ""
+        sl_w_raw = float(np.clip(1.8 * x["atr10_pct"], 8.0, 14.0))
+        sl_w = round(sl_w_raw, 1)
+        sl_p = round(x["close"] * (1.0 - sl_w_raw / 100.0), 2)
+        if x["v7_bs"] >= 2:
+            act_tag = f" ｜ ⚠️<b>籌碼惡化{x['v7_bs']}分(略過不買)</b>"
+        elif is_defensive:
+            act_tag = " ｜ 🛡️<b>護盾期僅觀察</b>"
+        else:
+            act_tag = ""
+
+        lines.append(
+            f"{x['rank']}. <code>{x['code']}</code>{nm_str} {icon}{x['tag']}{dual_badge}｜昨收 <b>{x['close']}</b> ｜ 🛡️初損 <b>{sl_p}</b> (-{sl_w}%)\n"
+            f"   └ 理由：AI勝率 <b>{x['prob_pct']}%</b> / 預估20日 <b>{x['exp_ret_pct']:+.1f}%</b>{hl_badge}{act_tag}"
+        )
+
+    if dropped_codes:
+        dropped_labels = [f"{c} {name_map.get(c, '')}".strip() for c in dropped_codes]
+        lines.append(f"▫️ 跌出前五（原持股仍依吊燈防守，不直接砍倉）：{', '.join(dropped_labels)}")
+
+    mode_str = "🔄 本日已重訓" if retrained else f"沿用 {meta.get('retrain_month')} 雙模"
+    temp_note = f"溫度 <b>{mkt_temp}/100</b>｜" if mkt_temp is not None else ""
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━",
+        f"📊 系統細節：{temp_note}全池20日均報 <b>{mkt_avg_exp:+.2f}%</b>｜高確信廣度 <b>{breadth_pass_ratio}%</b>｜{mode_str}",
+        f"🧬 當期 {len(active_factors)} 因子：{', '.join(f'<code>{f}</code>' for f in active_factors)}",
+    ])
+    return "\n".join(lines)
+
+
 def main():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     print(f"🚀 啟動【M1 v2.0 (T+20 Sponsor 籌碼完全體) Top 5 選股】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
@@ -554,36 +641,19 @@ def main():
     with open(OUT_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(payload, f, ensure_ascii=False, indent=2)
 
-    mode_str = "🔄 v2.0 Sponsor完全體已重訓" if retrained else f"⚡ 沿用 {meta.get('retrain_month')} v2.0雙模"
-    lines = [
-        f"📡 <b>【M1 v2.0｜T+20 AI 波段多單 Top 5 ＆ 現貨護盾】</b>（{latest_date}）",
-        f"⚙️ {mode_str}｜訓練截止 {meta.get('train_end_date')}",
-        f"📊 全池預估20日均報：<b>{mkt_avg_exp:+.2f}%</b>｜高確信廣度：<b>{breadth_pass_ratio}%</b>"
-        + (f"｜溫度 <b>{mkt_temp}/100</b>" if mkt_temp is not None else ""),
-    ]
-    if is_defensive:
-        lines.append("🛡️ <b>【現貨護盾減倉警示】大盤溫度或全池期望值偏弱，M1 自動暫停開新倉！</b>")
-    lines.append("━━━━━━━━━━━━━━━━━━")
-
-    for x in top5_list:
-        icon = "🆕" if x["tag"] == "新進" else ("🔁" if "續留" in x["tag"] else "📍")
-        nm_str = f" <b>{x['name']}</b>" if x["name"] else ""
-        dual_badge = " 🔥<b>雙模共振</b>" if x["dual_resonance"] else ""
-        hl_badge = f" 🏦({'/'.join(x['chip_highlights'])})" if x["chip_highlights"] else ""
-        chip_warn = f" ⚠️惡化{x['v7_bs']}分" if x["v7_bs"] >= 2 else ""
-        lines.append(
-            f"{x['rank']}. <code>{x['code']}</code>{nm_str} {icon}{x['tag']}{dual_badge}{hl_badge}\n"
-            f"   └ 相對勝率 <b>{x['prob_pct']}%</b>｜預估淨報 <b>{x['exp_ret_pct']:+.1f}%</b>｜收 {x['close']}｜ATR {x['atr10_pct']}%{chip_warn}"
-        )
-    if dropped_codes:
-        dropped_labels = [f"{c} {name_map.get(c, '')}".strip() for c in dropped_codes]
-        lines.append(f"▫️ 跌出前五：{', '.join(dropped_labels)}")
-
-    lines.extend([
-        "━━━━━━━━━━━━━━━━━━",
-        f"🧬 當期 {len(active_factors)} 因子：{', '.join(f'<code>{f}</code>' for f in active_factors)}",
-    ])
-    msg = "\n".join(lines)
+    msg = format_m1_telegram_message(
+        latest_date=latest_date,
+        top5_list=top5_list,
+        dropped_codes=dropped_codes,
+        name_map=name_map,
+        is_defensive=is_defensive,
+        mkt_temp=mkt_temp,
+        mkt_avg_exp=mkt_avg_exp,
+        breadth_pass_ratio=breadth_pass_ratio,
+        retrained=retrained,
+        meta=meta,
+        active_factors=active_factors,
+    )
     print(msg)
     send_tg(msg)
 
