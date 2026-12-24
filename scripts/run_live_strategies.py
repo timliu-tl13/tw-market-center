@@ -78,6 +78,7 @@ DEFAULT_STRATEGIES = [
     {"id": "N1",  "name": "🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)",                "asset_type": "futures", "tier": "A",  "risk_pct": 0.0075, "risk_mult": 0.50, "priority": 1.30, "active": True},
     {"id": "S8",  "name": "⑧ 月結算日偏多順勢",                                       "asset_type": "futures", "tier": "AA", "risk_pct": 0.010,  "risk_mult": 0.67, "priority": 1.28, "active": True},
     {"id": "A2",  "name": "🌪️ 30m 壓縮甦醒全天候突破 (多36h/空8h)",                   "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.25, "active": True},
+    {"id": "H1",  "name": "🛡️ 空頭季線雙均底倉護盾 (破季線+外資5日賣・站回月線解)",   "asset_type": "futures", "tier": "A",  "risk_pct": 0.0050, "spot_hedge_ratio": 0.50, "risk_mult": 0.34, "priority": 1.24, "active": True},
     {"id": "A1",  "name": "⚡ 15m 衝擊波肯特納順勢 (多16h/閃崩空4.5h)",               "asset_type": "futures", "tier": "A",  "risk_pct": 0.0035, "risk_mult": 0.23, "priority": 1.22, "active": True},
     {"id": "A3L", "name": "🚀 15m 急跌深V絕地大軋空 (純多16h)",                       "asset_type": "futures", "tier": "A",  "risk_pct": 0.0030, "risk_mult": 0.20, "priority": 1.20, "active": True},
     {"id": "S7",  "name": "⑦ 法人賣超正價差空 (TXO濾網)",                            "asset_type": "futures", "tier": "B",  "risk_pct": 0.005,  "risk_mult": 0.34, "priority": 1.18, "active": True},
@@ -205,16 +206,19 @@ def load_hot_sectors_map(top_n=10, min_ret_pct=4.0):
 
 
 def load_active_strategy_config():
+    global ACCOUNT_EQUITY
     items = DEFAULT_STRATEGIES
     if os.path.exists(REGISTRY_PATH):
         try:
             with open(REGISTRY_PATH, "r", encoding="utf-8") as f:
                 reg = json.load(f)
+            if reg.get("account_equity_ntd"):
+                ACCOUNT_EQUITY = int(reg["account_equity_ntd"])
             raw = [x for x in reg.get("strategies", []) if x.get("active", True)]
             if raw:
                 items = raw
         except Exception as e:
-            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 11 大認證精銳：{e}")
+            print(f"⚠️ 讀取 {REGISTRY_PATH} 失敗，改用內建 12 大認證精銳：{e}")
     return {x["id"]: x for x in items}, items
 
 
@@ -1238,7 +1242,7 @@ def fetch_recent_stock_df(codes, days=90):
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def fetch_recent_full_session_tx(days=120):
+def fetch_recent_full_session_tx(days=160):
     now_tw = datetime.utcnow() + timedelta(hours=8)
     end_str, start_str = now_tw.strftime("%Y-%m-%d"), (now_tw - timedelta(days=days)).strftime("%Y-%m-%d")
     tx_raw = fetch_finmind("TaiwanFuturesDaily", data_id="TX", start_date=start_str, end_date=end_str)
@@ -1292,7 +1296,9 @@ def fetch_recent_full_session_tx(days=120):
     else:
         tx["inst_total_yi"], tx["foreign_yi"] = 0.0, 0.0
     tx["inst_total_yi"], tx["foreign_yi"] = tx["inst_total_yi"].fillna(0.0), tx["foreign_yi"].fillna(0.0)
+    tx["foreign_5d_yi"] = tx["foreign_yi"].rolling(5).sum().fillna(0.0)
     tx["ma20"] = tx["close"].rolling(20).mean()
+    tx["ma60"] = tx["close"].rolling(60).mean()
     tx["bias_ma20"] = (tx["close"] - tx["ma20"]) / tx["ma20"] * 100.0
     return tx
 
@@ -1324,7 +1330,7 @@ def run_live_strategies():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     strat_cfg, strat_list = load_active_strategy_config()
     active_count = len(strat_list)
-    print(f"📡 啟動【正式上線策略庫（{active_count} 大認證精銳・I2b v2.0 雙軌）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【正式上線策略庫（{active_count} 大認證精銳・v3.5 含H1空頭護盾）】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     ledger = load_ledger()
     ledger["open_positions"] = [
@@ -1358,7 +1364,7 @@ def run_live_strategies():
     target_codes = list(dict.fromkeys(target_codes))
 
     sdf = fetch_recent_stock_df(target_codes, days=90) if target_codes else pd.DataFrame()
-    tx = fetch_recent_full_session_tx(days=120)
+    tx = fetch_recent_full_session_tx(days=160)
 
     if sdf.empty and tx.empty:
         print("⚠️ 無法取得今日行情資料，結束追蹤。")
@@ -1409,17 +1415,27 @@ def run_live_strategies():
             entry_sess = sig.get("entry_session", "day_open")
             open_p = float(tx_today["day_open"]) if entry_sess == "day_open" else float(tx_today["open"])
             tmf_lots = int(sig.get("tmf_lots", 1))
-            ledger["open_positions"].append({
+            init_sl_pts = float(sig.get("stop_pts", 250.0))
+            pos_rec = {
                 "id": pos_id, "strat_id": sig["strat_id"], "strat_name": sig["strat_name"],
                 "asset": "futures", "code": "TX", "name": "台指期",
                 "direction": sig["direction"], "entry_date": latest_date, "entry_session": entry_sess,
                 "entry_price": open_p, "hold_days": sig["hold_days"], "days_held": 0,
-                "atr3_ref": float(sig.get("atr3_ref", 250.0)), "stop_pts": float(sig.get("stop_pts", 250.0)),
+                "atr3_ref": float(sig.get("atr3_ref", 250.0)), "stop_pts": init_sl_pts,
                 "be_trig_pts": sig.get("be_trig_pts"), "trail_trig_pts": sig.get("trail_trig_pts"),
                 "trail_back_pts": sig.get("trail_back_pts"), "best_profit_pts": 0.0, "tmf_lots": tmf_lots
-            })
+            }
+            if sig["strat_id"] == "H1":
+                pos_rec["park5_ref"] = float(sig.get("park5_ref", day_park5))
+                pos_rec["chand_width_pts"] = float(sig.get("chand_width_pts", round(pos_rec["park5_ref"] * 2.0, 0)))
+                pos_rec["best_low_price"] = open_p
+                pos_rec["cur_stop_price"] = round(open_p + init_sl_pts, 1)
+                pos_rec["exit_on_ma20_reclaim"] = True
+                pos_rec["pending_ma20_exit"] = False
+            ledger["open_positions"].append(pos_rec)
+            extra_h1 = f" (初始保護線 {round(open_p + init_sl_pts):,})" if sig["strat_id"] == "H1" else ""
             entered_today_msgs.append(
-                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']}・<b>{tmf_lots}口微台</b>)｜08:45進場 <b>{open_p:,.0f}</b>"
+                f"• <b>[{sig['strat_name']}]</b> 台指期 ({sig['direction']}・<b>{tmf_lots}口微台</b>)｜08:45進場 <b>{open_p:,.0f}</b>{extra_h1}"
             )
         elif (not is_fut) and code in stock_today:
             q = stock_today[code]
@@ -1476,6 +1492,84 @@ def run_live_strategies():
 
         if is_fut and tx_today:
             entry_p, close_p, tmf_lots = float(pos["entry_price"]), float(tx_today["close"]), int(pos.get("tmf_lots", 1))
+            if pos.get("strat_id") == "H1":
+                chand_w = float(pos.get("chand_width_pts") or round(float(pos.get("park5_ref", day_park5)) * 2.0, 0))
+                cur_stop_p = float(pos.get("cur_stop_price") or (entry_p + float(pos.get("stop_pts", 300.0))))
+                best_lo = float(pos.get("best_low_price") or entry_p)
+
+                if already_evaluated_today:
+                    unreal_pts = round((entry_p - close_p) - 6.0, 1)
+                    ma20_tag = "｜⚠️昨收站回MA20，今08:45開盤解除" if pos.get("pending_ma20_exit") else ""
+                    still_open.append(pos)
+                    holding_msgs.append(
+                        f"• <b>[{pos['strat_name']}]</b> 放空 {tmf_lots}口微台 ({pos['days_held']}/{pos['hold_days']}日｜吊燈 <b>{cur_stop_p:,.0f}</b>)："
+                        f"浮動 <b>{unreal_pts:+.1f} 點</b>{ma20_tag}"
+                    )
+                    continue
+
+                # 若前一交易日收盤已站回 MA20，先檢核隔夜夜盤是否觸及保護線，否則於今日 08:45 日盤開盤平倉解除護盾
+                if pos.get("pending_ma20_exit"):
+                    n_op, n_hi = float(tx_today["night_open"]), float(tx_today["night_max"])
+                    if n_op >= cur_stop_p:
+                        ex_p, exit_reason = n_op, "夜盤跳空觸吊燈停損"
+                    elif n_hi >= cur_stop_p:
+                        ex_p, exit_reason = cur_stop_p, "夜盤觸及Parkinson吊燈"
+                    else:
+                        ex_p, exit_reason = float(tx_today["day_open"]), "站回月線MA20・隔早08:45解除護盾"
+                    net_pts = round((entry_p - ex_p) - 6.0, 1)
+                    net_ntd = int(round(net_pts * TMF_POINT_VALUE * tmf_lots, 0))
+                    ledger["closed_trades"].append({
+                        **pos, "exit_date": latest_date, "exit_price": round(ex_p, 1),
+                        "net_pnl": net_pts, "net_ntd": net_ntd, "unit": "點", "exit_reason": exit_reason
+                    })
+                    exited_today_msgs.append(f"• <b>[{pos['strat_name']}]</b> {tmf_lots}口 ({exit_reason})：<b>{net_pts:+.1f} 點（{net_ntd:+,}元）</b>")
+                    continue
+
+                is_day1 = (pos["entry_date"] == latest_date) and (pos.get("entry_session", "day_open") == "day_open")
+                segments = [("日盤", float(tx_today["day_open"]), float(tx_today["day_max"]), float(tx_today["day_min"]))] if is_day1 else [
+                    ("夜盤", float(tx_today["night_open"]), float(tx_today["night_max"]), float(tx_today["night_min"])),
+                    ("日盤", float(tx_today["day_open"]), float(tx_today["day_max"]), float(tx_today["day_min"]))
+                ]
+                exited, ex_p, exit_reason = False, close_p, ""
+                for seg_idx, (seg_name, s_open, s_hi, s_lo) in enumerate(segments):
+                    is_first_seg = (is_day1 and seg_idx == 0)
+                    if (not is_first_seg) and s_open >= cur_stop_p:
+                        exited, ex_p, exit_reason = True, s_open, f"{seg_name}跳空觸吊燈停損"
+                        break
+                    if s_hi >= cur_stop_p:
+                        exited, ex_p, exit_reason = True, cur_stop_p, f"{seg_name}觸及Parkinson吊燈"
+                        break
+                    if s_lo < best_lo:
+                        best_lo = s_lo
+
+                if (not exited) and pos["days_held"] >= int(pos.get("hold_days", 25)):
+                    exited, ex_p, exit_reason = True, close_p, f"抱滿{pos['hold_days']}日到期平倉"
+
+                if exited:
+                    net_pts = round((entry_p - ex_p) - 6.0, 1)
+                    net_ntd = int(round(net_pts * TMF_POINT_VALUE * tmf_lots, 0))
+                    ledger["closed_trades"].append({
+                        **pos, "exit_date": latest_date, "exit_price": round(ex_p, 1),
+                        "net_pnl": net_pts, "net_ntd": net_ntd, "unit": "點", "exit_reason": exit_reason
+                    })
+                    exited_today_msgs.append(f"• <b>[{pos['strat_name']}]</b> {tmf_lots}口 ({exit_reason})：<b>{net_pts:+.1f} 點（{net_ntd:+,}元）</b>")
+                else:
+                    new_stop_p = round(min(cur_stop_p, best_lo + chand_w), 1)
+                    pos["best_low_price"] = round(best_lo, 1)
+                    pos["cur_stop_price"] = new_stop_p
+                    pos["stop_pts"] = round(new_stop_p - entry_p, 1)
+                    ma20_v = tx_today.get("ma20")
+                    if pos.get("exit_on_ma20_reclaim", True) and pd.notna(ma20_v) and close_p > float(ma20_v):
+                        pos["pending_ma20_exit"] = True
+                    unreal_pts = round((entry_p - close_p) - 6.0, 1)
+                    still_open.append(pos)
+                    ma20_note = "｜⚠️<b>收盤站回MA20，明早08:45開盤平倉解除</b>" if pos.get("pending_ma20_exit") else ""
+                    holding_msgs.append(
+                        f"• <b>[{pos['strat_name']}]</b> 放空 <b>{tmf_lots}口微台</b> ({pos['days_held']}/{pos['hold_days']}日｜進 {entry_p:,.0f})："
+                        f"吊燈保護線 <b>{new_stop_p:,.0f}</b>｜浮動 <b>{unreal_pts:+.1f} 點</b>{ma20_note}"
+                    )
+                continue
+
             if already_evaluated_today:
                 unreal_pts = round(((close_p - entry_p) if is_long else (entry_p - close_p)) - 6.0, 1)
                 still_open.append(pos)
@@ -1667,6 +1761,39 @@ def run_live_strategies():
                 "note": f"AA級1.0%｜08:45進 {lots_s8}口微台｜停損 {sl_s8:.0f}點"
             })
 
+        # H1 空頭季線雙均底倉護盾：收 < MA60 & MA20 < MA60 & 外資近5日累賣 <= -150億（單一不疊倉）
+        h1_occupied = (
+            any(p.get("strat_id") == "H1" for p in still_open)
+            or any(x.get("strat_id") == "H1" for x in ledger.get("pending_signals", []))
+        )
+        ma20_v, ma60_v = tx_today.get("ma20"), tx_today.get("ma60")
+        f5_yi = float(tx_today.get("foreign_5d_yi", 0.0) or 0.0)
+        if (
+            "H1" in strat_cfg
+            and (not h1_occupied)
+            and pd.notna(ma20_v)
+            and pd.notna(ma60_v)
+            and (c_tx < float(ma60_v))
+            and (float(ma20_v) < float(ma60_v))
+            and (f5_yi <= -150.0)
+        ):
+            p5_ref = day_park5 if day_park5 > 0 else atr3
+            sl_h1 = round(float(np.clip(p5_ref * 1.30, 90.0, 900.0)), 0)
+            chand_h1 = round(float(np.clip(p5_ref * 2.00, 120.0, 1200.0)), 0)
+            h1_risk_p = float(strat_cfg["H1"].get("risk_pct", 0.0050))
+            lots_h1 = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * h1_risk_p) // (sl_h1 * TMF_POINT_VALUE))))
+            hedge_per_1m_spot = max(1, int(round(500_000 / max(c_tx * TMF_POINT_VALUE, 1.0))))
+            raw_candidates.append({
+                "strat_id": "H1", "strat_name": strat_cfg["H1"]["name"], "priority": float(strat_cfg["H1"].get("priority", 1.24)),
+                "asset": "futures", "code": "TX", "name": "台指期(空頭護盾)", "direction": "放空", "hold_days": 25, "entry_session": "day_open",
+                "atr3_ref": atr3, "park5_ref": p5_ref, "stop_pts": sl_h1, "chand_width_pts": chand_h1,
+                "tmf_lots": lots_h1, "signal_date": latest_date, "signal_close": c_tx,
+                "note": (
+                    f"A級{h1_risk_p*100:.2f}%｜08:45放空 {lots_h1}口微台(或每100萬現貨對沖約{hedge_per_1m_spot}口)｜"
+                    f"初損 {sl_h1:.0f}點/吊燈 {chand_h1:.0f}點｜外資5日 {f5_yi:+.0f}億"
+                )
+            })
+
     raw_candidates.sort(key=lambda x: x["priority"], reverse=True)
     seen_s1_codes = {p["code"] for p in still_open if p.get("asset") == "stock" and p.get("strat_id") != "M1"}
     selected_signals, short_added = [], 0
@@ -1745,6 +1872,24 @@ def run_live_strategies():
         intraday_ready_lines.append(
             f"• <b>[15:15 N1 夜盤多 A {n1_risk_p*100:.2f}%]</b> 預備 <b>{n1_lots}口微台</b> (SL {n1_sl:.0f}點｜15:10 自動檢核外資≥150億)"
         )
+    if "H1" in strat_cfg:
+        h1_open_list = [p for p in still_open if p.get("strat_id") == "H1"]
+        if h1_open_list and h1_open_list[0].get("pending_ma20_exit"):
+            hp = h1_open_list[0]
+            intraday_ready_lines.append(
+                f"• <b>[08:45 H1 空頭護盾解除提醒]</b> 🛡️ 昨({latest_date})收盤已站回月線 MA20，請於 <b>08:45 開盤平倉回補 {hp.get('tmf_lots', 1)}口微台</b>！"
+            )
+        elif h1_open_list:
+            hp = h1_open_list[0]
+            intraday_ready_lines.append(
+                f"• <b>[H1 空頭季線護盾在途]</b> 🛡️ 保護現貨中 (<b>{hp.get('tmf_lots', 1)}口微台</b>｜{hp.get('days_held', 1)}/25日｜吊燈 <b>{hp.get('cur_stop_price', 0):,.0f}</b>)"
+            )
+        else:
+            ma60_cur = tx_today.get("ma60") if tx_today else None
+            f5_cur = float(tx_today.get("foreign_5d_yi", 0.0) or 0.0) if tx_today else 0.0
+            is_bear_armed = bool(tx_today and pd.notna(ma60_cur) and float(tx_today["close"]) < float(ma60_cur) and float(tx_today["ma20"]) < float(ma60_cur))
+            h1_stat = f"空頭排列已成形(外資5日{f5_cur:+.0f}億)" if is_bear_armed else "多頭休眠中(不干擾現貨)"
+            intraday_ready_lines.append(f"• <b>[H1 空頭季線底倉護盾]</b> ⚪ {h1_stat}")
     if any(k in strat_cfg for k in CONVEX_GROUP_IDS):
         intraday_ready_lines.append(
             f"• <b>[全天候順勢三核 A2/A1/A3L]</b> 雙槽鎖(上限0.65%) ➔ 預備 <b>{a2_lots}/{a1_lots}/{a3_lots}口微台</b> "
@@ -1788,7 +1933,7 @@ def run_live_strategies():
     entry_display = list(entered_today_msgs) + list(skipped_s1_msgs)
 
     report = [
-        f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳・v3.4）】</b>（{latest_date} 基準）",
+        f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳・v3.5）】</b>（{latest_date} 基準）",
         f"🌡️ 市場溫度：{regime_status_txt}｜Parkinson5：<b>{day_park5:.0f}點</b>",
         "━━━━━━━━━━━━━━━━━━",
         "<b>⚡ 盤中・夜盤與波段戰備</b>", *intraday_ready_lines,
