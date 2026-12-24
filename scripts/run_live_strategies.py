@@ -1850,30 +1850,63 @@ def run_live_strategies():
     a1_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * float(strat_cfg.get("A1", {}).get("risk_pct", 0.0035))) // (a1_sl_l * TMF_POINT_VALUE))))
     a3_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * float(strat_cfg.get("A3L", {}).get("risk_pct", 0.0030))) // (a1_sl_l * TMF_POINT_VALUE))))
 
+    # 彙整今日 08:45 台指開盤與 09:00 個股開盤之「第一行立即執行結論」
+    today_pending = [s for s in ledger["pending_signals"] if s["signal_date"] == latest_date]
+    fut_open_orders = [s for s in today_pending if s["asset"] == "futures"]
+    m1_open_orders = [s for s in today_pending if s["strat_id"] == "M1"]
+    s1_open_watch = [s for s in today_pending if s["strat_id"] == "S1"]
+
+    h1_open_list = [p for p in still_open if p.get("strat_id") == "H1"]
+    fut_0845_actions = []
+    if n1_active_overnight:
+        fut_0845_actions.append(f"平倉 N1 夜盤多 {n1_lots}口")
+    if h1_open_list and h1_open_list[0].get("pending_ma20_exit"):
+        fut_0845_actions.append(f"08:45 H1 空頭護盾解除提醒(平倉回補 {h1_open_list[0].get('tmf_lots', 1)}口)")
+    for fs in fut_open_orders:
+        fut_0845_actions.append(f"新進 {fs['strat_id']} {fs['direction']} {fs.get('tmf_lots', 1)}口(停損{fs.get('stop_pts', 0):.0f}點)")
+
+    if fut_0845_actions:
+        top_fut_conclusion = f"👉 <b>08:45 台指開盤結論：🚨 立即執行 ➔ {' ＋ '.join(fut_0845_actions)}</b>"
+    else:
+        top_fut_conclusion = "👉 <b>08:45 台指開盤結論：🛑 空手免動作</b>（無隔夜單須平倉、無日線 S8/S7/H1 新訊號）"
+
+    if m1_open_orders:
+        m1_names = "、".join([f"{x['code']} {x['name']}" for x in m1_open_orders])
+        top_stk_conclusion = f"👉 <b>09:00 個股開盤結論：🚀 M1 波段多新進 {m1_names}</b>（S1當沖空等 09:15 雷達判定）"
+    else:
+        m1_reason = "市場偏弱護盾暫停開新倉" if m1_shield_active else f"持有 {len(active_m1_codes)}/{M1_MAX_SLOTS}槽無新訊號"
+        s1_hint = f"｜S1候選 {len(s1_open_watch)}檔等 09:15 雷達" if s1_open_watch else ""
+        top_stk_conclusion = f"👉 <b>09:00 個股開盤結論：🛑 開盤免動作</b>（M1 {m1_reason}{s1_hint}）"
+
     if prep_wd == 2:
-        i2b_line = "• <b>[09:15 I2b v2.0 週三避險]</b> 🛑 SKIP 休兵 (0口)"
+        i2b_line = "• <b>[09:15 I2b 雙軌空]</b> 🛑 週三結算例行休兵 (0口)"
     elif t2_next_chip["armed"]:
         i2b_line = (
-            f"• <b>[09:15 I2b v2.0 雙軌]</b> {t2_next_chip['summary']} ➔ "
-            f"軌一AA <b>{i2b_t1_lots}口</b> / 軌二A <b>{i2b_t2_lots}口微台</b> (SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
+            f"• <b>[09:15 I2b 雙軌空]</b> ⏳ 待09:15開盤判定｜{t2_next_chip['summary']} "
+            f"(若達標下 軌一<b>{i2b_t1_lots}口</b> / 軌二<b>{i2b_t2_lots}口</b>｜SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
         )
     else:
         i2b_line = (
-            f"• <b>[09:15 I2b v2.0 雙軌]</b> {t2_next_chip['summary']}｜僅監控軌一AA ➔ "
-            f"<b>{i2b_t1_lots}口微台</b> (SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
+            f"• <b>[09:15 I2b 雙軌空]</b> ⏳ 待09:15開盤判定｜{t2_next_chip['summary']} "
+            f"(若軌一達標下 <b>{i2b_t1_lots}口</b>｜SL {i2b_sl:.0f}/TP {round(i2b_sl*1.5):.0f})"
         )
 
     intraday_ready_lines = [i2b_line]
+    intraday_ready_lines.append(
+        f"• <b>[09:15 S1/S2 個股空]</b> ⏳ 待09:15開盤量價判定（掃描母體：S1 <b>{len(s1_dash_candidates)}檔</b> / S2 <b>{s2_watch_cnt}檔</b>）"
+    )
+    intraday_ready_lines.append(
+        f"• <b>[09:30 I6 擴散多]</b> ⏳ 待09:30盤中判定（若達標下 <b>{i6_lots}口微台</b>｜SL {i6_sl:.0f}/TP {round(i6_sl*1.5):.0f}）"
+    )
     if n1_active_overnight:
         intraday_ready_lines.append(
-            f"• <b>[08:45 N1 夜盤平倉提醒]</b> 🌙 昨({latest_date}) 15:15 觸發進場(<b>{n1_lots}口微台</b>/SL {n1_sl:.0f}點)，若未觸損請於 <b>08:45 開盤平倉</b>！"
+            f"• <b>[08:45 N1 夜盤平倉提醒]</b> 🚨 昨({latest_date}) 15:15 進場(<b>{n1_lots}口</b>/SL {n1_sl:.0f}點)，未觸損請於 <b>08:45 開盤平倉</b>！"
         )
     elif "N1" in strat_cfg:
         intraday_ready_lines.append(
-            f"• <b>[15:15 N1 夜盤多 A {n1_risk_p*100:.2f}%]</b> 預備 <b>{n1_lots}口微台</b> (SL {n1_sl:.0f}點｜15:10 自動檢核外資≥150億)"
+            f"• <b>[15:15 N1 夜盤多]</b> ⏳ 待15:10外資買超判定（外資≥150億才進｜若達標下 <b>{n1_lots}口</b>/SL {n1_sl:.0f}點）"
         )
     if "H1" in strat_cfg:
-        h1_open_list = [p for p in still_open if p.get("strat_id") == "H1"]
         if h1_open_list and h1_open_list[0].get("pending_ma20_exit"):
             hp = h1_open_list[0]
             intraday_ready_lines.append(
@@ -1882,24 +1915,21 @@ def run_live_strategies():
         elif h1_open_list:
             hp = h1_open_list[0]
             intraday_ready_lines.append(
-                f"• <b>[H1 空頭季線護盾在途]</b> 🛡️ 保護現貨中 (<b>{hp.get('tmf_lots', 1)}口微台</b>｜{hp.get('days_held', 1)}/25日｜吊燈 <b>{hp.get('cur_stop_price', 0):,.0f}</b>)"
+                f"• <b>[H1 空頭季線護盾]</b> 🛡️ 在途保護現貨中 (<b>{hp.get('tmf_lots', 1)}口微台</b>｜{hp.get('days_held', 1)}/25日｜吊燈 <b>{hp.get('cur_stop_price', 0):,.0f}</b>)"
             )
         else:
             ma60_cur = tx_today.get("ma60") if tx_today else None
             f5_cur = float(tx_today.get("foreign_5d_yi", 0.0) or 0.0) if tx_today else 0.0
             is_bear_armed = bool(tx_today and pd.notna(ma60_cur) and float(tx_today["close"]) < float(ma60_cur) and float(tx_today["ma20"]) < float(ma60_cur))
-            h1_stat = f"空頭排列已成形(外資5日{f5_cur:+.0f}億)" if is_bear_armed else "多頭休眠中(不干擾現貨)"
-            intraday_ready_lines.append(f"• <b>[H1 空頭季線底倉護盾]</b> ⚪ {h1_stat}")
+            h1_stat = f"空頭排列已成形(外資5日{f5_cur:+.0f}億，達-150億啟動)" if is_bear_armed else "多頭休眠中(不干擾現貨)"
+            intraday_ready_lines.append(f"• <b>[H1 空頭季線護盾]</b> ⚪ {h1_stat}")
     if any(k in strat_cfg for k in CONVEX_GROUP_IDS):
         intraday_ready_lines.append(
-            f"• <b>[全天候順勢三核 A2/A1/A3L]</b> 雙槽鎖(上限0.65%) ➔ 預備 <b>{a2_lots}/{a1_lots}/{a3_lots}口微台</b> "
-            f"(在途 <b>{len(open_convex_records)}筆</b>｜對帳啟用)"
+            f"• <b>[全天候 A2/A1/A3L]</b> 🤖 15m/30m連續監控中（目前在途 <b>{len(open_convex_records)}筆</b>｜若突破每次下 <b>{a2_lots}/{a1_lots}/{a3_lots}口</b>）"
         )
-    intraday_ready_lines.extend([
-        f"• <b>[09:15 S1/S2 B級]</b> S1 <b>{len(s1_dash_candidates)}檔</b>｜S2 <b>{s2_watch_cnt}檔</b>",
-        f"• <b>[09:30 I6 A {i6_risk_p*100:.2f}%]</b> Parkinson5={day_park5:.0f}點 ➔ <b>{i6_lots}口微台</b> (SL {i6_sl:.0f}/TP {round(i6_sl*1.5):.0f})",
+    intraday_ready_lines.append(
         f"• <b>[M1 波段5槽×10萬]</b> 持有 <b>{len(active_m1_codes)}/{M1_MAX_SLOTS}槽</b>｜{'🛡️護盾減倉暫停開新倉' if m1_shield_active else '🟢可依序補槽'}"
-    ])
+    )
 
     is_monday = (now_tw.weekday() == 0)
     summary_lines, idle_count = [], 0
@@ -1924,28 +1954,32 @@ def run_live_strategies():
         summary_lines.append(f"• 其餘 {idle_count} 支策略監控中（無已平倉）")
 
     next_sig_lines = []
-    for s in ledger["pending_signals"]:
-        if s["signal_date"] == latest_date:
+    for s in today_pending:
+        if s["asset"] == "futures" or s["strat_id"] == "M1":
             target_lbl = "台指期 TX" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
-            next_sig_lines.append(f"• <b>[{s['strat_name']}]</b> {target_lbl} ➔ {s['note']}")
+            next_sig_lines.append(f"• 🚨 <b>[立即開盤執行｜{s['strat_name']}]</b> {target_lbl} ➔ {s['note']}")
+        else:
+            next_sig_lines.append(f"• ⏳ <b>[等09:15量縮確認才空｜{s['strat_id']}]</b> {s['code']} {s['name']} ➔ {s['note']}")
 
     regime_status_txt = f"<b>讀取失敗</b>（🟡 {temp_cmd_txt}）" if market_temp is None else f"<b>{market_temp} / 100</b>｜{temp_cmd_txt}"
     entry_display = list(entered_today_msgs) + list(skipped_s1_msgs)
 
     report = [
-        f"📡 <b>【正式上線策略庫（{active_count} 大認證精銳・v3.5）】</b>（{latest_date} 基準）",
+        f"📡 <b>【06:00 晨間戰備總表（{active_count} 大認證精銳・v3.5）】</b>（{latest_date} 基準）",
+        top_fut_conclusion,
+        top_stk_conclusion,
         f"🌡️ 市場溫度：{regime_status_txt}｜Parkinson5：<b>{day_park5:.0f}點</b>",
         "━━━━━━━━━━━━━━━━━━",
-        "<b>⚡ 盤中・夜盤與波段戰備</b>", *intraday_ready_lines,
+        "<b>⏳ 盤中／夜盤待判定時程（非立即下單，達標時另發通知）</b>", *intraday_ready_lines,
     ]
+    if next_sig_lines:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🎯 今日開盤訊號與觀察明細</b>", *next_sig_lines])
+    if holding_msgs:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📦 持有中部位</b>", *holding_msgs])
     if exited_today_msgs:
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>💰 前日結算／當沖入帳</b>", *exited_today_msgs])
     if entry_display:
-        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🚀 日線新進場與檢核</b>", *entry_display])
-    if holding_msgs:
-        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📦 持有中部位</b>", *holding_msgs])
-    if next_sig_lines:
-        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🎯 今日開盤準備訊號</b>", *next_sig_lines])
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🚀 前日日線進場與檢核紀錄</b>", *entry_display])
     if summary_lines:
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
     send_telegram_text("\n".join(report), label=f"{active_count}大認證精銳戰報")
