@@ -3,6 +3,7 @@ import re
 import sys
 import json
 import time
+import base64
 import warnings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
@@ -11,6 +12,9 @@ from requests.adapters import HTTPAdapter
 import urllib3
 import numpy as np
 import pandas as pd
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 warnings.filterwarnings("ignore")
@@ -29,7 +33,8 @@ FULL_REV_CACHE_PATH = "data/full_market_rev_5y.parquet"
 DASHBOARD_DATA_PATH = "public/market_dashboard_data.json"
 REGIME_PATH = "public/market_regime_backtest.json"
 SECTOR_MAP_PATH = "scripts/sector_mapping.json"
-OUT_RADAR_JSON = "public/monthly_rev_radar.json"
+LEGACY_PLAIN_RADAR_JSON = "public/monthly_rev_radar.json"
+ENCRYPTED_RADAR_VAULT_PATH = "public/monthly_rev_radar_vault.json"
 
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 TWSE_OPENAPI_REV_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap05_L"
@@ -38,6 +43,10 @@ MOPS_STATIC_HOSTS = ("https://mopsov.twse.com.tw", "https://mops.twse.com.tw")
 
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+ALPHA_LAB_PASSWORD = (
+    os.environ.get("ALPHA_LAB_PASSWORD", "").strip()
+    or (str(getattr(dal, "ALPHA_LAB_PASSWORD", "") or "").strip() if dal is not None else "")
+)
 
 MIN_PRICE = 12.0
 MIN_TURNOVER_NTD = 15_000_000      # 多方最低流動性：20日均成交值 >= 1,500 萬
@@ -54,14 +63,13 @@ THEMATIC_SECTOR_KEYWORDS = (
     "奧運", "世足", "選舉", "解封", "通膨", "升息", "降息", "災後", "重建", "碳權",
 )
 
-# 未收錄於 107 細產業時，僅允許業務同質性高之官方分類參與同業配對（嚴格封鎖 電子工業/半導體業/其他電子業/電子零組件業 等大雜燴分類）
+# 未收錄於 107 細產業時，僅允許業務同質性高之官方分類參與同業配對
 HOMOGENEOUS_OFFICIAL_PAIR_CATS = {
     "資訊服務業", "電器電纜", "造紙工業", "水泥工業", "玻璃陶瓷",
     "橡膠工業", "塑膠工業", "油電燃氣", "金融保險業", "鋼鐵工業",
     "建材營造", "觀光餐旅", "紡織纖維", "食品工業",
 }
 
-# 常見台股簡稱別名／改名／投控與 KY 簡寫對照表（補足 sector_mapping.json 無代號項目）
 COMMON_STOCK_NAME_ALIASES = {
     "世界先進": "5347",
     "日月光": "3711",
@@ -146,6 +154,94 @@ _SESSION = requests.Session()
 _ADAPTER = HTTPAdapter(pool_connections=24, pool_maxsize=24, max_retries=2)
 _SESSION.mount("https://", _ADAPTER)
 _SESSION.mount("http://", _ADAPTER)
+
+
+def _json_default(obj):
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
+
+
+def decrypt_rev_radar_vault():
+    if not os.path.exists(ENCRYPTED_RADAR_VAULT_PATH) or not ALPHA_LAB_PASSWORD:
+        return None
+    try:
+        with open(ENCRYPTED_RADAR_VAULT_PATH, "r", encoding="utf-8") as f:
+            v = json.load(f)
+        salt = base64.b64decode(v["salt"])
+        iv = base64.b64decode(v["iv"])
+        ct = base64.b64decode(v["ct"])
+        kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=int(v.get("iter", 150000)))
+        plain = AESGCM(kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))).decrypt(iv, ct, None)
+        return json.loads(plain.decode("utf-8"))
+    except Exception as e:
+        print(f"⚠️ 解密 {ENCRYPTED_RADAR_VAULT_PATH} 警告：{e}")
+        return None
+
+
+def save_rev_radar_output(payload):
+    """
+    若已設定 ALPHA_LAB_PASSWORD，以 AES-256-GCM (PBKDF2-SHA256 150,000 次) 加密寫入 public/monthly_rev_radar_vault.json，
+    並自動移除舊版明文 public/monthly_rev_radar.json，確保網頁公開目錄零策略外洩。
+    """
+    os.makedirs(os.path.dirname(ENCRYPTED_RADAR_VAULT_PATH) or ".", exist_ok=True)
+    if ALPHA_LAB_PASSWORD:
+        raw_bytes = json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
+        salt, iv = os.urandom(16), os.urandom(12)
+        kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=150000)
+        ct_bytes = AESGCM(kdf.derive(ALPHA_LAB_PASSWORD.encode("utf-8"))).encrypt(iv, raw_bytes, None)
+        vault_obj = {
+            "v": 1,
+            "alg": "AES-256-GCM",
+            "kdf": "PBKDF2-SHA256",
+            "iter": 150000,
+            "salt": base64.b64encode(salt).decode("ascii"),
+            "iv": base64.b64encode(iv).decode("ascii"),
+            "ct": base64.b64encode(ct_bytes).decode("ascii"),
+            "updated_at": payload.get("updated_at", ""),
+        }
+        with open(ENCRYPTED_RADAR_VAULT_PATH, "w", encoding="utf-8") as f:
+            json.dump(vault_obj, f, ensure_ascii=False, separators=(",", ":"))
+        if os.path.exists(LEGACY_PLAIN_RADAR_JSON):
+            try:
+                os.remove(LEGACY_PLAIN_RADAR_JSON)
+                print(f"🔒 已升級為 AES-256-GCM 加密金庫並移除舊版明文檔：{LEGACY_PLAIN_RADAR_JSON}")
+            except Exception:
+                pass
+    else:
+        print("⚠️ 未偵測到 ALPHA_LAB_PASSWORD，暫以明文 JSON 寫入（建議於 Workflow 設定 secrets.ALPHA_LAB_PASSWORD）。")
+        with open(LEGACY_PLAIN_RADAR_JSON, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2, default=_json_default)
+
+
+def load_radar_state():
+    """優先從 AES-256-GCM 加密金庫讀取已讀狀態，無縫銜接舊版明文 JSON 之已讀紀錄"""
+    default_st = {"seen_by_ym": {}, "finale_sent_ym": []}
+    dec = decrypt_rev_radar_vault()
+    if isinstance(dec, dict) and isinstance(dec.get("state"), dict):
+        st = dec["state"]
+        st.setdefault("seen_by_ym", {})
+        st.setdefault("finale_sent_ym", [])
+        return st
+
+    if os.path.exists(LEGACY_PLAIN_RADAR_JSON):
+        try:
+            with open(LEGACY_PLAIN_RADAR_JSON, "r", encoding="utf-8") as f:
+                js = json.load(f)
+            st = js.get("state")
+            if isinstance(st, dict):
+                st.setdefault("seen_by_ym", {})
+                st.setdefault("finale_sent_ym", [])
+                return st
+        except Exception:
+            pass
+    return default_st
 
 
 def sfloat(val, default=0.0):
@@ -268,23 +364,6 @@ def parse_roc_or_ad_ym(raw_ym):
     return None
 
 
-def load_radar_state():
-    default_st = {"seen_by_ym": {}, "finale_sent_ym": []}
-    if not os.path.exists(OUT_RADAR_JSON):
-        return default_st
-    try:
-        with open(OUT_RADAR_JSON, "r", encoding="utf-8") as f:
-            js = json.load(f)
-        st = js.get("state")
-        if isinstance(st, dict):
-            st.setdefault("seen_by_ym", {})
-            st.setdefault("finale_sent_ym", [])
-            return st
-    except Exception:
-        pass
-    return default_st
-
-
 def _is_thematic_sector(group_label, sec_name):
     combined_lbl = f"{group_label or ''}_{sec_name or ''}"
     return any(kw in combined_lbl for kw in THEMATIC_SECTOR_KEYWORDS)
@@ -304,7 +383,6 @@ def _clean_stock_base_name(raw_name):
 
 
 def _build_name_resolver(name_map):
-    """建立零歧義之台股簡稱反查器：精確簡稱優先 -> 別名表 -> KY後綴匹配 -> 唯一字根匹配（確保『聯發』=1459 絕不誤配 2454）"""
     exact_map = {}
     base_buckets = {}
     for code, nm in name_map.items():
@@ -348,14 +426,9 @@ def _build_name_resolver(name_map):
 
 
 def load_dashboard_and_sector_context():
-    """
-    先載入全市場 2,300+ 檔官方股票代號與簡稱字典，再完整解析 scripts/sector_mapping.json 之 107 細產業，
-    並過濾跨產業概念股（如 MIH / 疫情受惠股）與官方大雜燴分類（如 電子工業 / 半導體業 / 其他電子業）。
-    """
     name_map, v7_bs_map, code_to_subsecs = {}, {}, {}
     official_cat_map = {}
 
-    # 1. 先載入 FinMind TaiwanStockInfo 全市場名稱與官方產業別（避開傘狀『電子工業』重複列）
     _, info_df = finmind_get("TaiwanStockInfo")
     umbrella_cats = {"電子工業", "其他", "其他業", "綜合", ""}
     if not info_df.empty and {"stock_id", "industry_category"}.issubset(set(info_df.columns)):
@@ -370,7 +443,6 @@ def load_dashboard_and_sector_context():
             if cat and ((c not in official_cat_map) or (official_cat_map[c] in umbrella_cats and cat not in umbrella_cats)):
                 official_cat_map[c] = cat
 
-    # 2. 合併戰情室 market_dashboard_data.json 名稱、V7 分點惡化分數與既有細產業標籤
     if os.path.exists(DASHBOARD_DATA_PATH):
         try:
             with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
@@ -400,7 +472,6 @@ def load_dashboard_and_sector_context():
         except Exception:
             pass
 
-    # 3. 以完整名稱字典反查解析 scripts/sector_mapping.json 全部 107 細產業（支援無代號 KY/投控/別名 與 91+APP 合併）
     resolve_member = _build_name_resolver(name_map)
     resolved_subsec_members = 0
     if os.path.exists(SECTOR_MAP_PATH):
@@ -417,7 +488,6 @@ def load_dashboard_and_sector_context():
                 while idx_m < len(members):
                     m = members[idx_m]
                     n_cur = str(m.get("n", "")).strip()
-                    # 特判 sector_mapping.json 中被拆成兩格之 {"n":"91"}, {"n":"APP"} -> 6741 91APP*-KY
                     if n_cur == "91" and (idx_m + 1 < len(members)) and str(members[idx_m + 1].get("n", "")).strip().upper() == "APP":
                         mc = "6741"
                         idx_m += 2
@@ -437,7 +507,6 @@ def load_dashboard_and_sector_context():
         for sn in secs:
             sec_sizes[sn] = sec_sizes.get(sn, 0) + 1
 
-    # 允許 >= 2 檔之純粹雙寡頭細產業（如 水泥、輪胎、成衣、航空），若跨多個純細產業則取最聚焦之專精分類
     pair_sector_map = {}
     subsec_stock_cnt = 0
     for c, secs in code_to_subsecs.items():
@@ -447,7 +516,6 @@ def load_dashboard_and_sector_context():
             pair_sector_map[c] = f"細:{valid_s[0]}"
             subsec_stock_cnt += 1
 
-    # 未在 107 細產業內之個股，僅在屬於同質性高之官方產業時才納入同業配對（杜絕 電子工業/半導體業/其他電子業 假配對）
     off_pair_cnt = 0
     for c, cat in official_cat_map.items():
         if (c not in pair_sector_map) and (cat in HOMOGENEOUS_OFFICIAL_PAIR_CATS):
@@ -489,7 +557,6 @@ def _normalize_raw_price_chunk(d):
 
 
 def load_and_update_full_market_prices(start_5y, today_str):
-    """增量更新全市場 1,700+ 檔普通股 5 年日K，並計算最新交易日之無斷層歷史新高、月線乖離與 ATR10 吊燈停損"""
     existing = pd.DataFrame()
     for p_cand in (FULL_STOCK_CACHE_PATH, CORE_STOCK_CACHE_PATH):
         if os.path.exists(p_cand):
@@ -578,7 +645,6 @@ def load_and_update_full_market_prices(start_5y, today_str):
     else:
         df = norm_existing[(norm_existing["open"] > 0) & (norm_existing["close"] > 0)].sort_values(["code", "date"]).drop_duplicates(["code", "date"], keep="last").reset_index(drop=True)
 
-    # 剔除無 ±10% 漲跌幅限制之興櫃股
     g = df.groupby("code", group_keys=False)
     df["bar_idx"] = g.cumcount()
     prev_c = g["close"].shift(1)
@@ -586,7 +652,6 @@ def load_and_update_full_market_prices(start_5y, today_str):
     emg_cnt = ((df["bar_idx"] >= 10) & (d_ret_abs > 0.115)).groupby(df["code"]).transform("sum")
     df = df[emg_cnt <= 6].copy().reset_index(drop=True)
 
-    # 校正減資換發新股 / 股票面額分割造成之超過 ±11.5% 隔夜斷層
     g = df.groupby("code", group_keys=False)
     df["bar_idx"] = g.cumcount()
     prev_raw_c = g["close"].shift(1)
@@ -650,7 +715,6 @@ def load_and_update_full_market_prices(start_5y, today_str):
 
 
 def load_historical_5y_revenue(codes_list, start_5y, today_str):
-    """載入全市場 5 年月營收歷史快取（作為判定創歷史新高之分母基準）"""
     rdf = pd.DataFrame()
     for p_cand in (FULL_REV_CACHE_PATH, REV_CACHE_PATH):
         if os.path.exists(p_cand):
@@ -732,7 +796,6 @@ def load_historical_5y_revenue(codes_list, start_5y, today_str):
 
 
 def parse_mops_t21sc03_html(html_text, ym_idx):
-    """純正規表示式解析公開資訊觀測站 t21sc03 月營收靜態彙總表（免 lxml/bs4 依賴，支援 1~11 號當晚即時申報捕捉）"""
     rows = []
     for tr_html in re.findall(r"<tr[^>]*>(.*?)</tr>", html_text, flags=re.I | re.S):
         tds = re.findall(r"<td[^>]*>(.*?)</td>", tr_html, flags=re.I | re.S)
@@ -764,7 +827,6 @@ def parse_mops_t21sc03_html(html_text, ym_idx):
 
 
 def fetch_mops_live_html_for_ym(ym_idx):
-    """抓取公開資訊觀測站指定年月之上市/上櫃（含國內與KY）即時月營收彙總表"""
     ad_y, ad_m = ym_idx_to_year_month(ym_idx)
     roc_y = ad_y - 1911
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0"}
@@ -791,7 +853,6 @@ def fetch_mops_live_html_for_ym(ym_idx):
 
 
 def fetch_live_twse_tpex_openapi_revenue():
-    """抓取證交所與櫃買中心 OpenAPI 最新月營收彙總表"""
     rows = []
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/125.0.0.0"}
     for src_name, url in [("TWSE", TWSE_OPENAPI_REV_URL), ("TPEX", TPEX_OPENAPI_REV_URL)]:
@@ -831,10 +892,6 @@ def fetch_live_twse_tpex_openapi_revenue():
 
 
 def merge_latest_monthly_revenue(hist_rev_df, now_tw):
-    """
-    三源瀑布流融合：【MOPS 公開資訊觀測站即時靜態表】＋【證交所/櫃買 OpenAPI】＋【FinMind 增量與5年快取】
-    自動校驗 MOPS/OpenAPI『仟元』與 FinMind『元』之 1,000 倍單位轉換。
-    """
     m_cur_start = (now_tw.replace(day=1) - timedelta(days=35)).strftime("%Y-%m-01")
     m_cur_end = (now_tw + timedelta(days=5)).strftime("%Y-%m-%d")
     st_fm, fm_recent = finmind_get("TaiwanStockMonthRevenue", start_date=m_cur_start, end_date=m_cur_end)
@@ -929,7 +986,6 @@ def merge_latest_monthly_revenue(hist_rev_df, now_tw):
 
 
 def evaluate_target_month_signals(full_rev_df, target_ym_idx, new_codes_set, stock_snap, name_map, v7_bs_map, sector_map):
-    """針對當期營收月份 (target_ym_idx) 產出雙王牌多方清單與 107 純細產業搶單/掉單 LS2 配對清單"""
     sub_m = full_rev_df[full_rev_df["ym_idx"] == target_ym_idx].copy()
     if sub_m.empty:
         return [], [], [], []
@@ -961,8 +1017,8 @@ def evaluate_target_month_signals(full_rev_df, target_ym_idx, new_codes_set, sto
         is_ath = bool(r["is_rev_ath"])
         is_new = (c in new_codes_set)
         note_clean = re.sub(r"\s+", " ", str(r.get("note") or "")).strip()
-        if len(note_clean) > 38:
-            note_clean = note_clean[:37] + "…"
+        if len(note_clean) > 48:
+            note_clean = note_clean[:47] + "…"
 
         horizon_tag = "中大型長尾(抱20~60日)" if sq["is_large_cap"] else "中小型爆發(抱20日)"
         rec = {
@@ -1012,7 +1068,6 @@ def evaluate_target_month_signals(full_rev_df, target_ym_idx, new_codes_set, sto
     r2b_list.sort(key=lambda x: (-int(x["is_new_today"]), -x["score"]))
     r2a_list.sort(key=lambda x: (-int(x["is_new_today"]), -x["score"]))
 
-    # 同族群搶單贏家 vs LS2 真掉單破線股對照（允許 >=2 檔之純細產業雙寡頭與同質官方產業）
     by_sec = {}
     for rec in all_month_enriched:
         if rec["sector"] and full_sector_sizes.get(rec["sector"], 0) >= 2:
@@ -1056,7 +1111,6 @@ def format_rev_radar_telegram(
     ym_str, mode_label, total_announced, new_cnt_today,
     pr_show, r2b_show, r2a_cnt, pairs_show, mkt_temp, show_new_badge=False
 ):
-    """每個區塊與開頭皆嚴格採『第一行直接寫操作結論，細節附於下方』之實戰極簡排版"""
     header = f"🏆 <b>【20:15 月營收創高雙王牌 ＆ 同族群搶單/掉單雷達】</b>（<code>{ym_str}</code>月營收｜{mode_label}）"
 
     top_buys = (pr_show + r2b_show)[:4]
@@ -1145,9 +1199,10 @@ def format_rev_radar_telegram(
             )
 
     temp_s = f"市場溫度 {mkt_temp}/100｜" if mkt_temp is not None else ""
+    vault_note = "已AES-256加密同步至「單月營收」金庫" if ALPHA_LAB_PASSWORD else "已同步至戰情室「單月營收」專區"
     lines.extend([
         "━━━━━━━━━━━━━━━━━━",
-        f"📊 {temp_s}<code>{ym_str}</code>月營收累計已揭露 <b>{total_announced:,}</b> 檔（今日新偵測 <b>{new_cnt_today}</b> 檔｜完整榜單已同步至 <code>monthly_rev_radar.json</code>）",
+        f"📊 {temp_s}<code>{ym_str}</code>月營收累計已揭露 <b>{total_announced:,}</b> 檔（今日新偵測 <b>{new_cnt_today}</b> 檔｜完整榜單{vault_note}）",
     ])
     return "\n".join(lines)
 
@@ -1159,7 +1214,7 @@ def main():
     start_5y = (now_tw - timedelta(days=1865)).strftime("%Y-%m-%d")
     manual_run = is_manual_dispatch()
 
-    print(f"📡 啟動【月營收創高雙王牌 ＆ 107純細產業搶單/掉單雷達 v2.0】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【月營收創高雙王牌 ＆ 107純細產業搶單/掉單雷達 v2.1 (AES-256金庫版)】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     name_map, v7_bs_map, sector_map, mkt_temp = load_dashboard_and_sector_context()
     latest_trade_date, stock_snap = load_and_update_full_market_prices(start_5y, today_str)
@@ -1235,7 +1290,6 @@ def main():
         mode_label = f"今日新開 {len(new_codes_set)} 檔"
         pr_show, r2b_show, pairs_show, r2a_cnt = pr_new, r2b_new, pairs_new, len(r2a_new)
     elif manual_run:
-        # 手動點擊 Run workflow 驗收時，即使無今日新開達標股，亦推送刷新後之當月完整快照供檢驗
         send_alert = True
         mode_label = f"手動驗收快照・已揭露 {total_announced:,} 檔"
         pr_show, r2b_show, pairs_show, r2a_cnt = pr_all, r2b_all, pairs_all, len(r2a_all)
@@ -1256,9 +1310,7 @@ def main():
             "finale_sent_ym": finale_list,
         },
     }
-    os.makedirs(os.path.dirname(OUT_RADAR_JSON), exist_ok=True)
-    with open(OUT_RADAR_JSON, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
+    save_rev_radar_output(payload)
 
     if send_alert:
         msg = format_rev_radar_telegram(
