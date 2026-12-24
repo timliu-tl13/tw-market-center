@@ -1,0 +1,63 @@
+name: Monthly Revenue ATH & Intra-Sector Divergence Radar
+
+on:
+  schedule:
+    # 每日 20:15 台灣時間 (12:15 UTC) 掃描當晚最新上傳 MOPS 之月營收
+    - cron: '15 12 * * *'
+    # 每月 1~12 號營收密集公布期，於 21:50 台灣時間 (13:50 UTC) 加掃一次壓線申報公司（無新達標則零推播不打擾）
+    - cron: '50 13 1-12 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run_rev_radar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Cache Full-Market 5Y Stock & Revenue Parquets
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/full_market_stock_5y.parquet
+            data/full_market_rev_5y.parquet
+          key: full-market-5y-rev-radar-${{ github.run_id }}
+          restore-keys: |
+            full-market-5y-rev-radar-
+
+      - name: Install Python dependencies
+        run: |
+          pip install --quiet numpy pandas pyarrow requests cryptography
+
+      - name: Run Monthly Revenue Dual-King & Sector Divergence Radar
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          python scripts/run_monthly_rev_radar.py
+
+      - name: Commit and push updated monthly_rev_radar.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f public/monthly_rev_radar.json ]; then
+            git add public/monthly_rev_radar.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update monthly revenue radar state & JSON"
+              for i in 1 2 3; do
+                git pull --rebase origin main && git push origin main && break
+                sleep 4
+              done
+            fi
+          fi
