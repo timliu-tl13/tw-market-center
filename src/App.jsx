@@ -80,6 +80,18 @@ async function decryptAlphaVault(vaultJson, password) {
   return JSON.parse(plainText);
 }
 
+async function safeFetchJson(url) {
+  try {
+    const r = await fetch(url);
+    if (!r.ok) return null;
+    const ct = r.headers.get('content-type') || '';
+    if (ct.includes('text/html')) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const [data, setData] = useState(null);
   const [regimeData, setRegimeData] = useState(null);
@@ -100,13 +112,15 @@ export default function App() {
   const [sectorGroup, setSectorGroup] = useState('ALL');
   const [sectorSort, setSectorSort] = useState('d');
 
-  // 加密策略實驗室、正式上線策略帳本 & 部位覆盤金庫共用密碼狀態
+  // 加密策略實驗室、正式上線策略帳本、私房月營收雷達 & 部位覆盤金庫共用密碼狀態
   const [sharedVaultPwd, setSharedVaultPwd] = useState('');
   const [vaultPassInput, setVaultPassInput] = useState('');
   const [vaultError, setVaultError] = useState('');
   const [vaultUnlocking, setVaultUnlocking] = useState(false);
   const [unlockedLabData, setUnlockedLabData] = useState(null);
   const [unlockedLiveLedger, setUnlockedLiveLedger] = useState(null);
+  const [unlockedRevRadar, setUnlockedRevRadar] = useState(null);
+  const [revRadarSubView, setRevRadarSubView] = useState('KINGS');
   const [labCategory, setLabCategory] = useState('PRODUCTION');
   const [labDirection, setLabDirection] = useState('ALL');
   const [labSort, setLabSort] = useState('date');
@@ -211,23 +225,34 @@ export default function App() {
     setVaultUnlocking(true);
     if (!silent) setVaultError('');
     try {
-      const [labResp, liveResp] = await Promise.all([
-        fetch('/alpha_lab_vault.json?t=' + Date.now()),
-        fetch('/live_strategies_vault.json?t=' + Date.now())
+      const ts = Date.now();
+      const [labJson, liveJson, revVaultJson] = await Promise.all([
+        safeFetchJson('/alpha_lab_vault.json?t=' + ts),
+        safeFetchJson('/live_strategies_vault.json?t=' + ts),
+        safeFetchJson('/monthly_rev_radar_vault.json?t=' + ts)
       ]);
 
       let anyUnlocked = false;
-      if (labResp.ok) {
-        const labJson = await labResp.json();
+      if (labJson && labJson.ct && labJson.salt && labJson.iv) {
         const decLab = await decryptAlphaVault(labJson, pwd);
         setUnlockedLabData(decLab);
         anyUnlocked = true;
       }
-      if (liveResp.ok) {
-        const liveJson = await liveResp.json();
+      if (liveJson && liveJson.ct && liveJson.salt && liveJson.iv) {
         const decLive = await decryptAlphaVault(liveJson, pwd);
         setUnlockedLiveLedger(decLive);
         anyUnlocked = true;
+      }
+      if (revVaultJson && revVaultJson.ct && revVaultJson.salt && revVaultJson.iv) {
+        const decRev = await decryptAlphaVault(revVaultJson, pwd);
+        setUnlockedRevRadar(decRev);
+        anyUnlocked = true;
+      } else if (anyUnlocked) {
+        // 向下相容過渡期：若尚未執行新版加密腳本，僅在主金庫密碼通過驗證後才載入既有 JSON
+        const legacyRev = await safeFetchJson('/monthly_rev_radar.json?t=' + ts);
+        if (legacyRev && legacyRev.target_ym) {
+          setUnlockedRevRadar(legacyRev);
+        }
       }
 
       if (!anyUnlocked) {
@@ -258,9 +283,19 @@ export default function App() {
   const handleLockVault = () => {
     setUnlockedLabData(null);
     setUnlockedLiveLedger(null);
+    setUnlockedRevRadar(null);
     setSharedVaultPwd('');
     setVaultPassInput('');
     setVaultError('');
+  };
+
+  const jumpToPrivateRevRadar = (subView = 'KINGS') => {
+    setRevRadarSubView(subView);
+    setActiveTab('rev');
+    setTimeout(() => {
+      const el = document.getElementById('private-rev-radar');
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   const toggleCardExpand = (idx) => {
@@ -447,6 +482,27 @@ export default function App() {
     });
   }, [data]);
 
+  // 僅在金庫解鎖後建立私房月營收雷達個股索引（上鎖時為空物件，不洩漏任何私房訊號）
+  const privateRevLookup = useMemo(() => {
+    if (!unlockedRevRadar) return {};
+    const map = {};
+    (unlockedRevRadar.tier_pr_dual_ath || []).forEach((x) => {
+      map[x.code] = { ...(map[x.code] || {}), pr: x };
+    });
+    (unlockedRevRadar.tier_r2b_momentum_ath || []).forEach((x) => {
+      map[x.code] = { ...(map[x.code] || {}), r2b: x };
+    });
+    (unlockedRevRadar.tier_r2a_steady_ath || []).forEach((x) => {
+      map[x.code] = { ...(map[x.code] || {}), r2a: x };
+    });
+    (unlockedRevRadar.sector_divergences_ls2 || []).forEach((p) => {
+      (p.losers || []).forEach((ls) => {
+        map[ls.code] = { ...(map[ls.code] || {}), loser: ls, pairSector: p.sector };
+      });
+    });
+    return map;
+  }, [unlockedRevRadar]);
+
   const diagResult = useMemo(() => {
     const kw = diagQuery.trim().toLowerCase();
     if (!kw || !data) return null;
@@ -482,15 +538,25 @@ export default function App() {
     const price = target?.p ?? quoteEntry?.p ?? breakoutHit?.p ?? volRedHit?.p ?? streakHit?.p ?? freshHit?.p;
     const chg = target?.chg ?? quoteEntry?.chg ?? shortHit?.chg ?? streakHit?.chg ?? freshHit?.chg;
     const revInfo = data.monthly_revenue?.stock_map?.[code];
+    const privRev = privateRevLookup[code];
 
     const badges = [];
     if (isExcludedMegaCap(code)) badges.push({ label: '權值/金融股(不入選股榜)', tone: 'slate' });
     if (target && !target.hasSingleChipData) badges.push({ label: '⏳盤後分點尚未完整更新', tone: 'amber' });
     if (target?.news_risk && target.news_risk.length > 0) badges.push({ label: `⚠️突發利多防軋空(${target.news_risk.join('/')})`, tone: 'rose' });
-    if (revInfo?.ath) {
+    if (privRev?.pr) {
+      badges.push({ label: `👑PR營收×股價雙創高(初損${privRev.pr.long_sl_price})`, tone: 'rose' });
+    } else if (privRev?.r2b) {
+      badges.push({ label: `🔥R2b強動能營收創高(初損${privRev.r2b.long_sl_price})`, tone: 'amber' });
+    } else if (privRev?.r2a) {
+      badges.push({ label: `🌱R2a穩健營收創高(YoY+${privRev.r2a.yoy_pct}%)`, tone: 'sky' });
+    } else if (revInfo?.ath) {
       badges.push({ label: `🏆${revInfo.ym}營收創歷史新高`, tone: 'rose' });
     } else if (revInfo && Number(revInfo.yoy) >= 30) {
       badges.push({ label: `💰${revInfo.ym}營收年增 ${pctSign(revInfo.yoy)}`, tone: 'amber' });
+    }
+    if (privRev?.loser) {
+      badges.push({ label: `⚔️同業掉單破線警訊(空損${privRev.loser.short_sl_price})`, tone: 'emerald' });
     }
     if (target?.isWavePrime) badges.push({ label: '★波段首選', tone: 'rose' });
     if (target?.sit_buy === 1) badges.push({ label: '🏦投信加分', tone: 'sky' });
@@ -532,7 +598,7 @@ export default function App() {
     }
 
     return { notFound: false, code, name, price, chg, target, quoteEntry, badges };
-  }, [diagQuery, data, evaluatedAllV7, sortedItStreak]);
+  }, [diagQuery, data, evaluatedAllV7, sortedItStreak, privateRevLookup]);
 
   const filteredLabExps = useMemo(() => {
     if (!unlockedLabData?.experiments) return [];
@@ -606,7 +672,7 @@ export default function App() {
       (revData.daily_new_mom || []).length > 0 ||
       (revData.daily_new_yoy || []).length > 0);
 
-  const isVaultUnlocked = Boolean(unlockedLabData || unlockedLiveLedger || sharedVaultPwd);
+  const isVaultUnlocked = Boolean(unlockedLabData || unlockedLiveLedger || unlockedRevRadar || sharedVaultPwd);
 
   const latestRegime = regimeData?.latest || null;
   const regimeTemp = latestRegime?.temperature ?? null;
@@ -614,6 +680,12 @@ export default function App() {
   const regimeCmd = latestRegime?.action_cmd || '';
   const regimeOi = latestRegime?.f_oi_net;
   const regimePc = latestRegime?.pc_ratio;
+
+  const revPrList = unlockedRevRadar?.tier_pr_dual_ath || [];
+  const revR2bList = unlockedRevRadar?.tier_r2b_momentum_ath || [];
+  const revR2aList = unlockedRevRadar?.tier_r2a_steady_ath || [];
+  const revPairList = unlockedRevRadar?.sector_divergences_ls2 || [];
+  const revMktTemp = unlockedRevRadar?.market_temperature ?? regimeTemp;
 
   const tabs = [
     { id: 'home', label: '首頁大盤總覽', icon: LayoutDashboard },
@@ -646,6 +718,102 @@ export default function App() {
   const totalProductionCount = (unlockedLabData?.experiments || []).filter((x) => isExpProduction(x)).length;
   const totalCandidateCount = (unlockedLabData?.experiments || []).filter((x) => isExpCandidate(x)).length;
   const recentClosedTrades = [...(unlockedLiveLedger?.closed_trades || [])].reverse().slice(0, 20);
+
+  const renderRevRadarStockTable = (items, emptyMsg, mode = 'PR') => {
+    if (!items || items.length === 0) {
+      return <p className="py-6 text-center text-xs text-slate-500">{emptyMsg}</p>;
+    }
+    return (
+      <div className="overflow-x-auto max-h-[460px] overflow-y-auto">
+        <table className="w-full text-xs">
+          <thead className="sticky top-0 bg-slate-900 z-10">
+            <tr className="text-slate-400 border-b border-slate-800 whitespace-nowrap">
+              <th className="py-2 text-left">排名 / 個股 / 細產業</th>
+              <th className="py-2 text-right">收盤 / 漲跌</th>
+              <th className="py-2 text-right">月線乖離</th>
+              <th className="py-2 text-right">🛡️ 初始吊燈停損</th>
+              <th className="py-2 text-right">單月營收(億)</th>
+              <th className="py-2 text-right">年增 YoY / 月增</th>
+              <th className="py-2 text-left pl-3">建議週期 / 均量 / 官方備註</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60">
+            {items.map((x, idx) => {
+              const secClean = (x.sector || '').replace(/^細:/, '').replace(/^官:/, '');
+              return (
+                <tr key={x.code} className="hover:bg-slate-800/40">
+                  <td className="py-2.5 pr-2 whitespace-nowrap">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-[11px] text-slate-500">#{idx + 1}</span>
+                      <span className="font-mono text-xs text-sky-400">{x.code}</span>
+                      <span className="font-bold text-slate-100">{x.name}</span>
+                      {x.is_new_today && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/40 text-[10px] font-bold">
+                          🆕新開
+                        </span>
+                      )}
+                      {mode === 'PR' && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                          {x.is_close_ath_today ? '破歷史新高' : '近5日創高'}
+                        </span>
+                      )}
+                    </div>
+                    {secClean && (
+                      <div className="text-[10px] text-slate-400 mt-0.5 pl-5">
+                        {x.sector?.startsWith('細:') ? `🧭 細產業：${secClean}` : `產業：${secClean}`}
+                      </div>
+                    )}
+                  </td>
+                  <td className="py-2.5 text-right font-mono whitespace-nowrap">
+                    <div className="text-slate-100 font-semibold">{fmtNum(x.close)}</div>
+                    <div className={`text-[11px] ${pctColor(x.ret_1d_pct)}`}>{pctSign(x.ret_1d_pct)}</div>
+                  </td>
+                  <td className={`py-2.5 text-right font-mono font-semibold whitespace-nowrap ${pctColor(x.bias_ma20_pct)}`}>
+                    {pctSign(x.bias_ma20_pct)}
+                  </td>
+                  <td className="py-2.5 text-right font-mono whitespace-nowrap">
+                    <div className="text-sky-300 font-bold">{fmtNum(x.long_sl_price)}</div>
+                    <div className="text-[10px] text-slate-400">(-{fmtNum(x.sl_width_pct, 1)}%)</div>
+                  </td>
+                  <td className="py-2.5 text-right font-mono text-amber-300 font-semibold whitespace-nowrap">
+                    {fmtNum(x.rev_yi, 2)} 億
+                  </td>
+                  <td className="py-2.5 text-right font-mono whitespace-nowrap">
+                    <div className="text-rose-400 font-bold">{pctSign(x.yoy_pct)}</div>
+                    <div className={`text-[10px] ${pctColor(x.mom_pct)}`}>MoM {pctSign(x.mom_pct)}</div>
+                  </td>
+                  <td className="py-2.5 pl-3 min-w-[210px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                        x.is_large_cap
+                          ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                          : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                      }`}>
+                        ⏱️ {x.horizon_tag}
+                      </span>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        均量 {fmtNum(x.avg_turn20_yi, 2)}億
+                      </span>
+                      {x.v7_bs >= 2 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
+                          ⚠️分點惡化{x.v7_bs}分
+                        </span>
+                      )}
+                    </div>
+                    {x.note && (
+                      <div className="text-[11px] text-slate-400 mt-1 leading-snug">
+                        💬 {x.note}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[#0B0F19] text-slate-100 pb-16">
@@ -964,8 +1132,8 @@ export default function App() {
                     </div>
                     <p className="text-[11px] text-slate-400 mt-1">
                       {isVaultUnlocked
-                        ? '已解鎖：檢視日夜盤台指、M1波段與全市場CB/CBAS私房雷達'
-                        : '僅限本人輸入金庫密碼解鎖檢視策略訊號、CB雷達與真實部位'}
+                        ? '已解鎖：檢視日夜盤台指、M1波段、CB/CBAS與月營收雙王牌雷達'
+                        : '僅限本人輸入金庫密碼解鎖檢視策略訊號、私房雷達與真實部位'}
                     </p>
                   </button>
                 </div>
@@ -1742,7 +1910,7 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB 6: 單月營收 */}
+        {/* TAB 6: 單月營收（最下方內嵌 AES-256 私人加密之「月營收雙王牌 ＆ 純同業搶單/掉單雷達」） */}
         {activeTab === 'rev' && (
           <div className="space-y-5">
             <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1751,10 +1919,25 @@ export default function App() {
                   💰 單月營收基本面追蹤（{revData.target_ym || '最新申報期'}）
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  每月 10 號（含）以前每日更新當日新開出營收亮點；下方永久彙整當月已開出總排行（日成交值 &gt; 5,000 萬）
+                  每月 10 號（含）以前每日更新當日新開出營收亮點；下方彙整公開總排行與私人加密雙王牌／同業掉單雷達
                 </p>
               </div>
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const el = document.getElementById('private-rev-radar');
+                    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-semibold border transition ${
+                    isVaultUnlocked
+                      ? 'bg-rose-500/20 text-rose-200 border-rose-500/40 hover:bg-rose-500/30'
+                      : 'bg-purple-500/15 text-purple-300 border-purple-500/35 hover:bg-purple-500/25'
+                  }`}
+                >
+                  {isVaultUnlocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                  {isVaultUnlocked ? '🏆 跳至下方私房雙王牌雷達' : '🔒 下方含私房雙王牌雷達（點擊解鎖）'}
+                </button>
                 {revData.latest_ann_date && (
                   <span className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 font-mono">
                     最新公告日：{revData.latest_ann_date}
@@ -1977,6 +2160,269 @@ export default function App() {
                 )}
               </div>
             </div>
+
+            {/* 單月營收最下方：私人金庫加密鎖定之「月營收創高雙王牌 ＆ 107純細產業搶單/掉單雷達」 */}
+            <div id="private-rev-radar" className="pt-2">
+              {!isVaultUnlocked ? (
+                <div className="bg-slate-900/95 border border-purple-500/35 rounded-2xl p-5 shadow-xl shadow-purple-950/20">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3.5">
+                      <div className="w-10 h-10 rounded-xl bg-purple-500/15 border border-purple-500/40 flex items-center justify-center shrink-0 mt-0.5">
+                        <Lock className="w-5 h-5 text-purple-400" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm sm:text-base font-bold text-white flex items-center gap-2">
+                          研究員私房雷達：月營收創高雙王牌 (PR / R2b) ＆ 純同業搶單/掉單配對 (LS2)
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                            AES-256 加密鎖定
+                          </span>
+                        </h3>
+                        <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                          收納 Telegram 摺疊之第 6～25 名完整雙王牌清單（附初始吊燈停損價、大小型股建議持有期、MOPS 官方營收備註）、穩健未過熱創高觀察池（R2a），以及 107 純細產業搶單 vs. 掉單破線警訊。與其他私人金庫共用同一組密碼，解鎖一次全站通用。
+                        </p>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleUnlockVault} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 shrink-0">
+                      <input
+                        type="password"
+                        value={vaultPassInput}
+                        onChange={(e) => setVaultPassInput(e.target.value)}
+                        placeholder="輸入私人金庫密碼解鎖..."
+                        className="w-full sm:w-56 bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-purple-400"
+                      />
+                      <button
+                        type="submit"
+                        disabled={vaultUnlocking}
+                        className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 to-rose-600 hover:from-purple-500 hover:to-rose-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <ShieldCheck className="w-4 h-4" />
+                        {vaultUnlocking ? '解密中...' : '解鎖私房營收雷達'}
+                      </button>
+                    </form>
+                  </div>
+                  {vaultError && (
+                    <div className="mt-3 text-xs text-rose-400 bg-rose-950/40 border border-rose-500/30 rounded-lg px-3 py-2">
+                      ⚠️ {vaultError}
+                    </div>
+                  )}
+                </div>
+              ) : !unlockedRevRadar ? (
+                <div className="bg-slate-900/90 border border-amber-500/30 rounded-xl p-5 text-center text-xs text-slate-400">
+                  🔓 私人金庫已解鎖，但尚未偵測到月營收私房雷達資料檔（請至 GitHub Actions 執行一次 Monthly Revenue Radar 排程產生加密金庫）。
+                </div>
+              ) : (
+                <div className="bg-slate-900/95 border border-rose-500/40 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl shadow-rose-950/20">
+                  {/* 標題列與一鍵上鎖 */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-base font-bold text-white flex flex-wrap items-center gap-2">
+                        🏆 研究員私房雷達：月營收創高雙王牌 ＆ 107純細產業搶單/掉單看板
+                        <span className="text-xs font-mono px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                          {unlockedRevRadar.target_ym} 月營收
+                        </span>
+                      </h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        行情基準日：<strong className="text-slate-200">{unlockedRevRadar.latest_trade_date}</strong>
+                        {' '}｜累計已揭露 <strong className="text-sky-300">{fmtInt(unlockedRevRadar.announced_count || 0)} 檔</strong>
+                        （今日新開 <strong className="text-amber-300">{fmtInt(unlockedRevRadar.newly_announced_today_count || 0)} 檔</strong>）
+                        {' '}｜更新：{unlockedRevRadar.updated_at}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleLockVault}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
+                    >
+                      <Unlock className="w-3.5 h-3.5" /> 立即重新上鎖
+                    </button>
+                  </div>
+
+                  {/* 第一行操作結論置頂盒 */}
+                  <div className="bg-slate-950/90 border border-amber-500/30 rounded-xl p-3.5 space-y-1.5 text-xs">
+                    <div className="text-slate-100 leading-relaxed">
+                      <strong className="text-rose-300">👉 多方結論：</strong>
+                      {revPrList.length + revR2bList.length === 0 ? (
+                        <span className="text-slate-300">目前當期尚無滿足「雙創高 (PR)」或「強動能創高 (R2b)」買點，可先參考 R2a 穩健未過熱觀察池（{revR2aList.length} 檔）。</span>
+                      ) : revMktTemp !== null && revMktTemp < 45 ? (
+                        <span>
+                          市場溫度 <strong className="text-amber-300">{revMktTemp}/100</strong> 偏弱警戒，僅建議輕倉精選 <strong className="text-rose-300">{revPrList.length + revR2bList.length} 檔</strong>雙王牌（首選{' '}
+                          {[...revPrList, ...revR2bList].slice(0, 3).map((x) => `${x.code} ${x.name}(收${x.close}/損${x.long_sl_price})`).join('、')}），並搭配同業掉單股短空減震。
+                        </span>
+                      ) : (
+                        <span>
+                          共篩出 <strong className="text-rose-300">{revPrList.length + revR2bList.length} 檔</strong>雙王牌（首選{' '}
+                          {[...revPrList, ...revR2bList].slice(0, 3).map((x) => `${x.code} ${x.name}(收${x.close}/損${x.long_sl_price})`).join('、')}），中小型建議抱 20 日、中大型可抱 20～60 日並嚴守吊燈停損。
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-slate-100 leading-relaxed">
+                      <strong className="text-emerald-300">👉 配對 / 汰弱結論：</strong>
+                      {revPairList.length === 0 ? (
+                        <span className="text-slate-300">目前無同細產業「一邊創高站月線、一邊年減破月線」之掉單警訊。</span>
+                      ) : (
+                        <span>
+                          偵測到 <strong className="text-emerald-300">{revPairList.length} 組</strong>純同業強弱分化（重點警戒：
+                          {revPairList.slice(0, 3).map((p) => `${p.losers?.[0]?.code} ${p.losers?.[0]?.name}(${(p.sector || '').replace(/^細:/, '').replace(/^官:/, '')} YoY ${pctSign(p.losers?.[0]?.yoy_pct)})`).join('、')}
+                          ），{revMktTemp !== null && revMktTemp < 45 ? '盤弱可挑高量股期短空 5～20 日對沖，或優先砍除手中掉單持股。' : '多頭期免硬綁空單，請優先檢視手中持股避開掉單股（短空限 5 日內）。'}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 子視圖切換按鈕（不新增頂層分頁，完整收納三大清單） */}
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setRevRadarSubView('KINGS')}
+                      className={`px-3.5 py-1.5 rounded-lg border font-bold transition ${
+                        revRadarSubView === 'KINGS'
+                          ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                          : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
+                      👑🔥 雙王牌完整買點（PR {revPrList.length} ＋ R2b {revR2bList.length} 檔）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRevRadarSubView('PAIRS')}
+                      className={`px-3.5 py-1.5 rounded-lg border font-bold transition ${
+                        revRadarSubView === 'PAIRS'
+                          ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60'
+                          : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
+                      ⚔️ 純同業搶單 vs. 掉單破線（{revPairList.length} 組）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRevRadarSubView('R2A')}
+                      className={`px-3.5 py-1.5 rounded-lg border font-bold transition ${
+                        revRadarSubView === 'R2A'
+                          ? 'bg-sky-500/25 text-sky-200 border-sky-400/60'
+                          : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                      }`}
+                    >
+                      🌱 R2a 穩健未過熱創高觀察池（{revR2aList.length} 檔・Telegram 未列）
+                    </button>
+                  </div>
+
+                  {/* 子視圖 1：PR 雙創高 + R2b 強動能完整清單（第 6~25 名一目了然） */}
+                  {revRadarSubView === 'KINGS' && (
+                    <div className="space-y-4">
+                      <div className="bg-slate-950/70 border border-rose-500/30 rounded-xl p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-xs sm:text-sm font-bold text-rose-300">
+                            👑 王牌一｜PR 月營收創高 × 股價突破歷史新高（共 {revPrList.length} 檔）
+                          </h4>
+                          <span className="text-[11px] text-slate-400 font-mono">
+                            全市場實證：20日均超額 +4.24% / 60日均超額 +7.57%
+                          </span>
+                        </div>
+                        {renderRevRadarStockTable(revPrList, '當期目前無同時滿足「月營收創歷史新高 ＋ 股價近5日創歷史新高」且籌碼乾淨之標的', 'PR')}
+                      </div>
+
+                      <div className="bg-slate-950/70 border border-amber-500/30 rounded-xl p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-xs sm:text-sm font-bold text-amber-300">
+                            🔥 王牌二｜R2b 股價強勢先漲（月乖離 ≥ +12%）× 月營收創歷史新高（完整 {revR2bList.length} 檔）
+                          </h4>
+                          <span className="text-[11px] text-slate-400 font-mono">
+                            全市場實證：20日均超額 +4.19% / 60日均超額 +9.39%（主升段業績驗證）
+                          </span>
+                        </div>
+                        {renderRevRadarStockTable(revR2bList, '當期目前無滿足「月線乖離 ≥ +12% ＋ 月營收創歷史新高」之標的', 'R2B')}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 子視圖 2：107 純細產業搶單贏家 vs LS2 掉單破線警訊 */}
+                  {revRadarSubView === 'PAIRS' && (
+                    <div className="space-y-3">
+                      {revPairList.length === 0 ? (
+                        <p className="py-8 text-center text-xs text-slate-500">
+                          當期目前無同細產業同時出現「營收創高站月線贏家」與「營收年減破月線掉單股」之配對。
+                        </p>
+                      ) : (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                          {revPairList.map((p, idx) => (
+                            <div key={idx} className="bg-slate-950/85 border border-slate-800 rounded-xl p-3.5 space-y-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30 font-bold">
+                                    {p.sector}
+                                  </span>
+                                  {p.has_new_today && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/25 text-rose-200 text-[10px] font-bold">
+                                      🆕今日新成形
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="font-mono text-amber-300 font-bold">
+                                  同業 YoY 剪刀差 {fmtNum(p.yoy_gap_pct, 1)}%
+                                </span>
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <div className="text-[11px] font-bold text-rose-300">📈 同業搶單創高贏家（營收新高＋站上月線）：</div>
+                                {(p.winners || []).map((w) => (
+                                  <div key={w.code} className="flex flex-wrap items-center justify-between gap-2 bg-rose-950/20 border border-rose-500/20 rounded-lg px-2.5 py-1.5">
+                                    <div>
+                                      <span className="font-mono text-sky-300 mr-1">{w.code}</span>
+                                      <span className="font-bold text-white">{w.name}</span>
+                                      <span className="ml-2 font-mono text-rose-300 font-semibold">YoY {pctSign(w.yoy_pct)}</span>
+                                    </div>
+                                    <div className="font-mono text-[11px] text-slate-300">
+                                      收 <strong>{fmtNum(w.close)}</strong>（乖離 {pctSign(w.bias_ma20_pct)}｜初損 {fmtNum(w.long_sl_price)}）
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <div className="text-[11px] font-bold text-emerald-300">📉 同業掉單破線警訊（營收年減 YoY &lt; 0% ＋ 跌破月線）：</div>
+                                {(p.losers || []).map((ls) => (
+                                  <div key={ls.code} className="flex flex-wrap items-center justify-between gap-2 bg-emerald-950/20 border border-emerald-500/25 rounded-lg px-2.5 py-1.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono text-sky-300">{ls.code}</span>
+                                      <span className="font-bold text-white">{ls.name}</span>
+                                      <span className="font-mono text-emerald-400 font-bold">YoY {pctSign(ls.yoy_pct)}</span>
+                                      {ls.is_large_cap && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                                          高量可查股期
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="font-mono text-[11px] text-slate-300">
+                                      收 <strong>{fmtNum(ls.close)}</strong>（破月線 {pctSign(ls.bias_ma20_pct)}｜🛡️空損 <strong className="text-amber-300">{fmtNum(ls.short_sl_price)}</strong>）
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 子視圖 3：R2a 穩健未過熱創高觀察池（Telegram 隱藏挖寶池） */}
+                  {revRadarSubView === 'R2A' && (
+                    <div className="bg-slate-950/70 border border-sky-500/30 rounded-xl p-3.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="text-xs sm:text-sm font-bold text-sky-300">
+                          🌱 R2a 穩健未過熱營收創高觀察池（月乖離 0%~+12% ＆ YoY ≥ +15% ＆ 分點乾淨｜共 {revR2aList.length} 檔）
+                        </h4>
+                        <span className="text-[11px] text-slate-400">
+                          適合基本面研究員提前建立觀察清單，待帶量突破或長線抱滿 60 日（實證60日超額 +3.58%）
+                        </span>
+                      </div>
+                      {renderRevRadarStockTable(revR2aList, '當期目前無滿足 R2a 穩健未過熱創高條件之標的', 'R2A')}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1990,7 +2436,7 @@ export default function App() {
                 </div>
                 <h2 className="text-lg font-bold text-white text-center">正式上線策略與實盤訊號金庫</h2>
                 <p className="text-xs text-slate-400 text-center mt-1.5 leading-relaxed">
-                  包含 09:15 I2b / 09:30 I6 / 15:15 N1 夜盤多 / M1 波段 v2.0 與全市場 CB/CBAS 私房雷達，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定。
+                  包含 09:15 I2b / 09:30 I6 / 15:15 N1 夜盤多 / M1 波段 v2.0、CB/CBAS 與月營收雙王牌私房雷達，均經 <strong className="text-rose-300">AES-256-GCM</strong> 加密鎖定。
                 </p>
 
                 <form onSubmit={handleUnlockVault} className="mt-5 space-y-3">
@@ -2216,6 +2662,54 @@ export default function App() {
                           </div>
                         )}
                       </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 私房月營收雙王牌 & 同業掉單雷達快捷摘要條（點擊一鍵跳至單月營收下方完整看板） */}
+                {unlockedRevRadar && (
+                  <div className="bg-slate-900/90 border border-rose-500/35 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-bold text-rose-300">
+                          🏆 私房月營收雙王牌 ＆ 107純細產業搶單/掉單雷達（{unlockedRevRadar.target_ym}）
+                        </h3>
+                        <span className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-mono text-[11px]">
+                          👑 PR雙創高 {revPrList.length} 檔
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-mono text-[11px]">
+                          🔥 R2b強動能 {revR2bList.length} 檔
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[11px]">
+                          ⚔️ 純同業掉單 {revPairList.length} 組
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 font-mono text-[11px]">
+                          🌱 R2a穩健池 {revR2aList.length} 檔
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-400">
+                        首選預覽：
+                        {[...revPrList, ...revR2bList].slice(0, 4).map((x) => `${x.code} ${x.name}`).join('、') || '無'}
+                        {revPairList.length > 0 && (
+                          <> ｜ 同業掉單警戒：{revPairList.slice(0, 2).map((p) => `${p.losers?.[0]?.code} ${p.losers?.[0]?.name}`).join('、')}</>
+                        )}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => jumpToPrivateRevRadar('KINGS')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 transition"
+                      >
+                        查看完整雙王牌清單 →
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => jumpToPrivateRevRadar('PAIRS')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/40 transition"
+                      >
+                        查看同業掉單對決 →
+                      </button>
                     </div>
                   </div>
                 )}
