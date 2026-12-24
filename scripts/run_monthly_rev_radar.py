@@ -47,6 +47,79 @@ WARMUP_TRADING_DAYS = 480          # 股價歷史新高至少 ~2 年日線暖機
 WARMUP_REV_MONTHS = 24             # 月營收歷史新高至少 24 個月暖機
 FINALE_COVERAGE_COUNT = 1400       # 當月已揭露家數達標時自動附掛月度收官同族群總表
 
+# 排除跨產業聯盟／事件題材／大雜燴概念標籤參與「同業搶單 vs 掉單」配對
+THEMATIC_SECTOR_KEYWORDS = (
+    "概念", "受惠", "防疫", "疫情", "寒冬", "集團", "聯盟", "MIH",
+    "中國車市", "北美房屋", "農金", "電動車", "資產", "高殖利",
+    "奧運", "世足", "選舉", "解封", "通膨", "升息", "降息", "災後", "重建", "碳權",
+)
+
+# 未收錄於 107 細產業時，僅允許業務同質性高之官方分類參與同業配對（嚴格封鎖 電子工業/半導體業/其他電子業/電子零組件業 等大雜燴分類）
+HOMOGENEOUS_OFFICIAL_PAIR_CATS = {
+    "資訊服務業", "電器電纜", "造紙工業", "水泥工業", "玻璃陶瓷",
+    "橡膠工業", "塑膠工業", "油電燃氣", "金融保險業", "鋼鐵工業",
+    "建材營造", "觀光餐旅", "紡織纖維", "食品工業",
+}
+
+# 常見台股簡稱別名／改名／投控與 KY 簡寫對照表（補足 sector_mapping.json 無代號項目）
+COMMON_STOCK_NAME_ALIASES = {
+    "世界先進": "5347",
+    "日月光": "3711",
+    "京元電": "2449",
+    "東鋼": "2006",
+    "鮮活": "1256",
+    "盛瑜": "2029",
+    "基世德": "6641",
+    "91APP": "6741",
+    "上緯": "3708",
+    "同致": "3552",
+    "胡連": "6279",
+    "世芯": "3661",
+    "創意": "3443",
+    "力旺": "3529",
+    "M31": "6643",
+    "晶心科": "6533",
+    "愛普": "6531",
+    "矽力": "6415",
+    "矽力杰": "6415",
+    "譜瑞": "4966",
+    "祥碩": "5269",
+    "信驊": "5274",
+    "智原": "3035",
+    "巨有": "8227",
+    "神盾": "6462",
+    "安國": "8054",
+    "藥華": "6446",
+    "保瑞": "6472",
+    "美時": "1795",
+    "大江": "8436",
+    "葡萄王": "1707",
+    "生展": "8279",
+    "富邦媒": "8454",
+    "網家": "8044",
+    "慧洋": "2637",
+    "亞德客": "1590",
+    "永冠": "1589",
+    "鈺齊": "9802",
+    "佐登": "4190",
+    "麗豐": "4137",
+    "乙盛": "5243",
+    "英利": "2239",
+    "廣華": "1338",
+    "美食": "2723",
+    "KY-美食": "2723",
+    "中租": "5871",
+    "臻鼎": "4958",
+    "譜瑞-KY": "4966",
+    "貿聯": "3665",
+    "康控": "4943",
+    "GIS": "6456",
+    "業成": "6456",
+    "TPK": "3673",
+    "宸鴻": "3673",
+    "譜瑞KY": "4966",
+}
+
 
 def is_manual_dispatch():
     return (
@@ -212,10 +285,92 @@ def load_radar_state():
     return default_st
 
 
-def load_dashboard_and_sector_context():
-    """讀取股票中文名稱、V7 短線分點惡化分數、市場溫度，以及 107 細產業優先對照表"""
-    name_map, v7_bs_map, code_to_subsecs, name_to_code = {}, {}, {}, {}
+def _is_thematic_sector(group_label, sec_name):
+    combined_lbl = f"{group_label or ''}_{sec_name or ''}"
+    return any(kw in combined_lbl for kw in THEMATIC_SECTOR_KEYWORDS)
 
+
+def _clean_stock_base_name(raw_name):
+    s = str(raw_name or "").strip().upper()
+    s = re.sub(r"\d{4}", "", s)
+    s = s.replace("*", "").replace(" ", "").replace("　", "")
+    for pref in ("KY-", "F-"):
+        if s.startswith(pref):
+            s = s[len(pref):]
+    for suf in ("-KY", "KY", "投控", "控股", "電子", "科技", "工業", "國際", "企業", "實業", "光電", "生技", "精密", "果汁"):
+        if len(s) >= len(suf) + 2 and s.endswith(suf):
+            s = s[:-len(suf)]
+    return s
+
+
+def _build_name_resolver(name_map):
+    """建立零歧義之台股簡稱反查器：精確簡稱優先 -> 別名表 -> KY後綴匹配 -> 唯一字根匹配（確保『聯發』=1459 絕不誤配 2454）"""
+    exact_map = {}
+    base_buckets = {}
+    for code, nm in name_map.items():
+        if len(code) != 4 or (not code.isdigit()) or code.startswith(("00", "91")):
+            continue
+        nu = str(nm).strip().upper().replace("*", "")
+        if nu:
+            exact_map[nu] = code
+        bn = _clean_stock_base_name(nm)
+        if bn:
+            lst = base_buckets.setdefault(bn, [])
+            if code not in lst:
+                lst.append(code)
+
+    def _resolve(c_raw, n_raw):
+        cs = str(c_raw or "").strip()
+        ns = str(n_raw or "").strip()
+        if len(cs) == 4 and cs.isdigit():
+            return cs
+        m4 = re.search(r"(?<!\d)(\d{4})(?!\d)", ns)
+        if m4:
+            return m4.group(1)
+        nu = ns.upper().replace("*", "").strip()
+        if not nu or nu in ("91", "APP"):
+            return ""
+        if nu in exact_map:
+            return exact_map[nu]
+        if ns in COMMON_STOCK_NAME_ALIASES:
+            return COMMON_STOCK_NAME_ALIASES[ns]
+        if nu in COMMON_STOCK_NAME_ALIASES:
+            return COMMON_STOCK_NAME_ALIASES[nu]
+        for cand in (f"{nu}-KY", nu.replace("KY-", "") + "-KY", nu.replace("-KY", "")):
+            if cand in exact_map:
+                return exact_map[cand]
+        bn = _clean_stock_base_name(ns)
+        if bn and len(base_buckets.get(bn, [])) == 1:
+            return base_buckets[bn][0]
+        return ""
+
+    return _resolve
+
+
+def load_dashboard_and_sector_context():
+    """
+    先載入全市場 2,300+ 檔官方股票代號與簡稱字典，再完整解析 scripts/sector_mapping.json 之 107 細產業，
+    並過濾跨產業概念股（如 MIH / 疫情受惠股）與官方大雜燴分類（如 電子工業 / 半導體業 / 其他電子業）。
+    """
+    name_map, v7_bs_map, code_to_subsecs = {}, {}, {}
+    official_cat_map = {}
+
+    # 1. 先載入 FinMind TaiwanStockInfo 全市場名稱與官方產業別（避開傘狀『電子工業』重複列）
+    _, info_df = finmind_get("TaiwanStockInfo")
+    umbrella_cats = {"電子工業", "其他", "其他業", "綜合", ""}
+    if not info_df.empty and {"stock_id", "industry_category"}.issubset(set(info_df.columns)):
+        for _, r in info_df.iterrows():
+            c = str(r.get("stock_id", "")).strip()
+            if len(c) != 4 or (not c.isdigit()) or c.startswith(("00", "91")):
+                continue
+            nm = str(r.get("stock_name", "")).strip()
+            cat = str(r.get("industry_category", "")).strip()
+            if nm:
+                name_map[c] = nm
+            if cat and ((c not in official_cat_map) or (official_cat_map[c] in umbrella_cats and cat not in umbrella_cats)):
+                official_cat_map[c] = cat
+
+    # 2. 合併戰情室 market_dashboard_data.json 名稱、V7 分點惡化分數與既有細產業標籤
     if os.path.exists(DASHBOARD_DATA_PATH):
         try:
             with open(DASHBOARD_DATA_PATH, "r", encoding="utf-8") as f:
@@ -223,66 +378,83 @@ def load_dashboard_and_sector_context():
             for c, inf in (dash.get("all_quotes") or {}).items():
                 cs = str(c).strip()
                 nm = str(inf.get("n", "")).strip()
-                if nm:
+                if len(cs) == 4 and cs.isdigit() and nm:
                     name_map[cs] = nm
-                    name_to_code[nm] = cs
             raw_ss = dash.get("stock_sectors") or {}
             for c, secs in raw_ss.items():
+                cs = str(c).strip()
                 if isinstance(secs, list) and secs:
-                    code_to_subsecs[str(c).strip()] = [str(x).strip() for x in secs if str(x).strip()]
+                    clean_s = [str(x).strip() for x in secs if str(x).strip() and not _is_thematic_sector("", str(x))]
+                    if clean_s:
+                        code_to_subsecs[cs] = clean_s
             for it in (dash.get("v7_stocks") or []):
                 cs = str(it.get("c", "")).strip()
-                if it.get("n"):
+                if it.get("n") and len(cs) == 4 and cs.isdigit():
                     name_map[cs] = str(it["n"]).strip()
                 v7_bs_map[cs] = int(it.get("bs", 0) or 0)
                 if cs and cs not in code_to_subsecs:
                     sc = it.get("secs") if isinstance(it.get("secs"), list) else ([it["sec"]] if it.get("sec") else [])
-                    if sc:
-                        code_to_subsecs[cs] = [str(x).strip() for x in sc if str(x).strip()]
+                    clean_s = [str(x).strip() for x in sc if str(x).strip() and not _is_thematic_sector("", str(x))]
+                    if clean_s:
+                        code_to_subsecs[cs] = clean_s
         except Exception:
             pass
 
+    # 3. 以完整名稱字典反查解析 scripts/sector_mapping.json 全部 107 細產業（支援無代號 KY/投控/別名 與 91+APP 合併）
+    resolve_member = _build_name_resolver(name_map)
+    resolved_subsec_members = 0
     if os.path.exists(SECTOR_MAP_PATH):
         try:
             with open(SECTOR_MAP_PATH, "r", encoding="utf-8") as f:
                 s_list = json.load(f)
             for sec in s_list:
+                g_lbl = str(sec.get("g", "")).strip()
                 sn = str(sec.get("name", "")).strip()
-                if not sn:
+                if not sn or _is_thematic_sector(g_lbl, sn):
                     continue
-                for m in (sec.get("members") or []):
-                    mc = str(m.get("c") or name_to_code.get(str(m.get("n", "")).strip(), "") or "").strip()
-                    if len(mc) == 4 and mc.isdigit():
+                members = sec.get("members") or []
+                idx_m = 0
+                while idx_m < len(members):
+                    m = members[idx_m]
+                    n_cur = str(m.get("n", "")).strip()
+                    # 特判 sector_mapping.json 中被拆成兩格之 {"n":"91"}, {"n":"APP"} -> 6741 91APP*-KY
+                    if n_cur == "91" and (idx_m + 1 < len(members)) and str(members[idx_m + 1].get("n", "")).strip().upper() == "APP":
+                        mc = "6741"
+                        idx_m += 2
+                    else:
+                        mc = resolve_member(m.get("c"), n_cur)
+                        idx_m += 1
+                    if len(mc) == 4 and mc.isdigit() and not mc.startswith(("00", "91")):
                         lst = code_to_subsecs.setdefault(mc, [])
                         if sn not in lst:
                             lst.append(sn)
-        except Exception:
-            pass
+                            resolved_subsec_members += 1
+        except Exception as e:
+            print(f"⚠️ 解析 {SECTOR_MAP_PATH} 警告：{e}")
 
     sec_sizes = {}
     for secs in code_to_subsecs.values():
         for sn in secs:
             sec_sizes[sn] = sec_sizes.get(sn, 0) + 1
 
-    sector_map = {}
+    # 允許 >= 2 檔之純粹雙寡頭細產業（如 水泥、輪胎、成衣、航空），若跨多個純細產業則取最聚焦之專精分類
+    pair_sector_map = {}
+    subsec_stock_cnt = 0
     for c, secs in code_to_subsecs.items():
-        valid_s = [sn for sn in secs if sec_sizes.get(sn, 0) >= 3]
+        valid_s = [sn for sn in secs if sec_sizes.get(sn, 0) >= 2]
         if valid_s:
             valid_s.sort(key=lambda sn: sec_sizes.get(sn, 999))
-            sector_map[c] = f"細:{valid_s[0]}"
+            pair_sector_map[c] = f"細:{valid_s[0]}"
+            subsec_stock_cnt += 1
 
-    _, info_df = finmind_get("TaiwanStockInfo")
-    if not info_df.empty and {"stock_id", "industry_category"}.issubset(set(info_df.columns)):
-        bad_cats = {"其他", "其他業", "存託憑證", "受益證券", "指數投資證券(ETN)", "ETF", ""}
-        for _, r in info_df.drop_duplicates("stock_id").iterrows():
-            c = str(r["stock_id"]).strip()
-            nm = str(r.get("stock_name", "")).strip()
-            cat = str(r["industry_category"]).strip()
-            if len(c) == 4 and c.isdigit():
-                if nm and c not in name_map:
-                    name_map[c] = nm
-                if c not in sector_map and cat not in bad_cats:
-                    sector_map[c] = f"官:{cat}"
+    # 未在 107 細產業內之個股，僅在屬於同質性高之官方產業時才納入同業配對（杜絕 電子工業/半導體業/其他電子業 假配對）
+    off_pair_cnt = 0
+    for c, cat in official_cat_map.items():
+        if (c not in pair_sector_map) and (cat in HOMOGENEOUS_OFFICIAL_PAIR_CATS):
+            pair_sector_map[c] = f"官:{cat}"
+            off_pair_cnt += 1
+
+    print(f"🧭 同業配對族群索引就緒：107純細產業覆蓋 {subsec_stock_cnt} 檔（解析 {resolved_subsec_members} 筆成員）＋ 同質官方產業 {off_pair_cnt} 檔")
 
     mkt_temp = None
     if os.path.exists(REGIME_PATH):
@@ -294,7 +466,7 @@ def load_dashboard_and_sector_context():
         except Exception:
             pass
 
-    return name_map, v7_bs_map, sector_map, mkt_temp
+    return name_map, v7_bs_map, pair_sector_map, mkt_temp
 
 
 def _normalize_raw_price_chunk(d):
@@ -691,7 +863,6 @@ def merge_latest_monthly_revenue(hist_rev_df, now_tw):
     combined = pd.concat([hist_rev_df, fm_norm], ignore_index=True) if not fm_norm.empty else hist_rev_df.copy()
     combined = combined.sort_values(["code", "ym_idx"]).drop_duplicates(["code", "ym_idx"], keep="last").reset_index(drop=True)
 
-    # 融合 MOPS t21sc03 當期即時申報表（1~15 號主動直連 MOPS 捕捉最新公布公司）與 TWSE/TPEX OpenAPI
     expected_prev_ym = (now_tw.year * 12 + now_tw.month) - 1
     mops_df = fetch_mops_live_html_for_ym(expected_prev_ym) if now_tw.day <= 16 else pd.DataFrame()
     oa_df = fetch_live_twse_tpex_openapi_revenue()
@@ -758,7 +929,7 @@ def merge_latest_monthly_revenue(hist_rev_df, now_tw):
 
 
 def evaluate_target_month_signals(full_rev_df, target_ym_idx, new_codes_set, stock_snap, name_map, v7_bs_map, sector_map):
-    """針對當期營收月份 (target_ym_idx) 產出雙王牌多方清單與 107 細產業搶單/掉單 LS2 配對清單"""
+    """針對當期營收月份 (target_ym_idx) 產出雙王牌多方清單與 107 純細產業搶單/掉單 LS2 配對清單"""
     sub_m = full_rev_df[full_rev_df["ym_idx"] == target_ym_idx].copy()
     if sub_m.empty:
         return [], [], [], []
@@ -841,10 +1012,10 @@ def evaluate_target_month_signals(full_rev_df, target_ym_idx, new_codes_set, sto
     r2b_list.sort(key=lambda x: (-int(x["is_new_today"]), -x["score"]))
     r2a_list.sort(key=lambda x: (-int(x["is_new_today"]), -x["score"]))
 
-    # 同族群搶單贏家 vs LS2 真掉單破線股對照（只要該族群母體 >= 3 檔且當月已有至少 1 贏家與 1 掉單股開出即觸發）
+    # 同族群搶單贏家 vs LS2 真掉單破線股對照（允許 >=2 檔之純細產業雙寡頭與同質官方產業）
     by_sec = {}
     for rec in all_month_enriched:
-        if rec["sector"] and full_sector_sizes.get(rec["sector"], 0) >= 3:
+        if rec["sector"] and full_sector_sizes.get(rec["sector"], 0) >= 2:
             by_sec.setdefault(rec["sector"], []).append(rec)
 
     sector_pairs = []
@@ -909,16 +1080,16 @@ def format_rev_radar_telegram(
         drop_tags = [f"{p['losers'][0]['code']} {p['losers'][0]['name']}({p['sector'].replace('細:','').replace('官:','')}年減{p['losers'][0]['yoy_pct']:+.0f}%)" for p in pairs_show[:2]]
         if mkt_temp is not None and mkt_temp < 45:
             c_pair = (
-                f"👉 <b>配對/汰弱結論：⚔️ 偵測 {len(pairs_show)} 組同業掉單破線 ➔ {'、'.join(drop_tags)}</b>"
+                f"👉 <b>配對/汰弱結論：⚔️ 偵測 {len(pairs_show)} 組純同業掉單破線 ➔ {'、'.join(drop_tags)}</b>"
                 f"（盤弱可挑股期短空 5~20日對沖，或優先砍除手中掉單股）"
             )
         else:
             c_pair = (
-                f"👉 <b>配對/汰弱結論：🛡️ 偵測 {len(pairs_show)} 組同業掉單破線 ➔ {'、'.join(drop_tags)}</b>"
+                f"👉 <b>配對/汰弱結論：🛡️ 偵測 {len(pairs_show)} 組純同業掉單破線 ➔ {'、'.join(drop_tags)}</b>"
                 f"（多頭期免硬綁空單，請優先檢視手中持股避開掉單股；短空限5日內）"
             )
     else:
-        c_pair = "👉 <b>配對/汰弱結論：🟢 本批無同族群「一邊創高、一邊年減破月線」之掉單警訊</b>"
+        c_pair = "👉 <b>配對/汰弱結論：🟢 本批無同細產業「一邊創高、一邊年減破月線」之掉單警訊</b>"
 
     lines = [header, c_long, c_pair]
 
@@ -955,9 +1126,9 @@ def format_rev_radar_telegram(
     if pairs_show:
         lines.extend([
             "━━━━━━━━━━━━━━━━━━",
-            f"⚔️ <b>【同族群搶單贏家 vs. LS2 掉單破線警訊】</b>（共 {len(pairs_show)} 組｜實證5日勝率68%・回撤砍半）",
+            f"⚔️ <b>【純同業搶單贏家 vs. LS2 掉單破線警訊】</b>（共 {len(pairs_show)} 組｜已過濾概念股與大雜燴分類）",
         ])
-        for idx, p in enumerate(pairs_show[:5], 1):
+        for idx, p in enumerate(pairs_show[:6], 1):
             w0 = p["winners"][0]
             w_new_b = "🆕" if (show_new_badge and w0["is_new_today"]) else ""
             l_strs = []
@@ -988,7 +1159,7 @@ def main():
     start_5y = (now_tw - timedelta(days=1865)).strftime("%Y-%m-%d")
     manual_run = is_manual_dispatch()
 
-    print(f"📡 啟動【月營收創高雙王牌 ＆ 107細產業搶單/掉單雷達】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
+    print(f"📡 啟動【月營收創高雙王牌 ＆ 107純細產業搶單/掉單雷達 v2.0】({now_tw.strftime('%Y-%m-%d %H:%M')})...")
 
     name_map, v7_bs_map, sector_map, mkt_temp = load_dashboard_and_sector_context()
     latest_trade_date, stock_snap = load_and_update_full_market_prices(start_5y, today_str)
@@ -1046,7 +1217,7 @@ def main():
     show_new_b = False
     pr_show, r2b_show, pairs_show, r2a_cnt = [], [], [], 0
 
-    if is_first_bootstrap or (manual_run and not new_codes_set):
+    if is_first_bootstrap:
         send_alert = True
         mode_label = f"當月全市場快照・已揭露 {total_announced:,} 檔"
         pr_show, r2b_show, pairs_show, r2a_cnt = pr_all, r2b_all, pairs_all, len(r2a_all)
@@ -1063,6 +1234,11 @@ def main():
         show_new_b = True
         mode_label = f"今日新開 {len(new_codes_set)} 檔"
         pr_show, r2b_show, pairs_show, r2a_cnt = pr_new, r2b_new, pairs_new, len(r2a_new)
+    elif manual_run:
+        # 手動點擊 Run workflow 驗收時，即使無今日新開達標股，亦推送刷新後之當月完整快照供檢驗
+        send_alert = True
+        mode_label = f"手動驗收快照・已揭露 {total_announced:,} 檔"
+        pr_show, r2b_show, pairs_show, r2a_cnt = pr_all, r2b_all, pairs_all, len(r2a_all)
 
     payload = {
         "updated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
@@ -1100,7 +1276,7 @@ def main():
         print(msg)
         send_tg(msg)
     else:
-        print(f"⏭️ {ym_str} 今日新開營收 {len(new_codes_set)} 檔，無新觸發雙王牌或同業掉單警訊，安靜待命不打擾（耗時 {time.time()-t0:.1f}s）。")
+        print(f"⏭️ {ym_str} 今日新開營收 {len(new_codes_set)} 檔，無新觸發雙王牌或純同業掉單警訊，安靜待命不打擾（耗時 {time.time()-t0:.1f}s）。")
 
 
 if __name__ == "__main__":
