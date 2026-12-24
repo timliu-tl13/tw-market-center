@@ -30,14 +30,18 @@ const isExcludedMegaCap = (code) => {
 
 // 保底預設目錄（實際執行時優先動態讀取 /strategy_registry.json 單一來源）
 const FALLBACK_LIVE_CATALOG = [
-  { id: 'I2b', name: '⚡ 09:15 開高台積翻黑空 (Parkinson・週三休兵)', asset: '台指期(1m日內)', dir: '放空', hold: '09:16-13:30(週三休)', sharpe: 1.67, tierTag: '🏆 5/5關・AA級(1.0%)' },
-  { id: 'I6',  name: '⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)',    asset: '台指期(1m日內)', dir: '做多', hold: '09:31-13:30',         sharpe: 1.16, tierTag: '🏆 5/5關・A級(0.75%)' },
-  { id: 'N1',  name: '🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)',      asset: '台指期(15:15夜盤)', dir: '做多', hold: '15:15-隔早08:45',  sharpe: 1.12, tierTag: '🏆 5/5關・A級(0.75%)' },
-  { id: 'S8',  name: '⑧ 月結算日偏多順勢',                             asset: '台指期(08:45日盤)', dir: '做多', hold: '1日',              sharpe: 0.84, tierTag: '🏆 5/5關・AA級(1.0%)' },
-  { id: 'S7',  name: '⑦ 法人賣超正價差空 (TXO濾網)',                  asset: '台指期(08:45日盤)', dir: '放空', hold: '1日',              sharpe: 0.78, tierTag: '🟡 3/5關・B級(0.5~1.0%)' },
-  { id: 'M1',  name: '🤖 AI自動選股波段多單 (T+20吊燈防禦)',          asset: '個股波段多(5槽×10萬)', dir: '做多', hold: '最長20日(吊燈出)', sharpe: 1.10, tierTag: '🤖 v2.0完全體・上限50萬' },
-  { id: 'S2',  name: '② 隔日沖爆量破VWAP空 (09:15當沖空)',            asset: '個股5m當沖空',     dir: '放空', hold: '09:15-13:20',       sharpe: 1.45, tierTag: '✅ 4/5關・B級(0.5%)' },
-  { id: 'S1',  name: '① 隔日打黑K v5.0 (09:15無量誘多空)',            asset: '個股當沖/隔日空',   dir: '放空', hold: '1日',              sharpe: 0.95, tierTag: '📋 樣本外・B級(0.5%)' }
+  { id: 'I2b', name: '⚡ 09:15 I2b v2.0 雙軌空 (台積翻黑/跨日電子失血・週三休)', asset: '台指期(1m日內雙軌)', dir: '放空', hold: '09:16-13:30(週三休)', sharpe: 1.78, tierTag: '🏆 雙軌5/5關・AA 1.0% / A 0.75%' },
+  { id: 'I6',  name: '⚡ 09:30 平開強電子擴散多 (Parkinson 1.5R)',              asset: '台指期(1m日內)',     dir: '做多', hold: '09:31-13:30',         sharpe: 1.16, tierTag: '🏆 5/5關・A級(0.75%)' },
+  { id: 'N1',  name: '🌙 15:15 外資大買夜盤順勢多 (隔早08:45平)',                asset: '台指期(15:15夜盤)',  dir: '做多', hold: '15:15-隔早08:45',     sharpe: 1.12, tierTag: '🏆 5/5關・A級(0.75%)' },
+  { id: 'S8',  name: '⑧ 月結算日偏多順勢',                                       asset: '台指期(08:45日盤)',  dir: '做多', hold: '抱1日(08:45-13:45)',  sharpe: 0.84, tierTag: '🏆 5/5關・AA級(1.0%)' },
+  { id: 'A2',  name: '🌪️ 30m 壓縮甦醒全天候突破 (多36h/空8h)',                   asset: '台指期(30m日夜全盤)', dir: '多空雙向', hold: '多36h / 空8h',    sharpe: 1.34, tierTag: '🏆 5/5關・A級(0.30%・雙槽鎖)' },
+  { id: 'H1',  name: '🛡️ 空頭季線雙均底倉護盾 (破季線+外資5日賣・站回月線解)',   asset: '台指期(空頭波段護盾)', dir: '放空', hold: '最長25日/站回MA20解', sharpe: 1.08, tierTag: '🏆 5/5關・A級(0.50% / 現貨50%對沖)' },
+  { id: 'A1',  name: '⚡ 15m 衝擊波肯特納順勢 (多16h/閃崩空4.5h)',               asset: '台指期(15m日夜全盤)', dir: '多空雙向', hold: '多16h / 空4.5h',  sharpe: 1.29, tierTag: '🏆 5/5關・A級(0.35%・雙槽鎖)' },
+  { id: 'A3L', name: '🚀 15m 急跌深V絕地大軋空 (純多16h)',                       asset: '台指期(15m日夜全盤)', dir: '做多', hold: '純多最長16h',         sharpe: 1.24, tierTag: '🏆 5/5關・A級(0.30%・雙槽鎖)' },
+  { id: 'S7',  name: '⑦ 法人賣超正價差空 (TXO濾網)',                            asset: '台指期(08:45日盤)',  dir: '放空', hold: '抱1日(08:45進)',      sharpe: 0.78, tierTag: '🟡 3/5關・B/AA級(0.5~1.0%)' },
+  { id: 'M1',  name: '🤖 AI自動選股波段多單 v2.0 (T+20吊燈防禦)',                asset: '個股波段多(5槽×10萬)', dir: '做多', hold: '最長20日(吊燈出)',   sharpe: 1.10, tierTag: '🤖 3年盲測・A級(5槽×10萬)' },
+  { id: 'S2',  name: '② 隔日沖爆量破VWAP空 (09:15當沖空)',                      asset: '個股5m當沖空',       dir: '放空', hold: '09:15-13:20',         sharpe: 1.45, tierTag: '✅ 4/5關・B級(0.5%)' },
+  { id: 'S1',  name: '① 隔日打黑K v5.0 (09:15無量誘多空)',                      asset: '個股當沖/隔日空',     dir: '放空', hold: '09:15-13:25',         sharpe: 0.95, tierTag: '📋 樣本外・B級(0.5%)' }
 ];
 
 function b64ToBytes(b64) {
@@ -127,53 +131,23 @@ export default function App() {
   const [labSearch, setLabSearch] = useState('');
   const [expandedCards, setExpandedCards] = useState({});
 
-  const [customProdMap, setCustomProdMap] = useState(() => {
-    try {
-      const saved = localStorage.getItem('alpha_lab_custom_prod_v3');
-      return saved ? JSON.parse(saved) : {};
-    } catch {
-      return {};
-    }
-  });
-
-  const getExpKey = (item) => `${item.family_id || ''}_${item.version || ''}_${item.name || ''}`;
-  const isV2Verified = (item) => String(item?.engine_ver || '').startsWith('v2');
-
-  const isExpProduction = (item) => {
-    const k = getExpKey(item);
-    if (Object.prototype.hasOwnProperty.call(customProdMap, k)) {
-      return Boolean(customProdMap[k]);
-    }
-    return item.tier === 'production';
-  };
-
-  const isExpCandidate = (item) =>
-    !isExpProduction(item) &&
-    isV2Verified(item) &&
-    item.engine_ver !== 'v2_unverifiable' &&
-    (Boolean(item.passed) || item.tier === 'candidate');
-
-  const toggleExpProduction = (e, item) => {
-    e.stopPropagation();
-    const k = getExpKey(item);
-    const nextVal = !isExpProduction(item);
-    const updated = { ...customProdMap, [k]: nextVal };
-    setCustomProdMap(updated);
-    try {
-      localStorage.setItem('alpha_lab_custom_prod_v3', JSON.stringify(updated));
-    } catch {
-      // ignore
-    }
-  };
-
-  const resetCustomProdOverrides = () => {
-    setCustomProdMap({});
+  // 清除舊版瀏覽器本機覆寫快取，確保「正式上線策略」與「策略實驗室」100% 由 strategy_registry.json 單一來源同步
+  useEffect(() => {
     try {
       localStorage.removeItem('alpha_lab_custom_prod_v3');
     } catch {
       // ignore
     }
-  };
+  }, []);
+
+  const isV2Verified = (item) => String(item?.engine_ver || '').startsWith('v2');
+  const isExpProduction = (item) => Boolean(item?._isCanonicalProd);
+  const isExpCandidate = (item) =>
+    !item?._isCanonicalProd &&
+    !item?._supersededByProdId &&
+    isV2Verified(item) &&
+    item.engine_ver !== 'v2_unverifiable' &&
+    (Boolean(item._isRegistryCandidate) || Boolean(item.arena_certified) || Number(item.gates_passed || 0) >= 4);
 
   useEffect(() => {
     fetch('/market_dashboard_data.json?t=' + Date.now())
@@ -302,21 +276,231 @@ export default function App() {
     setExpandedCards((prev) => ({ ...prev, [idx]: !prev[idx] }));
   };
 
-  // 從單一來源 /strategy_registry.json 動態建立正式主力清單
+  // 從單一來源 /strategy_registry.json 動態建立正式主力清單（同時驅動 Tab 7 實盤戰情室與 Tab 8 策略實驗室）
   const dynamicLiveCatalog = useMemo(() => {
+    const mapDirZh = (d) =>
+      d === 'long' || d === '做多'
+        ? '做多'
+        : d === 'short' || d === '放空'
+        ? '放空'
+        : '多空雙向';
     const regList = (registryData?.strategies || [])
       .filter((s) => s.active !== false)
       .map((s) => ({
         id: s.id,
         name: s.name,
         asset: s.asset || (s.asset_type === 'futures' ? '台指期' : '個股'),
-        dir: s.direction || '雙向',
-        hold: s.hold_label || (s.hold_days === 0 ? '日內當沖' : `${s.hold_days || 1}日`),
+        dir: s.dir_zh || mapDirZh(s.direction),
+        hold: s.hold_label || s.timeframe || (s.hold_days === 0 ? '日內當沖' : `${s.hold_days || 1}日`),
         sharpe: s.bench_sharpe ?? null,
-        tierTag: s.tier_tag || `${s.tier || 'B'}級`
+        tier: s.tier || 'B',
+        gates: s.gates || '',
+        tierTag: s.tier_tag || `${s.gates ? `🏆 ${s.gates}關・` : ''}${s.tier || 'B'}級`
       }));
     return regList.length > 0 ? regList : FALLBACK_LIVE_CATALOG;
   }, [registryData]);
+
+  // 將策略實驗室金庫 (alpha_lab_vault.json) 與單一來源註冊中心 (strategy_registry.json) 即時對齊：
+  // 1. 確保「正式定案主力」永遠與 strategy_registry.json 的在線主力 (12支) 1:1 精準同步，不因排程時差缺漏新主力；
+  // 2. 將已併入在線主力之舊版演進卡或子軌道 (如 F4 併入 I2b v2.0、M1 舊版) 自動標記歸檔，避免誤入「潛力候補池」；
+  // 3. 「潛力候補池」僅收錄非在線主力且通過五關審計 (gates_passed >= 4 / status === 'candidate') 之正式候補。
+  const reconciledLabExperiments = useMemo(() => {
+    if (!unlockedLabData) return [];
+    const rawExps = Array.isArray(unlockedLabData.experiments) ? unlockedLabData.experiments : [];
+    const regStrategies = Array.isArray(registryData?.strategies) && registryData.strategies.length > 0
+      ? registryData.strategies
+      : FALLBACK_LIVE_CATALOG.map((fb) => ({
+          id: fb.id,
+          name: fb.name,
+          asset: fb.asset,
+          asset_type: fb.asset.includes('台指期') ? 'futures' : 'stock',
+          dir_zh: fb.dir,
+          hold_label: fb.hold,
+          bench_sharpe: fb.sharpe,
+          tier_tag: fb.tierTag,
+          lab_keyword: fb.id,
+          active: true
+        }));
+
+    const activeRegs = regStrategies.filter((s) => s.active !== false);
+    const candidateRegs = regStrategies.filter((s) => s.active === false && s.status === 'candidate');
+
+    const mapDirZh = (d) =>
+      d === 'long' || d === '做多'
+        ? '做多'
+        : d === 'short' || d === '放空'
+        ? '放空'
+        : '多空雙向';
+
+    const matchesReg = (exp, rs) => {
+      const sid = String(rs.id || '').trim().toLowerCase();
+      if (!sid) return false;
+      for (const fld of ['strat_id', 'id', 'family_id']) {
+        const val = String(exp[fld] || '').trim().toLowerCase();
+        if (val && val === sid) return true;
+      }
+      const hay = `${exp.name || ''} ${exp.family_name || ''} ${exp.family_id || ''}`.toLowerCase();
+      const kws = [...(Array.isArray(rs.match_keywords) ? rs.match_keywords : [])];
+      if (rs.lab_keyword) kws.push(rs.lab_keyword);
+      return kws.some((kw) => {
+        const k = String(kw || '').trim().toLowerCase();
+        return k && hay.includes(k);
+      });
+    };
+
+    const primaryIdxByReg = {};
+    const belongsToRegByIdx = {};
+
+    activeRegs.forEach((rs) => {
+      const matchedIndices = [];
+      rawExps.forEach((exp, idx) => {
+        if (!Object.prototype.hasOwnProperty.call(belongsToRegByIdx, idx) && matchesReg(exp, rs)) {
+          matchedIndices.push(idx);
+        }
+      });
+      if (matchedIndices.length > 0) {
+        matchedIndices.sort((aIdx, bIdx) => {
+          const ea = rawExps[aIdx];
+          const eb = rawExps[bIdx];
+          const pa = ea.tier === 'production' ? 1 : 0;
+          const pb = eb.tier === 'production' ? 1 : 0;
+          if (pb !== pa) return pb - pa;
+          const mainKw = String(rs.lab_keyword || rs.id || '').toLowerCase();
+          const ka = mainKw && String(ea.name || '').toLowerCase().includes(mainKw) ? 1 : 0;
+          const kb = mainKw && String(eb.name || '').toLowerCase().includes(mainKw) ? 1 : 0;
+          if (kb !== ka) return kb - ka;
+          const da = String(ea.date || '');
+          const db = String(eb.date || '');
+          if (db !== da) return db.localeCompare(da);
+          return String(eb.version || '').localeCompare(String(ea.version || ''));
+        });
+        primaryIdxByReg[rs.id] = matchedIndices[0];
+        matchedIndices.forEach((mi) => {
+          belongsToRegByIdx[mi] = rs.id;
+        });
+      }
+    });
+
+    const canonicalProdCards = activeRegs.map((rs, orderIdx) => {
+      const isStk = rs.asset_type === 'stock';
+      const dirZh = rs.dir_zh || mapDirZh(rs.direction);
+      const bestIdx = primaryIdxByReg[rs.id];
+      if (bestIdx !== undefined) {
+        const base = rawExps[bestIdx];
+        const forceRegistryMetrics = rs.id === 'I2b';
+        return {
+          ...base,
+          strat_id: rs.id,
+          family_id: base.family_id || rs.id,
+          name: rs.name || base.name,
+          date: rs.updated_date || base.date,
+          version: rs.version || base.version,
+          type: isStk ? 'stock' : 'futures',
+          subtype: rs.subtype || base.subtype || (isStk ? '個股策略' : '台指期策略'),
+          direction: dirZh || base.direction,
+          hold_label: rs.hold_label || base.hold_label,
+          trades: forceRegistryMetrics && rs.bench_trades !== undefined ? rs.bench_trades : (base.trades ?? rs.bench_trades ?? 0),
+          win_rate: forceRegistryMetrics && rs.bench_wr !== undefined ? rs.bench_wr : (base.win_rate ?? rs.bench_wr ?? 0),
+          payoff_ratio: forceRegistryMetrics && rs.bench_payoff !== undefined ? rs.bench_payoff : (base.payoff_ratio ?? rs.bench_payoff),
+          avg_pts: !isStk ? (forceRegistryMetrics && rs.bench_avg_pts !== undefined ? rs.bench_avg_pts : (base.avg_pts ?? rs.bench_avg_pts)) : base.avg_pts,
+          avg_ret: isStk ? (forceRegistryMetrics && rs.bench_avg_ret !== undefined ? rs.bench_avg_ret : (base.avg_ret ?? rs.bench_avg_ret)) : base.avg_ret,
+          profit_factor: forceRegistryMetrics && rs.bench_pf !== undefined ? rs.bench_pf : (base.profit_factor ?? rs.bench_pf),
+          sharpe: forceRegistryMetrics && rs.bench_sharpe !== undefined ? rs.bench_sharpe : (base.sharpe ?? rs.bench_sharpe),
+          max_dd: forceRegistryMetrics && rs.bench_mdd !== undefined ? rs.bench_mdd : (base.max_dd ?? rs.bench_mdd),
+          hypothesis: forceRegistryMetrics && rs.summary_desc ? rs.summary_desc : (base.hypothesis || rs.summary_desc || ''),
+          delta_note: rs.cert_note || base.delta_note,
+          condition_desc: base.condition_desc || rs.summary_desc || '',
+          robustness: base.robustness || rs.cert_note || '',
+          lesson: base.lesson || rs.summary_desc || '',
+          tier: 'production',
+          passed: true,
+          _isCanonicalProd: true,
+          _prodOrder: orderIdx,
+          _tierTag: rs.tier_tag || ''
+        };
+      }
+
+      return {
+        strat_id: rs.id,
+        family_id: rs.id,
+        name: rs.name,
+        date: rs.updated_date || registryData?.updated_at || '2026-12-24',
+        version: rs.version || 'v1.0',
+        type: isStk ? 'stock' : 'futures',
+        subtype: rs.subtype || (isStk ? '個股策略' : '台指期策略'),
+        direction: dirZh,
+        hold_label: rs.hold_label || rs.timeframe || '波段',
+        engine_ver: rs.engine_ver || 'v2_intraday_1m',
+        trades: rs.bench_trades ?? 0,
+        win_rate: rs.bench_wr ?? 0,
+        payoff_ratio: rs.bench_payoff,
+        avg_pts: !isStk ? (rs.bench_avg_pts ?? 0) : undefined,
+        avg_ret: isStk ? (rs.bench_avg_ret ?? 0) : undefined,
+        profit_factor: rs.bench_pf,
+        sharpe: rs.bench_sharpe,
+        max_dd: rs.bench_mdd,
+        hypothesis: rs.summary_desc || `${rs.name}（單一來源註冊中心同步）`,
+        delta_note: rs.cert_note || '',
+        condition_desc: rs.summary_desc || rs.timeframe || '',
+        pandas_expr: `[${rs.id}] 已通過五關審計並納編至 public/strategy_registry.json (${registryData?.version || 'v3.5'}) 實盤自動追蹤`,
+        robustness: rs.cert_note || '',
+        lesson: rs.summary_desc || '',
+        tier: 'production',
+        passed: true,
+        _isCanonicalProd: true,
+        _isSynthesized: true,
+        _prodOrder: orderIdx,
+        _tierTag: rs.tier_tag || ''
+      };
+    });
+
+    const regCandidateCards = candidateRegs.map((rs) => {
+      const isStk = rs.asset_type === 'stock';
+      return {
+        strat_id: rs.id,
+        family_id: rs.id,
+        name: rs.name,
+        date: rs.updated_date || registryData?.updated_at || '',
+        version: rs.version || 'v1.0',
+        type: isStk ? 'stock' : 'futures',
+        subtype: rs.subtype || (isStk ? '個股策略' : '台指期策略'),
+        direction: rs.dir_zh || mapDirZh(rs.direction),
+        hold_label: rs.hold_label || rs.timeframe || '波段',
+        engine_ver: rs.engine_ver || 'v2_daily',
+        trades: rs.bench_trades ?? 0,
+        win_rate: rs.bench_wr ?? 0,
+        payoff_ratio: rs.bench_payoff,
+        avg_pts: !isStk ? (rs.bench_avg_pts ?? 0) : undefined,
+        avg_ret: isStk ? (rs.bench_avg_ret ?? 0) : undefined,
+        profit_factor: rs.bench_pf,
+        sharpe: rs.bench_sharpe,
+        max_dd: rs.bench_mdd,
+        hypothesis: rs.summary_desc || '',
+        delta_note: rs.cert_note || '',
+        condition_desc: rs.summary_desc || '',
+        pandas_expr: '',
+        robustness: rs.cert_note || '',
+        lesson: rs.summary_desc || '',
+        tier: 'candidate',
+        passed: true,
+        _isCanonicalProd: false,
+        _isRegistryCandidate: true
+      };
+    });
+
+    const primaryIdxSet = new Set(Object.values(primaryIdxByReg));
+    const historicalCards = [];
+    rawExps.forEach((exp, idx) => {
+      if (primaryIdxSet.has(idx)) return;
+      historicalCards.push({
+        ...exp,
+        _isCanonicalProd: false,
+        _supersededByProdId: belongsToRegByIdx[idx] || null
+      });
+    });
+
+    return [...canonicalProdCards, ...regCandidateCards, ...historicalCards];
+  }, [unlockedLabData, registryData]);
 
   const stockPriceMap = useMemo(() => {
     const map = {};
@@ -601,9 +785,9 @@ export default function App() {
   }, [diagQuery, data, evaluatedAllV7, sortedItStreak, privateRevLookup]);
 
   const filteredLabExps = useMemo(() => {
-    if (!unlockedLabData?.experiments) return [];
+    if (!reconciledLabExperiments.length) return [];
     const kw = labSearch.trim().toLowerCase();
-    return [...unlockedLabData.experiments]
+    return [...reconciledLabExperiments]
       .filter((item) => {
         if (labCategory === 'PRODUCTION' && !isExpProduction(item)) return false;
         if (labCategory === 'EVOLUTION' && !item.family_id) return false;
@@ -613,7 +797,7 @@ export default function App() {
         if (labCategory === 'FUT_SHORT' && !(item.type === 'futures' && item.subtype !== '台指期波段')) return false;
         if (labDirection !== 'ALL' && item.direction !== labDirection) return false;
         if (kw) {
-          const blob = `${item.name} ${item.family_name || ''} ${item.version || ''} ${item.hypothesis} ${item.condition_desc} ${item.lesson} ${item.pandas_expr}`.toLowerCase();
+          const blob = `${item.strat_id || ''} ${item.name || ''} ${item.family_name || ''} ${item.version || ''} ${item.hypothesis || ''} ${item.condition_desc || ''} ${item.lesson || ''} ${item.pandas_expr || ''}`.toLowerCase();
           if (!blob.includes(kw)) return false;
         }
         return true;
@@ -622,15 +806,18 @@ export default function App() {
         if (labCategory === 'EVOLUTION') {
           const famCmp = String(a.family_id || '').localeCompare(String(b.family_id || ''));
           if (famCmp !== 0) return famCmp;
+          if (Boolean(b._isCanonicalProd) !== Boolean(a._isCanonicalProd)) return b._isCanonicalProd ? 1 : -1;
           return String(b.version || '').localeCompare(String(a.version || ''));
         }
         if (labSort === 'sharpe') return Number(b.sharpe ?? -99) - Number(a.sharpe ?? -99);
         if (labSort === 'pf') return Number(b.profit_factor ?? -99) - Number(a.profit_factor ?? -99);
         if (labSort === 'win_rate') return Number(b.win_rate ?? 0) - Number(a.win_rate ?? 0);
         if (labSort === 'mdd') return Number(a.max_dd ?? 99999) - Number(b.max_dd ?? 99999);
-        return String(b.date || '').localeCompare(String(a.date || ''));
+        const dateCmp = String(b.date || '').localeCompare(String(a.date || ''));
+        if (dateCmp !== 0) return dateCmp;
+        return Number(a._prodOrder ?? 999) - Number(b._prodOrder ?? 999);
       });
-  }, [unlockedLabData, labCategory, labDirection, labSort, labSearch, customProdMap]);
+  }, [reconciledLabExperiments, labCategory, labDirection, labSort, labSearch]);
 
   const filteredLabLit = useMemo(() => {
     if (!unlockedLabData?.literature) return [];
@@ -715,8 +902,8 @@ export default function App() {
     slate: 'bg-slate-800 text-slate-300 border-slate-700'
   };
 
-  const totalProductionCount = (unlockedLabData?.experiments || []).filter((x) => isExpProduction(x)).length;
-  const totalCandidateCount = (unlockedLabData?.experiments || []).filter((x) => isExpCandidate(x)).length;
+  const totalProductionCount = reconciledLabExperiments.filter((x) => isExpProduction(x)).length;
+  const totalCandidateCount = reconciledLabExperiments.filter((x) => isExpCandidate(x)).length;
   const recentClosedTrades = [...(unlockedLiveLedger?.closed_trades || [])].reverse().slice(0, 20);
 
   const renderRevRadarStockTable = (items, emptyMsg, mode = 'PR') => {
@@ -2823,14 +3010,18 @@ export default function App() {
                           const tot = closed.reduce((acc, t) => acc + Number(t.net_pnl || 0), 0);
                           const totNtd = closed.reduce((acc, t) => acc + Number(t.net_ntd || 0), 0);
                           const isFut = cat.asset.includes('台指期');
-                          const isTopTier = ['I2b', 'I6', 'N1', 'S8'].includes(cat.id);
+                          const isTopTier = cat.tier === 'AA' || cat.tier === 'A' || ['I2b', 'I6', 'N1', 'S8', 'A2', 'H1', 'A1', 'A3L', 'M1'].includes(cat.id);
                           return (
                             <tr key={cat.id} className="hover:bg-slate-800/40 whitespace-nowrap">
                               <td className="py-2.5 font-bold text-slate-100">{cat.name}</td>
                               <td className="py-2.5 text-slate-300">{cat.asset}</td>
                               <td className="py-2.5 text-center">
                                 <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                                  cat.dir === '做多' ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                                  cat.dir === '做多'
+                                    ? 'bg-rose-500/20 text-rose-300'
+                                    : cat.dir === '放空'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-indigo-500/20 text-indigo-300'
                                 }`}>
                                   {cat.dir}・{cat.hold}
                                 </span>
@@ -3023,25 +3214,18 @@ export default function App() {
                   <div>
                     <h2 className="text-base font-bold text-white flex items-center gap-2">
                       <FlaskConical className="w-5 h-5 text-purple-400" />
-                      AI 量化策略研發實驗室知識庫（AES-256 已解鎖）
+                      AI 量化策略研發實驗室知識庫（AES-256 已解鎖｜與實盤單一來源同步）
                     </h2>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      最後更新：{unlockedLabData.updated_at || '-'} ｜ 正式定案主力：
+                      主力清單版本：<strong className="text-purple-300">{registryData?.version || 'v3.5'} ({registryData?.updated_at || '最新'})</strong>
+                      {' '}｜實驗庫更新：{unlockedLabData.updated_at || '-'} ｜ 正式定案主力：
                       <strong className="text-amber-300"> {totalProductionCount} 支</strong> ｜ 潛力候補：
                       <strong className="text-emerald-300"> {totalCandidateCount} 組</strong> ｜ 累計不重複實驗：
-                      <strong className="text-slate-200"> {(unlockedLabData.experiments || []).length} 組</strong> ｜ 經典論文筆記：
+                      <strong className="text-slate-200"> {reconciledLabExperiments.length} 組</strong> ｜ 經典論文筆記：
                       <strong className="text-slate-200"> {(unlockedLabData.literature || []).length} 篇</strong>
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {Object.keys(customProdMap).length > 0 && (
-                      <button
-                        onClick={resetCustomProdOverrides}
-                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40"
-                      >
-                        ↺ 重置為單一來源預設主力
-                      </button>
-                    )}
                     <button
                       onClick={handleLockVault}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700"
@@ -3052,7 +3236,7 @@ export default function App() {
                 </div>
 
                 {(() => {
-                  const exps = unlockedLabData.experiments || [];
+                  const exps = reconciledLabExperiments;
                   const candidatePool = exps.filter((x) => isExpCandidate(x));
                   const strictV2Pool = exps.filter(
                     (x) =>
@@ -3180,7 +3364,9 @@ export default function App() {
                   <div className="space-y-3">
                     {filteredLabExps.length === 0 ? (
                       <div className="bg-slate-900/80 border border-slate-800 rounded-xl py-12 text-center text-xs text-slate-400">
-                        目前篩選條件下無符合的實驗策略（請先執行一次 sync_vault 或切換分類）
+                        {labCategory === 'PASSED'
+                          ? `目前所有通過五關審計之策略均已正式納編至「🏆 正式定案主力（${totalProductionCount} 支）」，尚無待晉升之候補策略`
+                          : '目前篩選條件下無符合的實驗策略'}
                       </div>
                     ) : (
                       filteredLabExps.map((item, idx) => {
@@ -3246,38 +3432,38 @@ export default function App() {
                                     {item.direction}・{hLabel}
                                   </span>
 
-                                  <button
-                                    type="button"
-                                    onClick={(e) => toggleExpProduction(e, item)}
-                                    title="點擊可暫時在本機瀏覽器標記主力（正式同步以 strategy_registry.json 為準）"
-                                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold transition cursor-pointer ${
-                                      isProd
-                                        ? 'bg-amber-500 text-slate-950 hover:bg-amber-400 shadow-sm'
-                                        : 'bg-slate-800 text-slate-300 hover:bg-amber-500/20 hover:text-amber-300 border border-slate-700'
-                                    }`}
-                                  >
-                                    <Award className="w-3 h-3" />
-                                    {isProd ? '🏆 正式定案主力（點擊取消）' : '⭐ 設為正式定案'}
-                                  </button>
-
-                                  {!isProd && (
-                                    isCand ? (
-                                      <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold">
-                                        🔍 潛力候補
+                                  {isProd ? (
+                                    <>
+                                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500 text-slate-950 shadow-sm">
+                                        <Award className="w-3 h-3" />
+                                        🏆 正式定案主力
                                       </span>
-                                    ) : isUnverifiable ? (
-                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300/80 border border-amber-500/30 text-[11px]">
-                                        📦 封存備查
-                                      </span>
-                                    ) : item.tier === 'review' ? (
-                                      <span className="px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-500/30 text-[11px]">
-                                        🧪 待優化
-                                      </span>
-                                    ) : (
-                                      <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[11px]">
-                                        ❌ 淘汰經驗
-                                      </span>
-                                    )
+                                      {item._tierTag && (
+                                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-400/40 text-[10px] font-semibold">
+                                          {item._tierTag}
+                                        </span>
+                                      )}
+                                    </>
+                                  ) : isCand ? (
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-[11px] font-bold">
+                                      🔍 五關認證候補
+                                    </span>
+                                  ) : item._supersededByProdId ? (
+                                    <span className="px-2 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-400/40 text-[11px]">
+                                      🧬 已併入主力 {item._supersededByProdId}
+                                    </span>
+                                  ) : isUnverifiable ? (
+                                    <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300/80 border border-amber-500/30 text-[11px]">
+                                      📦 封存備查
+                                    </span>
+                                  ) : Boolean(item.passed) || item.tier === 'candidate' || item.tier === 'review' ? (
+                                    <span className="px-2 py-0.5 rounded bg-sky-950/60 text-sky-300 border border-sky-500/30 text-[11px]">
+                                      🧪 AI初篩觀察(待五關壓測)
+                                    </span>
+                                  ) : (
+                                    <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-400 text-[11px]">
+                                      ❌ 淘汰經驗
+                                    </span>
                                   )}
                                 </div>
                                 <h3 className="text-base font-bold text-white">{item.name}</h3>
