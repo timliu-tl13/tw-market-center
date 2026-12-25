@@ -1,10 +1,10 @@
 {
-  "updated_at": "2026-12-24 23:31",
+  "updated_at": "2026-12-26 04:15",
   "model_version": "m1_v2_sponsor",
   "signal_date": "2026-12-24",
   "retrained_today": false,
   "model_month": "2026-12",
-  "market_temperature": 38,
+  "market_temperature": 36,
   "market_avg_exp_ret20": 1.72,
   "high_conv_breadth_pct": 64.0,
   "defensive_shield_alert": true,
