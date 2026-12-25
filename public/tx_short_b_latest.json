@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-24 17:21",
+  "updated_at": "2026-12-25 23:56",
   "signal_date": "2026-12-24",
   "strategy_name": "限價簿斷層開高誘多短空",
   "pandas_expr": "(foreign_yi < -5.0) & (night_ret_pct < 0.4) & (bias_ma5 < 0.8) & (range_pct >= 0.6) & (next_gap_pct >= -0.6) & (next_gap_pct <= 1.1) & (vr1 >= 0.8)",
