@@ -1,4 +1,5 @@
 import os
+import re
 import sys
 import json
 import base64
@@ -71,6 +72,71 @@ HEAVY_EXCLUDE = {
     "2330", "2317", "2454", "2412", "2308", "2382", "3045", "4904",
     "6505", "1301", "1303", "2002", "1216", "2633", "2912", "9904"
 }
+
+# 臺灣證券交易所官方公告休市與春節無交易交割日（涵蓋 2026 年底與 2027 全年行事曆）
+TWSE_NON_TRADING_DATES = {
+    "2026-12-25",
+    "2027-01-01",
+    "2027-02-02", "2027-02-03", "2027-02-04", "2027-02-05",
+    "2027-02-08", "2027-02-09", "2027-02-10",
+    "2027-03-01",
+    "2027-04-05", "2027-04-06",
+    "2027-04-30",
+    "2027-06-09",
+    "2027-09-15", "2027-09-28",
+    "2027-10-11", "2027-10-25",
+    "2027-12-24", "2027-12-31",
+}
+
+
+def is_manual_dispatch():
+    return (os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch") or ("--force" in sys.argv)
+
+
+def _fetch_twse_dynamic_holidays(year_int):
+    """輕量查詢證交所官方開休市查詢 API（跨年度自動擴充備援，失敗時安全退回內建表）"""
+    out = set()
+    try:
+        import requests
+        url = f"https://www.twse.com.tw/rwd/zh/holidaySchedule/holidaySchedule?date={year_int}0101&response=json"
+        r = requests.get(url, timeout=4)
+        if r.status_code == 200:
+            js = r.json()
+            for row in (js.get("data") or []):
+                raw_d = str(row[0] if len(row) > 0 else "").strip()
+                desc = " ".join(str(x) for x in row)
+                if any(k in desc for k in ("開始交易", "最後交易")):
+                    continue
+                m = re.search(r"(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})", raw_d)
+                if m:
+                    out.add(f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}")
+                else:
+                    m2 = re.search(r"(\d{2,3})[-/年](\d{1,2})[-/月](\d{1,2})", raw_d)
+                    if m2:
+                        y_ad = int(m2.group(1)) + (1911 if int(m2.group(1)) < 1911 else 0)
+                        out.add(f"{y_ad:04d}-{int(m2.group(2)):02d}-{int(m2.group(3)):02d}")
+    except Exception:
+        pass
+    return out
+
+
+_DYNAMIC_HOLIDAY_CACHE = {}
+
+
+def is_twse_trading_day(d_str):
+    s = str(d_str or "").strip()[:10]
+    try:
+        dt = datetime.strptime(s, "%Y-%m-%d")
+        if dt.weekday() >= 5 or (s in TWSE_NON_TRADING_DATES):
+            return False
+        if dt.year >= 2028:
+            if dt.year not in _DYNAMIC_HOLIDAY_CACHE:
+                _DYNAMIC_HOLIDAY_CACHE[dt.year] = _fetch_twse_dynamic_holidays(dt.year)
+            if s in _DYNAMIC_HOLIDAY_CACHE[dt.year]:
+                return False
+        return True
+    except Exception:
+        return True
 
 DEFAULT_STRATEGIES = [
     {"id": "I2b", "name": "⚡ 09:15 I2b v2.0 雙軌空 (台積翻黑/跨日電子失血・週三休)", "asset_type": "futures", "tier": "AA", "risk_pct": 0.010, "alt_track_risk_pct": 0.0075, "risk_mult": 0.67, "priority": 1.45, "active": True},
@@ -346,7 +412,7 @@ def is_third_wednesday(dt_obj):
 
 def get_next_trading_day_approx(dt_obj):
     nxt = dt_obj + timedelta(days=1)
-    while nxt.weekday() >= 5:
+    while not is_twse_trading_day(nxt.strftime("%Y-%m-%d")):
         nxt += timedelta(days=1)
     return nxt
 
@@ -1397,6 +1463,8 @@ def run_live_strategies():
     active_s1_codes = {p["code"] for p in ledger["open_positions"] if p.get("asset") == "stock" and p.get("strat_id") != "M1"}
     active_m1_codes = {p["code"] for p in ledger["open_positions"] if p.get("asset") == "stock" and p.get("strat_id") == "M1"}
     already_entered_ids = {p["id"] for p in ledger["open_positions"]} | {t["id"] for t in ledger["closed_trades"] if "id" in t}
+    s1_entered_today_cnt = 0
+    s1_skipped_items = []
 
     for sig in ledger["pending_signals"]:
         if sig.get("strat_id") not in strat_cfg:
@@ -1459,14 +1527,15 @@ def run_live_strategies():
                     f"• <b>[{sig['strat_name']}]</b> {code} {name_map.get(code, code)} (5槽×10萬)｜09:00進場 <b>{open_p:.2f}</b> (吊燈 -{abs(sl_pct):.1f}%)"
                 )
             else:
-                if len(active_s1_codes) >= MAX_CONCURRENT_STOCKS or code in active_s1_codes:
+                if len(active_s1_codes) >= MAX_CONCURRENT_STOCKS or s1_entered_today_cnt >= MAX_DAILY_SHORTS or code in active_s1_codes:
                     continue
                 prev_c = float(sig["signal_close"]) if float(sig.get("signal_close", 0) or 0) > 0 else float(q["prev_close"])
                 gap_pct = (open_p - prev_c) / prev_c * 100.0 if prev_c > 0 else 0.0
                 if sig["strat_id"] == "S1" and not (0.5 <= gap_pct <= 3.0 and q["vr1"] <= 0.85 and q["atr10_pct"] <= 6.0):
-                    skipped_s1_msgs.append(f"• [S1紀律略過] {code} {name_map.get(code, code)}：跳空 {gap_pct:+.2f}%｜量比 {q['vr1']:.2f}x")
+                    s1_skipped_items.append(f"{code} {name_map.get(code, code)}(跳空{gap_pct:+.1f}%/量比{q['vr1']:.2f}x)")
                     continue
                 active_s1_codes.add(code)
+                s1_entered_today_cnt += 1
                 ledger["open_positions"].append({
                     "id": pos_id, "strat_id": sig["strat_id"], "strat_name": sig["strat_name"],
                     "asset": "stock", "code": code, "name": sig.get("name") or name_map.get(code, code),
@@ -1478,6 +1547,11 @@ def run_live_strategies():
                 entered_today_msgs.append(
                     f"• <b>[{sig['strat_name']}]</b> {code} {name_map.get(code, code)}｜開盤進場 <b>{open_p:.2f}</b>"
                 )
+
+    if s1_skipped_items:
+        sample_sk = "、".join(s1_skipped_items[:3])
+        more_sk = f" 等{len(s1_skipped_items)}檔" if len(s1_skipped_items) > 3 else ""
+        skipped_s1_msgs.append(f"• [S1開盤紀律略過] {sample_sk}{more_sk}（未達開高0.5~3%且量縮≤0.85x）")
 
     ledger["pending_signals"] = remaining_pending
 
@@ -1705,7 +1779,7 @@ def run_live_strategies():
             cur_m1_slots += 1
             m1_queued_count += 1
 
-    # 2. S1 打黑K v5.0
+    # 2. S1 打黑K v5.0（完整收錄達標首選供戰情室橫向捲軸與 06:00 合併清單顯示）
     if "S1" in strat_cfg and s1_dash_candidates and (not dash_chip_date or dash_chip_date == latest_date):
         for idx_s1, s in enumerate(s1_dash_candidates):
             c = str(s.get("c", "")).strip()
@@ -1718,14 +1792,16 @@ def run_live_strategies():
             sec_name = str(s.get("sec") or s.get("sector") or "").strip()
             is_hot_sector = bool(sec_name and sec_name in hot_sectors)
             sector_warn = f"｜🛡️強勢族群({sec_name})防軋空" if is_hot_sector else ""
+            extra_risk = f"｜{risk_tags}" if (risk_tags and risk_tags != "風險正常") else ""
             s1_prio = float(strat_cfg["S1"].get("priority", 0.95)) - idx_s1 * 0.0001 - (0.05 if is_hot_sector else 0.0)
             raw_candidates.append({
                 "strat_id": "S1", "strat_name": strat_cfg["S1"]["name"],
                 "priority": s1_prio,
                 "asset": "stock", "code": c, "name": s.get("n", c),
                 "direction": "放空", "hold_days": 1, "stop_pct": -4.0, "alloc_ntd": eff_s1_alloc,
+                "bs": bs_val, "vol_ratio": round(vr_val, 2),
                 "signal_date": latest_date, "signal_close": float(s.get("p", 0) or (r_row.get("close", 0) if r_row else 0)),
-                "note": f"B級({eff_s1_alloc/10000:.1f}萬｜惡化{bs_val}分/量比{vr_val:.2f}x)｜{risk_tags}{sector_warn}"
+                "note": f"B級({eff_s1_alloc/10000:.1f}萬｜惡化{bs_val}分/量比{vr_val:.2f}x){extra_risk}{sector_warn}"
             })
 
     # 3. S7 & S8 日線台指
@@ -1813,11 +1889,31 @@ def run_live_strategies():
         if (s["strat_id"], s["signal_date"], s["code"]) not in existing_keys:
             ledger["pending_signals"].append(s)
 
-    ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
-    save_ledger(ledger)
-
     today_tw_str = now_tw.strftime("%Y-%m-%d")
-    prep_dt = now_tw if (today_tw_str > latest_date and now_tw.weekday() < 5) else get_next_trading_day_approx(dt_latest)
+    manual_run = is_manual_dispatch()
+
+    # 合併連假／週末期間已靜默結算但尚未推播之損益訊息，確保連假後首個開盤日 06:00 一併呈報
+    prev_buf_exits = list(ledger.get("buffered_settled_msgs") or [])
+    prev_buf_entries = list(ledger.get("buffered_entry_msgs") or [])
+    all_exited_msgs = list(dict.fromkeys(prev_buf_exits + list(exited_today_msgs)))
+    all_entry_msgs = list(dict.fromkeys(prev_buf_entries + list(entered_today_msgs) + list(skipped_s1_msgs)))
+
+    # 休市日／週末靜音鎖：今日台股不開盤時，僅靜默更新加密金庫帳本，不發送 06:00 晨間戰報打擾
+    if (not manual_run) and (not is_twse_trading_day(today_tw_str)):
+        ledger["buffered_settled_msgs"] = all_exited_msgs
+        ledger["buffered_entry_msgs"] = all_entry_msgs
+        ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+        save_ledger(ledger)
+        print(f"⏭️ 今日 ({today_tw_str}) 為台股週末／國定休市日，已完成帳本靜默結算存檔，06:00 晨報順延至下一開市日推播。")
+        return
+
+    if (not manual_run) and (ledger.get("last_morning_alert_date") == today_tw_str):
+        ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+        save_ledger(ledger)
+        print(f"⏭️ 今日 ({today_tw_str}) 06:00 晨報已推播過，自動靜音略過。")
+        return
+
+    prep_dt = now_tw if (today_tw_str > latest_date and is_twse_trading_day(today_tw_str)) else get_next_trading_day_approx(dt_latest)
     prep_wd = prep_dt.weekday()
 
     i2b_cfg = strat_cfg.get("I2b", {})
@@ -1955,15 +2051,31 @@ def run_live_strategies():
         summary_lines.append(f"• 其餘 {idle_count} 支策略監控中（無已平倉）")
 
     next_sig_lines = []
-    for s in today_pending:
-        if s["asset"] == "futures" or s["strat_id"] == "M1":
-            target_lbl = "台指期 TX" if s["asset"] == "futures" else f"{s['code']} {s['name']}"
-            next_sig_lines.append(f"• 🚨 <b>[立即開盤執行｜{s['strat_name']}]</b> {target_lbl} ➔ {s['note']}")
-        else:
-            next_sig_lines.append(f"• ⏳ <b>[等09:15量縮確認才空｜{s['strat_id']}]</b> {s['code']} {s['name']} ➔ {s['note']}")
+    for fs in fut_open_orders:
+        next_sig_lines.append(f"• 🚨 <b>[08:45 立即開盤執行｜{fs['strat_name']}]</b> 台指期 TX ➔ {fs['note']}")
+
+    if m1_open_orders:
+        next_sig_lines.append(f"• 🚨 <b>[09:00 開盤買進｜M1 AI波段多（共 {len(m1_open_orders)} 檔・每槽10萬）]</b>")
+        for idx_m, ms in enumerate(m1_open_orders, 1):
+            sc_p = float(ms.get("signal_close", 0) or 0)
+            p_txt = f" (昨收 {sc_p:.2f})" if sc_p > 0 else ""
+            short_m_note = str(ms.get("note", "")).replace("M1波段5槽×10萬｜", "")
+            next_sig_lines.append(f"  {idx_m}. <b>{ms['code']} {ms['name']}</b>{p_txt} ➔ {short_m_note}")
+
+    if s1_open_watch:
+        next_sig_lines.append(f"• ⏳ <b>[等09:15量縮確認才空｜S1]</b>（共 <b>{len(s1_open_watch)}</b> 檔候選・預設B級10萬）")
+        show_s1 = s1_open_watch[:12]
+        for idx_s, ss in enumerate(show_s1, 1):
+            raw_n = re.sub(r"^首選#\d+｜", "", str(ss.get("note", "")))
+            raw_n = raw_n.replace("｜風險正常", "").replace("風險正常", "")
+            raw_n = raw_n.replace("B級(10.0萬｜", "(").replace("B級(5.0萬｜", "(⚠️縮半5萬｜")
+            raw_n = re.sub(r"｜⚠️ATR10=([0-9.]+)%高波動\(部位縮半\)", r" ⚠️ATR\1%", raw_n).strip("｜ ")
+            next_sig_lines.append(f"  {idx_s}. <b>{ss['code']} {ss['name']}</b> {raw_n}")
+        if len(s1_open_watch) > len(show_s1):
+            rem_cnt = len(s1_open_watch) - len(show_s1)
+            next_sig_lines.append(f"  └ 另有 {rem_cnt} 檔已同步至戰情室橫向捲軸與 09:15 自動掃描池")
 
     regime_status_txt = f"<b>讀取失敗</b>（🟡 {temp_cmd_txt}）" if market_temp is None else f"<b>{market_temp} / 100</b>｜{temp_cmd_txt}"
-    entry_display = list(entered_today_msgs) + list(skipped_s1_msgs)
 
     report = [
         f"📡 <b>【06:00 晨間戰備總表（{active_count} 大認證精銳・v3.5）】</b>（{latest_date} 基準）",
@@ -1977,13 +2089,19 @@ def run_live_strategies():
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🎯 今日開盤訊號與觀察明細</b>", *next_sig_lines])
     if holding_msgs:
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📦 持有中部位</b>", *holding_msgs])
-    if exited_today_msgs:
-        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>💰 前日結算／當沖入帳</b>", *exited_today_msgs])
-    if entry_display:
-        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🚀 前日日線進場與檢核紀錄</b>", *entry_display])
+    if all_exited_msgs:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>💰 前日結算／當沖入帳</b>", *all_exited_msgs])
+    if all_entry_msgs:
+        report.extend(["━━━━━━━━━━━━━━━━━━", "<b>🚀 前日日線進場與檢核紀錄</b>", *all_entry_msgs])
     if summary_lines:
         report.extend(["━━━━━━━━━━━━━━━━━━", "<b>📊 累計實盤</b>", *summary_lines])
+
     send_telegram_text("\n".join(report), label=f"{active_count}大認證精銳戰報")
+    ledger["buffered_settled_msgs"] = []
+    ledger["buffered_entry_msgs"] = []
+    ledger["last_morning_alert_date"] = today_tw_str
+    ledger["updated_at"] = now_tw.strftime("%Y-%m-%d %H:%M")
+    save_ledger(ledger)
     print(f"🎉 正式上線 {active_count} 大認證精銳策略庫追蹤完成！")
 
 

@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import time
 import warnings
@@ -436,7 +437,7 @@ def format_m1_telegram_message(
     mkt_temp, mkt_avg_exp, breadth_pass_ratio, retrained, meta, active_factors
 ):
     """標題下第一行直接寫明早操作結論與可買標的，每檔明確附上初始吊燈停損價，工程細節退至底部"""
-    header = f"📡 <b>【22:48 手動個股波段多｜M1 v2.0 AI 選股 Top 5】</b>（{latest_date}）"
+    header = f"📡 <b>【晚間波段選股｜M1 v2.0 AI 多單 Top 5】</b>（{latest_date}）"
     eligible = [x for x in top5_list if x["v7_bs"] < 2]
 
     if is_defensive:
@@ -497,6 +498,19 @@ def main():
     if not os.path.exists(CACHE_PATH):
         raise FileNotFoundError(f"找不到 {CACHE_PATH}")
 
+    manual_run = (os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch") or FORCE_RETRAIN or ("--force" in sys.argv)
+    if (not manual_run) and os.path.exists(OUT_JSON_PATH):
+        try:
+            with open(OUT_JSON_PATH, "r", encoding="utf-8") as f:
+                prev_sig_d = str(json.load(f).get("signal_date", "")).strip()
+            cache_cols = pd.read_parquet(CACHE_PATH, columns=["date"])
+            cache_max_d = str(cache_cols["date"].astype(str).str.slice(0, 10).max())
+            if prev_sig_d and cache_max_d and (cache_max_d <= prev_sig_d):
+                print(f"⏭️ 台股休市或最新交易日 ({cache_max_d}) 之 M1 v2.0 榜單已推播過，自動靜音跳過。")
+                return
+        except Exception as e:
+            print(f"⚠️ M1 休市去重檢核略過：{e}")
+
     name_map, v7_bs_map, mkt_temp, mkt_exp = load_name_and_regime_context()
 
     df = pd.read_parquet(CACHE_PATH)
@@ -511,6 +525,14 @@ def main():
 
     df, all_factors = build_candidate_factors(df)
     latest_date = str(df["date"].max())
+    if (not manual_run) and os.path.exists(OUT_JSON_PATH):
+        try:
+            with open(OUT_JSON_PATH, "r", encoding="utf-8") as f:
+                if str(json.load(f).get("signal_date", "")).strip() >= latest_date:
+                    print(f"⏭️ 最新交易日 ({latest_date}) M1 v2.0 已推播過，安全靜音結束。")
+                    return
+        except Exception:
+            pass
 
     retrained = should_retrain(latest_date)
     if retrained:

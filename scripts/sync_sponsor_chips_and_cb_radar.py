@@ -376,7 +376,7 @@ def format_cb_cbas_telegram_message(latest_d, total_scanned_cbs, tier_a, tier_b)
     a_codes = {g["lead"]["code"] for g in a_groups}
     b_groups = _group_cb_records_by_stock(tier_b, exclude_codes=a_codes)
 
-    header = f"💎 <b>【22:40 波段多方挖寶｜CB/CBAS 可轉債大戶鎖倉雷達】</b>（{latest_d}）"
+    header = f"💎 <b>【晚間波段挖寶｜CB/CBAS 可轉債大戶鎖倉雷達】</b>（{latest_d}）"
 
     if a_groups:
         top_a_labels = []
@@ -518,6 +518,15 @@ def run_full_market_cb_cbas_radar(info_df, today_str):
     all_cb_df = pd.concat(cb_rows, ignore_index=True)
     cal_dates = sorted(all_cb_df["date"].unique().tolist())
     latest_d = cal_dates[-1]
+    manual_run = (os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch") or ("--force" in sys.argv)
+    if (not manual_run) and os.path.exists(OUT_RADAR_JSON):
+        try:
+            with open(OUT_RADAR_JSON, "r", encoding="utf-8") as f:
+                if str(json.load(f).get("signal_date", "")).strip() >= latest_d:
+                    print(f"⏭️ 可轉債最新交易日 ({latest_d}) 雷達已推播過，自動靜音跳過。")
+                    return
+        except Exception:
+            pass
     prev_20_dates = set(cal_dates[-21:-1]) if len(cal_dates) >= 6 else set(cal_dates[:-1])
 
     today_cbs = all_cb_df[(all_cb_df["date"] == latest_d) & (all_cb_df["cb_close"] >= 98.0) & (all_cb_df["cb_close"] <= 138.0)].copy()
@@ -689,8 +698,25 @@ def main():
     now_tw = datetime.utcnow() + timedelta(hours=8)
     today_str = now_tw.strftime("%Y-%m-%d")
     start_5y = (now_tw - timedelta(days=1860)).strftime("%Y-%m-%d")
+    manual_run = (os.environ.get("GITHUB_EVENT_NAME", "") == "workflow_dispatch") or ("--force" in sys.argv)
+
     if not FINMIND_TOKEN:
         print("⚠️ 警告：未偵測到 FINMIND_TOKEN，Sponsor 專屬資料表可能受限！")
+
+    # 休市日秒級早退鎖：先探測 2330 最新收盤交易日，若未推進則免重掃 400+ 檔可轉債與重複推播
+    if (not manual_run) and os.path.exists(OUT_RADAR_JSON):
+        try:
+            with open(OUT_RADAR_JSON, "r", encoding="utf-8") as f:
+                prev_cb_d = str(json.load(f).get("signal_date", "")).strip()
+            probe_start = (now_tw - timedelta(days=14)).strftime("%Y-%m-%d")
+            st_p, df_p = finmind_query("TaiwanStockPrice", "2330", probe_start, today_str)
+            if st_p == 200 and (not df_p.empty) and "date" in df_p.columns:
+                latest_mkt_d = str(df_p["date"].astype(str).str.slice(0, 10).max())
+                if prev_cb_d and latest_mkt_d and (latest_mkt_d <= prev_cb_d):
+                    print(f"⏭️ 台股今日休市或最新交易日 ({latest_mkt_d}) CB/CBAS 雷達已推播過，自動靜音跳過。")
+                    return
+        except Exception as e:
+            print(f"⚠️ CB 休市探測略過：{e}")
 
     info_df = sync_m1_universe_sponsor_caches(start_5y, today_str)
     run_full_market_cb_cbas_radar(info_df, today_str)
