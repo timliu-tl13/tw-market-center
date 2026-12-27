@@ -2,9 +2,19 @@ name: Wednesday TX & Weekly Options Settlement ML Lab
 
 on:
   workflow_dispatch:
+    inputs:
+      run_mode:
+        description: "執行模式：backtest (5年四時點盲測) 或 live (即時推播預估結算價)"
+        required: false
+        default: "backtest"
+  schedule:
+    # 週二晚間 22:35 台灣時間 (UTC 14:35) 推播明日週三初始預估結算價與近端雙牆
+    - cron: "35 14 * * 2"
+    # 週三盤中 10:00 與 11:00 台灣時間 (UTC 02:00, 03:00) 動態重算預估結算價與修正幅度
+    - cron: "0 2,3 * * 3"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   run_wed_settlement_ml:
@@ -28,31 +38,50 @@ jobs:
             data/txo_daily_raw_5y.parquet
             data/txo_features_5y.parquet
             data/txo_wed_chain_cache.parquet
-            data/weight_breadth_5y.parquet
-          key: wed-txo-settlement-ml-${{ github.run_id }}
+            data/wed_settlement_live_state.json
+          key: wed-txo-settlement-ml-v2-${{ github.run_id }}
           restore-keys: |
+            wed-txo-settlement-ml-v2-
             wed-txo-settlement-ml-
             intraday-i7-audit-
             sponsor-chips-m1v2-
-            alpha-lab-
 
       - name: Install Python dependencies
         run: |
           pip install --quiet numpy pandas pyarrow scipy requests scikit-learn lightgbm
 
-      - name: Run Wednesday TX & Weekly TXO Settlement ML Walk-Forward Audit
+      - name: Run Wednesday Progressive Settlement Estimator (Backtest or Live)
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.run_mode }}
         run: |
-          python -u scripts/run_wednesday_settlement_ml.py
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$INPUT_MODE" = "live" ]; then
+            python -u scripts/run_wednesday_settlement_ml.py --mode live
+          else
+            python -u scripts/run_wednesday_settlement_ml.py --mode backtest
+          fi
 
-      - name: Upload Wednesday ML Report JSON Artifact
+      - name: Save Tuesday/Wednesday live state safely
+        if: github.event_name == 'schedule' || inputs.run_mode == 'live'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f data/wed_settlement_live_state.json ]; then
+            git add -f data/wed_settlement_live_state.json 2>/dev/null || true
+            if ! git diff --staged --quiet; then
+              git commit -m "chore: update Wednesday settlement progressive live state"
+              git pull --rebase --autostash origin main && git push origin main || true
+            fi
+          fi
+
+      - name: Upload Wednesday ML v2 Report JSON Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wednesday-settlement-ml-report
-          path: data/wednesday_settlement_ml_report.json
+          name: wednesday-settlement-ml-v2-report
+          path: data/wednesday_settlement_ml_v2_report.json
           if-no-files-found: ignore
