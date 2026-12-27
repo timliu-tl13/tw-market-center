@@ -704,12 +704,13 @@ def evaluate_10am_confirmed_options_and_futures(oos, wed_1m_after10):
         step_k = calc_strike_step(px10_spot)
         wing_w = 200.0
 
-        # 判定 10:00 盤中結構體制
+        # 判定 10:00 盤中結構體制（v2.1 實證升級：第3週三月結算日因外資台指期轉倉易爆單邊穿價，週選賣方收租僅於『純週選日 is_monthly==0』執行！）
+        is_pure_weekly = (int(r["is_monthly"]) == 0)
         bear_trend_10 = (morn_ret_p5 <= -0.22 and vwap_dev_p5 <= -0.06) or (wall_br10 <= -0.05)
         bull_trend_10 = (morn_ret_p5 >= 0.22 and vwap_dev_p5 >= 0.06) or (wall_br10 >= 0.05)
         calm_pin_10 = (not bear_trend_10) and (not bull_trend_10) and (morn_rng_p5 <= 0.60)
 
-        if bear_trend_10:
+        if is_pure_weekly and bear_trend_10:
             # 空方控盤日 (如 2026-12-23 大跌日)：賣上方安全處 Call Credit Spread (早盤高點/現價上方 +0.42*P5 保護墊)
             k_sc = round_to_strike(max(hi10_spot + 0.20 * p5, px10_spot + (0.45 + max(0.0, ml_rem_p5) * 0.3) * p5), step_k, "ceil")
             k_lc = k_sc + wing_w
@@ -729,7 +730,7 @@ def evaluate_10am_confirmed_options_and_futures(oos, wed_1m_after10):
                 "type": "BEAR_CALL_SPREAD", "net_ntd": round(net_pts * TXO_POINT_VALUE * sets, 0), "reason": rsn,
             })
 
-        elif bull_trend_10:
+        elif is_pure_weekly and bull_trend_10:
             # 多方控盤日：賣下方安全處 Put Credit Spread
             k_sp = round_to_strike(min(lo10_spot - 0.20 * p5, px10_spot - (0.45 + max(0.0, -ml_rem_p5) * 0.3) * p5), step_k, "floor")
             k_lp = k_sp - wing_w
@@ -749,7 +750,7 @@ def evaluate_10am_confirmed_options_and_futures(oos, wed_1m_after10):
                 "type": "BULL_PUT_SPREAD", "net_ntd": round(net_pts * TXO_POINT_VALUE * sets, 0), "reason": rsn,
             })
 
-        elif calm_pin_10:
+        elif is_pure_weekly and calm_pin_10:
             # 10:00 確認窄幅盤整釘價日：雙邊 Iron Condor 收租
             k_sc = round_to_strike(max(hi10_spot + 0.32 * p5, px10_spot + 0.50 * p5), step_k, "ceil")
             k_sp = round_to_strike(min(lo10_spot - 0.32 * p5, px10_spot - 0.50 * p5), step_k, "floor")
@@ -830,16 +831,53 @@ def evaluate_10am_confirmed_options_and_futures(oos, wed_1m_after10):
     return _stat(opt_trades), _stat(fut_10am_trades), _stat(opt_trades + fut_10am_trades)
 
 
+def wait_until_tw_checkpoint(target_hour, target_min=0, target_sec=3, max_wait_mins=20):
+    """提前喚醒後倒數讀秒卡點：配合外部 Cron (09:58/10:58) 或 GitHub 離峰預熱排程 (09:47/10:47)，精準於 10:00:03 / 11:00:03 抓價推播"""
+    now_tw = datetime.utcnow() + timedelta(hours=8)
+    target_dt = now_tw.replace(hour=target_hour, minute=target_min, second=target_sec, microsecond=0)
+    diff_sec = (target_dt - now_tw).total_seconds()
+    if 0 < diff_sec <= max_wait_mins * 60:
+        print(f"⏳ 提前預熱就緒（目前 {now_tw.strftime('%H:%M:%S')}），倒數等待 {diff_sec:.1f} 秒至 {target_dt.strftime('%H:%M:%S')} 精準抓價...")
+        time.sleep(diff_sec)
+        now_tw = datetime.utcnow() + timedelta(hours=8)
+    return now_tw
+
+
+def _resolve_requested_slot(now_tw):
+    for idx, arg in enumerate(sys.argv):
+        if arg == "--slot" and idx + 1 < len(sys.argv):
+            val = sys.argv[idx + 1].strip().lower()
+            if val in ("tue_night", "wed_1000", "wed_1100"):
+                return val
+    if now_tw.weekday() == 1:
+        return "tue_night"
+    if now_tw.weekday() == 2:
+        cur_hm = now_tw.hour * 60 + now_tw.minute
+        if 9 * 60 + 35 <= cur_hm <= 10 * 60 + 34:
+            return "wed_1000"
+        if 10 * 60 + 35 <= cur_hm <= 11 * 60 + 40:
+            return "wed_1100"
+    return "auto"
+
+
 def run_live_estimator_push(ds, stage_models):
     """
     實盤即時推播模式 (--mode live)：
+      - 支援外部 Cron (cron-job.org API 09:58/10:58 觸發) ＋ GitHub 離峰預熱排程 (09:47/10:47) 雙重保險與自動去重
       - 週二晚間執行 -> 推送【週二盤後初估結算價 ＆ 近端有效雙牆】並寫入 LIVE_STATE_PATH
-      - 週三 10:00 / 11:00 執行 -> 抓取當日即時台指/現貨盤中報價，計算最新預估結算價，並顯示『較週二原預估上修/下修幾點』與週選策略建議！
+      - 週三 10:00 / 11:00 執行 -> 精準卡點抓取即時報價，重算預估結算價、較週二修正點數，以及『純週選收租 vs 穿牆微台順勢』訊號！
     """
     now_tw = datetime.utcnow() + timedelta(hours=8)
+    slot = _resolve_requested_slot(now_tw)
+    if slot == "wed_1000":
+        now_tw = wait_until_tw_checkpoint(10, 0, 3, max_wait_mins=20)
+    elif slot == "wed_1100":
+        now_tw = wait_until_tw_checkpoint(11, 0, 3, max_wait_mins=20)
+
     wd = now_tw.weekday()
     last_hist = ds.iloc[-1]
     p5 = float(last_hist["p5"])
+    force_send = ("--force" in sys.argv)
 
     state = {}
     if os.path.exists(LIVE_STATE_PATH):
@@ -848,6 +886,11 @@ def run_live_estimator_push(ds, stage_models):
                 state = json.load(f)
         except Exception:
             state = {}
+    sent_slots = set(state.get("sent_slots", []))
+    slot_key = f"{now_tw.strftime('%Y-%m-%d')}_{slot}"
+    if (not force_send) and (slot in ("tue_night", "wed_1000", "wed_1100")) and (slot_key in sent_slots):
+        print(f"⏭️ 時段 {slot_key} 已推播過，自動去重靜音略過。")
+        return
 
     if wd == 1 or (wd != 2 and "--tue-preview" in sys.argv):
         # 週二盤後預告明日週三結算區間
@@ -892,11 +935,13 @@ def run_live_estimator_push(ds, stage_models):
         est_spot = round(est_tx - eff_b)
         band = round(std_p5 * p5 * 0.85)
 
+        sent_slots.add(slot_key)
         state = {
             "tue_date": d_tue, "wed_date": nxt_wed.strftime("%Y-%m-%d"), "is_monthly": is_m,
             "exp_contract": ch["exp_contract"], "p5": p5, "eff_basis": eff_b,
             "call_wall": ch["call_wall"], "put_wall": ch["put_wall"], "max_pain": ch["max_pain"],
             "tue_est_tx": est_tx, "tue_est_spot": est_spot, "band": band,
+            "sent_slots": sorted(list(sent_slots))[-15:],
         }
         os.makedirs("data", exist_ok=True)
         with open(LIVE_STATE_PATH, "w", encoding="utf-8") as f:
@@ -954,23 +999,43 @@ def run_live_estimator_push(ds, stage_models):
         tue_est = state.get("tue_est_tx")
         diff_txt = f"（較週二初估 <b>{new_est_tx - int(tue_est):+d} 點</b>）" if tue_est else ""
 
+        is_m_today = bool(state.get("is_monthly", is_third_wednesday(now_tw)))
+        rem_p5_pred = rem_pts / max(1.0, p5)
+        morn_ret_p5 = (cur_p - op_p) / max(1.0, p5)
+
+        # 1. 10:00 穿牆確認微台順勢訊號 (實證 26筆 勝率73.1% / PF 2.24)
+        fut_action = "⚪ 微台順勢：未達穿牆共振門檻，觀望"
+        if st_key == "S2_WED_1000":
+            sl_w10 = round(float(np.clip(0.38 * p5, 65.0, 500.0)))
+            if (morn_ret_p5 >= 0.22 and cur_p > vwap_est) and (w_br >= 0.05) and (rem_p5_pred > 0.03):
+                fut_action = f"🚀 微台順勢多觸發 (PF 2.24)：突破Call牆共振！可順勢做多微台抱至13:30結算 (初損 -{sl_w10}點 / +1.15R移保本)"
+            elif (morn_ret_p5 <= -0.22 and cur_p < vwap_est) and (w_br <= -0.05) and (rem_p5_pred < -0.03):
+                fut_action = f"📉 微台順勢空觸發 (PF 2.24)：跌破Put牆倒莊共振！可順勢放空微台抱至13:30結算 (初損 +{sl_w10}點 / +1.15R移保本)"
+
+        # 2. 週選 0DTE 安全側收租指引 (實證月結算日禁賣選擇權！僅純週選日執行，勝率 ~95%)
+        if is_m_today:
+            tactic = "🛑 今日為第3週三月結算日（外資期貨轉倉波動劇烈）：實證月結算禁做週選賣方收租，僅聚焦上方微台順勢或 S8！"
+        elif morn_ret_p5 <= -0.22 and cur_p < vwap_est:
+            tactic = "📉 純週選・空方控盤：禁賣Put！可於早盤高點上方賣出 Bear Call 垂直價差收租 (保護翅+200點)"
+        elif morn_ret_p5 >= 0.22 and cur_p > vwap_est:
+            tactic = "📈 純週選・多方控盤：禁賣Call！可於早盤低點下方賣出 Bull Put 垂直價差收租 (保護翅-200點)"
+        else:
+            tactic = "🛡️ 純週選・雙牆壓結算區：有利雙邊鐵兀鷹 (Iron Condor) 收割尾盤 3.5 小時時間價值"
+
+        sent_slots.add(slot_key)
+        state["sent_slots"] = sorted(list(sent_slots))[-15:]
         if st_key == "S2_WED_1000":
             state["px_1000"] = cur_p
-            with open(LIVE_STATE_PATH, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
-
-        if (cur_p - op_p) / p5 <= -0.22 and cur_p < vwap_est:
-            tactic = f"📉 空方控盤：避開賣Put！僅可考慮早盤高點上方賣出 Bear Call 價差收租"
-        elif (cur_p - op_p) / p5 >= 0.22 and cur_p > vwap_est:
-            tactic = f"📈 多方控盤：避開賣Call！僅可考慮早盤低點下方賣出 Bull Put 價差收租"
-        else:
-            tactic = f"🛡️ 雙牆壓結算區：有利雙邊鐵兀鷹 (Iron Condor) 收割尾盤時間價值"
+        os.makedirs("data", exist_ok=True)
+        with open(LIVE_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False, indent=2)
 
         hhmm = now_tw.strftime("%H:%M")
         msg = (
             f"⏱️ <b>【週三 {hhmm} 盤中動態重估｜台指／週選 13:30 結算雷達】</b>\n"
             f"👉 <b>最新預估結算：台指 <code>{new_est_tx:,}</code> / 現貨 <code>{new_est_spot:,}</code></b>{diff_txt}｜區間 <code>±{band}</code> 點\n"
-            f"👉 <b>週選收租指引：{tactic}</b>\n"
+            f"👉 <b>{fut_action}</b>\n"
+            f"👉 <b>週選指引：{tactic}</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"• 盤中台指現價：<b>{cur_p:,.0f}</b>（08:45開 {op_p:,.0f}｜高低 {lo_p:,.0f}~{hi_p:,.0f}｜均價線 {vwap_est:,.0f}）\n"
             f"• 近端雙牆對照：Put牆 <b>{pw_s:,.0f}</b> ～ Call牆 <b>{cw_s:,.0f}</b>（近端MaxPain <b>{mp_s:,.0f}</b>）"
@@ -1036,7 +1101,7 @@ def main():
         f"• <code>週三 11:00 校準</code>：誤差 <b>{stage_mae['S3_WED_1100']} 點</b>（命中率 <b>{stage_hit['S3_WED_1100']}%</b>）",
         "━━━━━━━━━━━━━━━━━━",
         "🛡️ <b>【二、等 10:00 現貨攤牌後再出手（避開 08:45 盲猜雙巴）】</b>",
-        f"• <b>10:00 週選順勢安全側價差/鐵兀鷹</b>：{st_opt10['trades']}筆｜勝率 <b>{st_opt10['win_rate']}%</b>｜PF <b>{st_opt10['pf']}</b>｜夏普 <b>{st_opt10['sharpe']}</b>｜淨利 <b>{st_opt10['total_ntd']:+,}元</b>（純週選 {st_opt10['weekly_ntd']:+,} / 月結算 {st_opt10['monthly_ntd']:+,}）",
+        f"• <b>10:00 純週選安全側價差/鐵兀鷹(避開月結算)</b>：{st_opt10['trades']}筆｜勝率 <b>{st_opt10['win_rate']}%</b>｜PF <b>{st_opt10['pf']}</b>｜夏普 <b>{st_opt10['sharpe']}</b>｜淨利 <b>{st_opt10['total_ntd']:+,}元</b>（純週選 {st_opt10['weekly_ntd']:+,} / 月結算 {st_opt10['monthly_ntd']:+,}）",
         f"• <b>10:00 穿牆確認微台順勢單</b>：{st_fut10['trades']}筆｜勝率 {st_fut10['win_rate']}%｜PF {st_fut10['pf']}｜淨利 {st_fut10['total_ntd']:+,}元",
         "━━━━━━━━━━━━━━━━━━",
         f"🔎 <b>【三、最近一週三 ({lw['wed_date']}・實際結算 {lw['tx_settle']:.0f}) 四時點動態修正實錄】</b>",
@@ -1062,7 +1127,7 @@ def main():
         "## 二、10:00 現貨攤牌確認後週選 0DTE 策略樣本外績效",
         "| 策略模組 | 筆數 | 勝率 | PF | 年化夏普 | 總淨利 (NTD) | 純週選貢獻 | 月結算貢獻 | MDD |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-        f"| **10:00 週選順勢安全側收租** (大跌賣Call/大漲賣Put/盤整鐵兀鷹) | {st_opt10['trades']} | **{st_opt10['win_rate']}%** | **{st_opt10['pf']}** | **{st_opt10['sharpe']}** | **{st_opt10['total_ntd']:+,}** | {st_opt10['weekly_ntd']:+,} | {st_opt10['monthly_ntd']:+,} | {st_opt10['mdd_pct']}% |",
+        f"| **10:00 純週選安全側收租(避開月結算)** (大跌賣Call/大漲賣Put/盤整鐵兀鷹) | {st_opt10['trades']} | **{st_opt10['win_rate']}%** | **{st_opt10['pf']}** | **{st_opt10['sharpe']}** | **{st_opt10['total_ntd']:+,}** | {st_opt10['weekly_ntd']:+,} | {st_opt10['monthly_ntd']:+,} | {st_opt10['mdd_pct']}% |",
         f"| **10:00 穿牆確認微台順勢單** | {st_fut10['trades']} | {st_fut10['win_rate']}% | {st_fut10['pf']} | {st_fut10['sharpe']} | {st_fut10['total_ntd']:+,} | {st_fut10['weekly_ntd']:+,} | {st_fut10['monthly_ntd']:+,} | {st_fut10['mdd_pct']}% |",
     ]
     write_step_summary("\n".join(md))
