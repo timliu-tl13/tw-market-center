@@ -4,15 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       run_mode:
-        description: "執行模式：live (即時推播預估結算價) 或 backtest (5年四時點盲測)"
+        description: "執行模式：backtest (5年買方爆發力&防買貴盲測) 或 live (即時推播預估結算價&最佳選擇權)"
         required: false
-        default: "live"
+        default: "backtest"
       target_slot:
-        description: "指定時段：auto / tue_night / wed_1000 / wed_1100"
+        description: "live模式指定時段：auto / tue_night / wed_1000 / wed_1100"
         required: false
         default: "auto"
   schedule:
-    # 週二晚間 22:35 台灣時間 (UTC 14:35) 推播明日週三初始預估結算價與近端雙牆
+    # 週二晚間 22:35 台灣時間 (UTC 14:35) 推播明日週三初始預估結算價與穿牆買方預備履約價
     - cron: "35 14 * * 2"
     # 週三早盤離峰提前 13 分鐘預熱：09:47 與 10:47 台灣時間 (UTC 01:47, 02:47)，啟動後由 Python 倒數卡點於 10:00:03 / 11:00:03 精準推播
     - cron: "47 1,2 * * 3"
@@ -43,8 +43,9 @@ jobs:
             data/txo_features_5y.parquet
             data/txo_wed_chain_cache.parquet
             data/wed_settlement_live_state.json
-          key: wed-txo-settlement-ml-v21-${{ github.run_id }}
+          key: wed-txo-settlement-ml-v3-${{ github.run_id }}
           restore-keys: |
+            wed-txo-settlement-ml-v3-
             wed-txo-settlement-ml-v21-
             wed-txo-settlement-ml-v2-
             wed-txo-settlement-ml-
@@ -55,7 +56,7 @@ jobs:
         run: |
           pip install --quiet numpy pandas pyarrow scipy requests scikit-learn lightgbm
 
-      - name: Run Wednesday Progressive Settlement Estimator (Live or Backtest)
+      - name: Run Wednesday Progressive Settlement & Option Buyer/Seller Engine
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
@@ -88,10 +89,10 @@ jobs:
             fi
           fi
 
-      - name: Upload Wednesday ML v2 Report JSON Artifact
+      - name: Upload Wednesday ML v3 Report JSON Artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wednesday-settlement-ml-v2-report
-          path: data/wednesday_settlement_ml_v2_report.json
+          name: wednesday-settlement-ml-v3-report
+          path: data/wednesday_settlement_ml_v3_report.json
           if-no-files-found: ignore
