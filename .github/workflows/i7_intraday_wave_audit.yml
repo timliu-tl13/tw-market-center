@@ -1,0 +1,57 @@
+name: I7 Uncapped Intraday Wave 5-Gate & Monte Carlo Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run_i7_audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore Intraday & 5Y Market Parquets Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/tx_1m_5y.parquet
+            data/intraday_breadth_features.parquet
+            data/weight_breadth_5y.parquet
+            data/kbar5m
+            data/stock_5m
+          key: intraday-i7-audit-${{ github.run_id }}
+          restore-keys: |
+            alpha-lab-
+            sponsor-chips-m1v2-
+            full-market-5y-rev-radar-
+
+      - name: Install Python dependencies
+        run: |
+          pip install --quiet numpy pandas pyarrow scipy requests
+
+      - name: Run I7 Uncapped Intraday Wave Multi-Entry & 5-Gate Audit
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          python -u scripts/run_i7_intraday_wave_audit.py
+
+      - name: Upload I7 Audit JSON Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: i7-intraday-wave-audit-report
+          path: data/i7_intraday_wave_audit.json
+          if-no-files-found: ignore
