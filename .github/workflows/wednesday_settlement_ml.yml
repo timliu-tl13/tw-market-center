@@ -1,0 +1,58 @@
+name: Wednesday TX & Weekly Options Settlement ML Lab
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run_wed_settlement_ml:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore TX 1m & TXO Options Chain Parquets Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/tx_1m_5y.parquet
+            data/txo_daily_raw_5y.parquet
+            data/txo_features_5y.parquet
+            data/txo_wed_chain_cache.parquet
+            data/weight_breadth_5y.parquet
+          key: wed-txo-settlement-ml-${{ github.run_id }}
+          restore-keys: |
+            wed-txo-settlement-ml-
+            intraday-i7-audit-
+            sponsor-chips-m1v2-
+            alpha-lab-
+
+      - name: Install Python dependencies
+        run: |
+          pip install --quiet numpy pandas pyarrow scipy requests scikit-learn lightgbm
+
+      - name: Run Wednesday TX & Weekly TXO Settlement ML Walk-Forward Audit
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          python -u scripts/run_wednesday_settlement_ml.py
+
+      - name: Upload Wednesday ML Report JSON Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wednesday-settlement-ml-report
+          path: data/wednesday_settlement_ml_report.json
+          if-no-files-found: ignore
