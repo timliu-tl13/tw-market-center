@@ -8,8 +8,8 @@ on:
         required: false
         default: "false"
   schedule:
-    # 台灣時間 22:48 執行 (UTC 14:48)，接在 22:17 Alpha Lab 更新完 stock_5y_cache 之後
-    - cron: "48 14 * * 1-5"
+    # 台灣時間 23:05 執行 (UTC 15:05)，錯開 22:17~22:45 API 尖峰並確保 stock_5y_cache 已更新
+    - cron: "05 15 * * 1-5"
 
 permissions:
   contents: write
@@ -17,6 +17,8 @@ permissions:
 jobs:
   run_t20_daily:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -26,8 +28,23 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Cache 5Y Sponsor Chip Parquets & LightGBM Models
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/chip_margin_5y.parquet
+            data/chip_tdcc_5y.parquet
+            data/chip_cb_5y.parquet
+            data/chip_cbas_5y.parquet
+            data/stock_t20_lgb_model.txt
+            data/stock_t20_lgb_reg_model.txt
+            data/stock_t20_lgb_meta.json
+          key: sponsor-chips-m1v2-${{ github.run_id }}
+          restore-keys: |
+            sponsor-chips-m1v2-
+
       - name: Install dependencies
-        run: pip install pandas numpy pyarrow scipy requests lightgbm scikit-learn
+        run: pip install --quiet pandas numpy pyarrow scipy requests lightgbm scikit-learn
 
       - name: Sync Sponsor Chips & Run Market-Wide CB/CBAS Radar
         env:
@@ -44,13 +61,30 @@ jobs:
           FORCE_RETRAIN: ${{ inputs.force_retrain == 'true' && '1' || '0' }}
         run: python -u scripts/run_t20_forward_lgb.py
 
-      - name: Commit Sponsor caches, CB radar & M1 v2.0 models
+      - name: Commit updated radar JSONs, logs & models safely
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/chip_margin_5y.parquet data/chip_tdcc_5y.parquet data/chip_cb_5y.parquet data/chip_cbas_5y.parquet public/cb_sponsor_radar.json data/t20_daily_top5_log.csv data/stock_t20_lgb_model.txt data/stock_t20_lgb_reg_model.txt data/stock_t20_lgb_meta.json public/t20_forward_latest.json 2>/dev/null || true
+          for f in \
+            public/cb_sponsor_radar.json \
+            public/t20_forward_latest.json \
+            data/t20_daily_top5_log.csv \
+            data/stock_t20_lgb_model.txt \
+            data/stock_t20_lgb_reg_model.txt \
+            data/stock_t20_lgb_meta.json \
+            data/chip_margin_5y.parquet \
+            data/chip_tdcc_5y.parquet \
+            data/chip_cb_5y.parquet \
+            data/chip_cbas_5y.parquet
+          do
+            if [ -f "$f" ]; then
+              git add "$f" 2>/dev/null || true
+            fi
+          done
           if ! git diff --staged --quiet; then
             git commit -m "chore: update Sponsor chip caches, CB radar & M1 v2.0 Top 5"
-            git pull --rebase --autostash origin main
-            git push origin main
+            for i in 1 2 3; do
+              git pull --rebase --autostash origin main && git push origin main && break
+              sleep 4
+            done
           fi
