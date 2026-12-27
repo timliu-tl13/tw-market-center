@@ -1,0 +1,59 @@
+name: Wednesday Buyer 5-Timepoints Showdown Experiment
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run_wed_5slots_exp:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore TX 1m, Intraday Breadth & TXO Chain Caches
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/tx_1m_5y.parquet
+            data/intraday_breadth_features.parquet
+            data/txo_daily_raw_5y.parquet
+            data/txo_features_5y.parquet
+            data/txo_wed_chain_cache.parquet
+          key: wed-txo-settlement-ml-v3-
+          restore-keys: |
+            wed-txo-settlement-ml-v3-
+            wed-txo-settlement-ml-v21-
+            wed-txo-settlement-ml-v2-
+            intraday-i7-audit-
+            sponsor-chips-m1v2-
+
+      - name: Install Python dependencies
+        run: |
+          pip install --quiet numpy pandas pyarrow scipy requests scikit-learn lightgbm
+
+      - name: Run Wednesday Buyer 5-Timepoints Showdown
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          python -u scripts/run_wed_buyer_5slots_experiment.py
+
+      - name: Upload Experiment JSON Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wed-buyer-5slots-experiment-report
+          path: data/wed_buyer_5slots_experiment.json
+          if-no-files-found: ignore
