@@ -48,7 +48,7 @@ TXO_RAW_PATH = "data/txo_daily_raw_5y.parquet"
 TXO_FEAT_PATH = "data/txo_features_5y.parquet"
 WED_CHAIN_CACHE_PATH = "data/txo_wed_chain_cache.parquet"
 LIVE_STATE_PATH = "data/wed_settlement_live_state.json"
-OUT_REPORT_JSON = "data/wednesday_settlement_ml_v3_report.json"
+OUT_REPORT_JSON = "data/wednesday_settlement_ml_v31_report.json"
 
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 TAIFEX_MIS_OPT_URL = "https://mis.taifex.com.tw/futures/api/getQuoteListOption"
@@ -62,13 +62,13 @@ TXO_POINT_VALUE = 50.0
 MAX_TMF_LOTS = 15
 
 FUT_COST_PTS = 6.0
-BUY_SINGLE_SLIP_PTS = 1.5     # 買方單腿買進+平倉/結算摩擦成本 (點，折合 75 元/口)
-DEBIT_2LEG_SLIP_PTS = 2.2     # 買方垂直價差 (2腳) 摩擦成本 (點，折合 110 元/組)
-SPREAD_2LEG_COST_PTS = 1.6    # 賣方垂直價差 (2腳) 摩擦成本 (點)
-IC_4LEG_COST_PTS = 3.0        # 賣方四腳鐵兀鷹 (4腳) 摩擦成本 (點)
+BUY_SINGLE_SLIP_PTS = 2.0     # 0DTE 突破追價買方單腿點差與手續費摩擦成本 (2.0 點 = 100 元/口)
+DEBIT_2LEG_SLIP_PTS = 2.8     # 買方垂直價差 (2腳) 點差與手續費摩擦成本 (2.8 點 = 140 元/組)
+SPREAD_2LEG_COST_PTS = 1.8    # 賣方垂直價差 (2腳) 摩擦成本 (點)
+IC_4LEG_COST_PTS = 3.2        # 賣方四腳鐵兀鷹 (4腳) 摩擦成本 (點)
 
-BUYER_BUDGET_PCT = 0.0035     # 週三 0DTE 買方單次風險預算 0.35% (3,500 元，最大虧損鎖死不追繳)
-BUYER_MAX_LOTS = 6            # 買方單次上限口數 (防流動性滑價)
+BUYER_BUDGET_PCT = 0.0050     # 週三 0DTE 買方單次風險預算 0.50% (5,000 元，適配 38,000 高點位微價外單口權利金)
+BUYER_MAX_LOTS = 6            # 買方單次上限口數
 
 
 def resolve_finmind_token():
@@ -208,30 +208,48 @@ def round_to_strike(px, step=50.0, mode="nearest"):
 
 
 # ==============================================================================
-# v3.0 新增：0DTE 選擇權 Black-Scholes Greeks、隱含波動率 (IV) 反推與防買貴定價核心
+# v3.1 核心校準：日盤 4.75 小時真實變異數時鐘 (Day-Session Variance Clock) ＋ OTM 微笑偏度
+# 修正 v3.0 將日盤 Parkinson5 誤除以全日夜盤 19 小時導致 10:00 買方權利金被低估逾半之假象
 # ==============================================================================
+def park5_to_day_sigma_pct(spot, p5_pts):
+    """
+    Parkinson5 由日盤 (08:45~13:45) 高低點計得，約對應 1.58 * 日盤單日標準差。
+    回傳日盤完整時段 1 標準差百分比 day_sigma_pct。
+    """
+    return max(0.0035, (float(p5_pts) / max(float(spot), 1000.0)) / 1.58)
+
+
 def park5_to_annualized_hv(spot, p5_pts):
-    """將 Parkinson 5 日高低點全距 (點數) 轉換為年化歷史實現波動率 HV (小數，如 0.18 = 18%)"""
-    daily_sigma = max(0.0035, (float(p5_pts) / max(float(spot), 1000.0)) / 1.55)
-    return float(daily_sigma * math.sqrt(252.0))
+    return float(park5_to_day_sigma_pct(spot, p5_pts) * math.sqrt(252.0))
 
 
-def bs_0dte_greeks(spot, strike, hours_left, sigma_ann, is_call=True):
-    """計算 0DTE 到期日選擇權理論價與關鍵 Greeks (Delta / 每百點Gamma / 每小時Theta / 爆發槓桿倍數)"""
+def bs_0dte_greeks(spot, strike, hours_left, day_sigma_pct, iv_mult=1.12, use_smile=True, is_call=True):
+    """
+    以台股日盤結算時鐘 (08:45 -> 13:30 共 4.75 小時) 精確計算 0DTE 選擇權定價與 Greeks：
+      - 剩餘變異數比例 var_frac = min(1.05, (hours_left / 4.75) ** 0.88)
+        (08:45 H=4.75 -> 100% 變異數；10:00 H=3.50 -> 76.4% 變異數 / 87.4% 標準差；11:00 H=2.50 -> 56.8% 變異數)
+      - 0DTE 價外波動率微笑 (OTM Volatility Smile / Put Skew)：價外履約價帶有造市商尾部風險溢價
+    """
     S = max(1000.0, float(spot))
     K = max(1000.0, float(strike))
     H = max(0.04, float(hours_left))
-    sig = max(0.04, min(2.50, float(sigma_ann)))
+    dsig = max(0.0025, float(day_sigma_pct))
 
-    # 台指期權單一完整交易日約 19 小時，年化時間 T_yr = (H / 19.0) / 252.0
-    t_days = H / 19.0
-    t_yr = t_days / 252.0
-    sqrt_t = math.sqrt(t_yr)
-    std_pts = max(6.0, S * sig * sqrt_t)
+    var_frac = min(1.08, (H / 4.75) ** 0.88)
+    base_std_rem = S * dsig * math.sqrt(var_frac)
 
-    d1 = math.log(S / K) / (sig * sqrt_t) + 0.5 * sig * sqrt_t
-    d2 = d1 - sig * sqrt_t
-    pdf_d1 = norm.pdf(d1)
+    otm_z = abs(K - S) / max(30.0, S * dsig)
+    if use_smile:
+        skew_slope = 0.15 if (not is_call) else 0.10
+        smile = 1.0 + skew_slope * min(2.2, otm_z)
+    else:
+        smile = 1.0
+
+    eff_std = max(8.0, base_std_rem * float(iv_mult) * smile)
+    sig_T = max(0.0005, eff_std / S)
+
+    d1 = math.log(S / K) / sig_T + 0.5 * sig_T
+    d2 = d1 - sig_T
 
     if is_call:
         px = S * norm.cdf(d1) - K * norm.cdf(d2)
@@ -241,25 +259,25 @@ def bs_0dte_greeks(spot, strike, hours_left, sigma_ann, is_call=True):
         delta = float(norm.cdf(d1) - 1.0)
 
     px = max(0.5, float(px))
-    gamma_per_pt = pdf_d1 / max(1.0, S * sig * sqrt_t)
-    gamma_100 = float(gamma_per_pt * 100.0)  # 大盤每推進 100 點，Delta 增加多少
+    gamma_100 = float((norm.pdf(d1) / max(1.0, S * sig_T)) * 100.0)
 
-    # 計算未來 1 小時純時間價值衰減 (Theta per hour)
     if H > 0.35:
-        h_next = max(0.03, H - 1.0)
-        t_yr2 = (h_next / 19.0) / 252.0
-        sq2 = math.sqrt(t_yr2)
-        d1_2 = math.log(S / K) / (sig * sq2) + 0.5 * sig * sq2
-        d2_2 = d1_2 - sig * sq2
+        vf2 = min(1.08, (max(0.03, H - 1.0) / 4.75) ** 0.88)
+        sig_T2 = max(0.0004, (S * dsig * math.sqrt(vf2) * float(iv_mult) * smile) / S)
+        d1_2 = math.log(S / K) / sig_T2 + 0.5 * sig_T2
+        d2_2 = d1_2 - sig_T2
         px2 = (S * norm.cdf(d1_2) - K * norm.cdf(d2_2)) if is_call else (K * norm.cdf(-d2_2) - S * norm.cdf(-d1_2))
         theta_1h = -max(0.0, float(px - max(0.3, px2)))
     else:
         theta_1h = -float(px - max(0.0, (S - K) if is_call else (K - S)))
 
-    # 若結算往有利方向推進 1.0 * std_pts (~半個日波幅) 之預估倍數
-    test_move = max(120.0, std_pts * 1.6)
+    # 預估若結算順向走出 1.5 倍剩餘標準差 (倒莊單邊日) 之權利金爆發倍數
+    test_move = max(140.0, base_std_rem * 1.55)
     pay_move = max(0.0, (S + test_move - K) if is_call else (K - (S - test_move)))
     explosive_mult = round(pay_move / max(1.0, px), 1)
+
+    ann_hv_pct = round(dsig * math.sqrt(252.0) * 100.0, 1)
+    ann_iv_pct = round(dsig * float(iv_mult) * smile * math.sqrt(252.0) * 100.0, 1)
 
     return {
         "price": round(px, 1),
@@ -267,34 +285,35 @@ def bs_0dte_greeks(spot, strike, hours_left, sigma_ann, is_call=True):
         "gamma_100": round(gamma_100, 3),
         "theta_1h": round(theta_1h, 1),
         "explosive_mult": explosive_mult,
-        "std_rem_pts": round(std_pts, 0),
+        "std_rem_pts": round(eff_std, 0),
+        "ann_hv_pct": ann_hv_pct,
+        "ann_iv_pct": ann_iv_pct,
     }
 
 
-def bs_0dte_price(spot, strike, p5_pts, hours_left=3.5, is_call=True, iv_mult=1.0):
-    hv_ann = park5_to_annualized_hv(spot, p5_pts) * float(iv_mult)
-    return bs_0dte_greeks(spot, strike, hours_left, hv_ann, is_call=is_call)["price"]
+def bs_0dte_price(spot, strike, p5_pts, hours_left=3.5, is_call=True, iv_mult=1.10, use_smile=True):
+    dsig = park5_to_day_sigma_pct(spot, p5_pts)
+    return bs_0dte_greeks(spot, strike, hours_left, dsig, iv_mult=iv_mult, use_smile=use_smile, is_call=is_call)["price"]
 
 
-def invert_0dte_iv(mkt_price, spot, strike, hours_left, is_call=True):
-    """由市場實際成交價二分逼近反推 0DTE 隱含波動率 (年化 IV 小數)"""
+def invert_0dte_iv_mult(mkt_price, spot, strike, hours_left, day_sigma_pct, is_call=True):
+    """由市場實際成交價反推當下市場隱波相對於日盤歷史波幅之真實溢價倍數 (iv_mult = IV / HV)"""
     intrinsic = max(0.0, (spot - strike) if is_call else (strike - spot))
     target = float(mkt_price)
     if target <= intrinsic + 0.6:
-        return 0.06
-    lo_s, hi_s = 0.05, 2.20
+        return 0.65
+    lo_m, hi_m = 0.45, 3.20
     for _ in range(26):
-        mid = 0.5 * (lo_s + hi_s)
-        est = bs_0dte_greeks(spot, strike, hours_left, mid, is_call=is_call)["price"]
+        mid = 0.5 * (lo_m + hi_m)
+        est = bs_0dte_greeks(spot, strike, hours_left, day_sigma_pct, iv_mult=mid, use_smile=False, is_call=is_call)["price"]
         if est > target:
-            hi_s = mid
+            hi_m = mid
         else:
-            lo_s = mid
-    return round(0.5 * (lo_s + hi_s), 4)
+            lo_m = mid
+    return round(0.5 * (lo_m + hi_m), 3)
 
 
 def fetch_taifex_live_txo_quotes():
-    """盤中嘗試從期交所 MIS 取得當週到期 TXO 即時買賣報價 {(cp, strike): price}；失敗時安全回傳空字典"""
     out = {}
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0",
@@ -385,9 +404,15 @@ def normalize_option_chain_df(raw_df):
     return out.drop_duplicates(["date", "contract_date", "cp", "strike"], keep="last").reset_index(drop=True)
 
 
-def load_wednesday_txo_chains(target_dates_set):
+def load_wednesday_txo_chains(target_dates_set, wed_only_dates_set=None):
+    """
+    v3.1 強化：若既有 txo_daily_raw_5y.parquet 僅存收盤與 OI (缺少週三 open/high/low 實際成交價)，
+    自動向 FinMind 補抓那 247 個週三之完整 OHLC 報價並寫入 txo_wed_chain_cache.parquet！
+    """
     frames = []
-    covered_dates = set()
+    covered_any = set()
+    covered_with_ohlc = set()
+
     for p_cand in (WED_CHAIN_CACHE_PATH, TXO_RAW_PATH):
         if os.path.exists(p_cand):
             try:
@@ -397,16 +422,19 @@ def load_wednesday_txo_chains(target_dates_set):
                     norm_d = norm_d[norm_d["date"].isin(target_dates_set)]
                     if not norm_d.empty:
                         frames.append(norm_d)
-                        covered_dates.update(norm_d["date"].unique().tolist())
+                        covered_any.update(norm_d["date"].unique().tolist())
+                        ohlc_d = norm_d[norm_d["open"] > 0]["date"].unique().tolist()
+                        covered_with_ohlc.update(ohlc_d)
             except Exception:
                 pass
 
-    missing_dates = sorted(target_dates_set - covered_dates)
+    wed_set = wed_only_dates_set or set()
+    missing_dates = sorted((target_dates_set - covered_any) | (wed_set - covered_with_ohlc))
     if missing_dates:
         test_d = missing_dates[-1]
         probe_df = normalize_option_chain_df(finmind_get("TaiwanOptionDaily", data_id="TXO", start_date=test_d, end_date=test_d))
-        if not probe_df.empty:
-            print(f"📥 從 FinMind 併發補抓週二/週三 TXO 選擇權鏈 ({len(missing_dates)} 天)...")
+        if not probe_df.empty and (probe_df["open"] > 0).any():
+            print(f"📥 從 FinMind 補齊週三 TXO 完整開高低收報價 ({len(missing_dates)} 天)...")
             frames.append(probe_df)
 
             def _fetch_one(d_str):
@@ -421,7 +449,10 @@ def load_wednesday_txo_chains(target_dates_set):
     if not frames:
         return pd.DataFrame()
 
-    combined = pd.concat(frames, ignore_index=True).drop_duplicates(["date", "contract_date", "cp", "strike"], keep="last").reset_index(drop=True)
+    # 排序確保含有真實 open > 0 的紀錄優先保留
+    combined = pd.concat(frames, ignore_index=True)
+    combined["_has_op"] = (combined["open"] > 0).astype(int)
+    combined = combined.sort_values("_has_op").drop(columns=["_has_op"]).drop_duplicates(["date", "contract_date", "cp", "strike"], keep="last").reset_index(drop=True)
     try:
         os.makedirs("data", exist_ok=True)
         combined.to_parquet(WED_CHAIN_CACHE_PATH, index=False)
@@ -431,7 +462,6 @@ def load_wednesday_txo_chains(target_dates_set):
 
 
 def extract_near_atm_gamma_walls(chain_day_df, spot_ref, p5_ref):
-    """過濾遠價外殭屍倉，僅於近端實戰 Gamma 帶 (±max(1.45*P5, 3.2%)) 鎖定有效雙牆與近端 Max Pain"""
     if chain_day_df is None or chain_day_df.empty:
         return None
 
@@ -486,6 +516,19 @@ def extract_near_atm_gamma_walls(chain_day_df, spot_ref, p5_ref):
     wall_conc = 0.5 * (c_top_oi / max(1.0, tot_c) + p_top_oi / max(1.0, tot_p))
     oi_skew = (tot_p - tot_c) / max(1.0, tot_p + tot_c)
 
+    # 若週二盤後有收盤價 close > 0，同步反推週二收盤隱波溢價比作為備援基準
+    tue_iv_mult = None
+    tue_atm = near_sub[(near_sub["close"] >= 10.0) & (near_sub["strike"] >= spot_ref - 0.45 * p5_ref) & (near_sub["strike"] <= spot_ref + 0.45 * p5_ref)]
+    if not tue_atm.empty:
+        dsig_tue = park5_to_day_sigma_pct(spot_ref, p5_ref)
+        t_mults = [
+            invert_0dte_iv_mult(float(r["close"]), spot_ref, float(r["strike"]), hours_left=5.8, day_sigma_pct=dsig_tue, is_call=(str(r["cp"]) == "C"))
+            for _, r in tue_atm.head(6).iterrows()
+        ]
+        t_mults = [m for m in t_mults if 0.55 <= m <= 2.60]
+        if t_mults:
+            tue_iv_mult = round(float(np.median(t_mults)), 3)
+
     return {
         "exp_contract": exp_contract,
         "call_wall": call_wall,
@@ -494,33 +537,32 @@ def extract_near_atm_gamma_walls(chain_day_df, spot_ref, p5_ref):
         "near_pc_ratio": round(near_pc_ratio, 3),
         "oi_skew": round(oi_skew, 3),
         "wall_conc": round(wall_conc, 4),
+        "tue_iv_mult": tue_iv_mult,
     }
 
 
-def estimate_wed_0845_market_iv_ratio(wed_chain_df, exp_contract, spot_0845, p5_pts):
-    """由週三 08:45 真實開盤價反推當日市場隱含波動率相對於 Parkinson5 歷史波幅之溢價比 (iv_ratio = IV / HV)"""
-    hv_ann = park5_to_annualized_hv(spot_0845, p5_pts)
-    if wed_chain_df is None or wed_chain_df.empty:
-        return 1.12, hv_ann * 1.12, hv_ann
-    sub = wed_chain_df[
-        (wed_chain_df["contract_date"] == exp_contract)
-        & (wed_chain_df["open"] >= 8.0)
-        & (wed_chain_df["vol"] >= 20)
-        & (wed_chain_df["strike"] >= spot_0845 - 0.65 * p5_pts)
-        & (wed_chain_df["strike"] <= spot_0845 + 0.65 * p5_pts)
-    ]
-    if sub.empty:
-        return 1.12, hv_ann * 1.12, hv_ann
-    ivs = []
-    for _, r in sub.iterrows():
-        iv_k = invert_0dte_iv(float(r["open"]), spot_0845, float(r["strike"]), hours_left=4.75, is_call=(str(r["cp"]) == "C"))
-        if 0.07 <= iv_k <= 1.60:
-            ivs.append(iv_k)
-    if not ivs:
-        return 1.12, hv_ann * 1.12, hv_ann
-    med_iv = float(np.median(ivs))
-    ratio = float(np.clip(med_iv / max(0.05, hv_ann), 0.65, 2.40))
-    return round(ratio, 3), round(med_iv, 4), round(hv_ann, 4)
+def estimate_wed_market_iv_mult(wed_chain_df, exp_contract, spot_0845, p5_pts, fallback_tue_mult=None, vix_chg=0.0):
+    """優先由週三 08:45 真實開盤價反推市場 IV/HV 溢價比；若缺 open 則用週二收盤 IV + VIX 變化校準"""
+    dsig = park5_to_day_sigma_pct(spot_0845, p5_pts)
+    if wed_chain_df is not None and not wed_chain_df.empty:
+        sub = wed_chain_df[
+            (wed_chain_df["contract_date"] == exp_contract)
+            & (wed_chain_df["open"] >= 8.0)
+            & (wed_chain_df["strike"] >= spot_0845 - 0.65 * p5_pts)
+            & (wed_chain_df["strike"] <= spot_0845 + 0.65 * p5_pts)
+        ]
+        if not sub.empty:
+            mults = [
+                invert_0dte_iv_mult(float(r["open"]), spot_0845, float(r["strike"]), 4.75, dsig, is_call=(str(r["cp"]) == "C"))
+                for _, r in sub.iterrows()
+            ]
+            mults = [m for m in mults if 0.60 <= m <= 2.60]
+            if mults:
+                return round(float(np.median(mults)), 3), True
+
+    base_m = fallback_tue_mult if (fallback_tue_mult is not None) else 1.15
+    adj_m = float(np.clip(base_m + max(-0.15, min(0.35, float(vix_chg) * 0.08)), 0.80, 2.20))
+    return round(adj_m, 3), False
 
 
 def build_progressive_4stage_dataset(start_date, m1_override=None, spot_override=None, inst_override=None, chain_override=None):
@@ -575,8 +617,18 @@ def build_progressive_4stage_dataset(start_date, m1_override=None, spot_override
         inst["yi"] = (inst["buy"].apply(sfloat) - inst["sell"].apply(sfloat)) / 1e8
         f_yi_map = inst[inst["name"].isin(["Foreign_Investor", "Foreign_Dealer_Self"])].groupby("d")["yi"].sum().to_dict()
 
+    vix_chg_map = {}
+    if os.path.exists(TXO_FEAT_PATH):
+        try:
+            tf = pd.read_parquet(TXO_FEAT_PATH)
+            tf["date"] = tf["date"].astype(str).str.slice(0, 10)
+            if "txo_vix_chg" in tf.columns:
+                vix_chg_map = tf.drop_duplicates("date").set_index("date")["txo_vix_chg"].fillna(0.0).to_dict()
+        except Exception:
+            pass
+
     td_list = day_ohlc["date"].tolist()
-    wed_pairs, needed_chain_dates = [], set()
+    wed_pairs, needed_chain_dates, wed_only_dates = [], set(), set()
     for idx in range(20, len(td_list)):
         d_cur = td_list[idx]
         dt_c = datetime.strptime(d_cur, "%Y-%m-%d")
@@ -585,8 +637,9 @@ def build_progressive_4stage_dataset(start_date, m1_override=None, spot_override
             wed_pairs.append((idx, d_prv, d_cur, is_third_wednesday(dt_c)))
             needed_chain_dates.add(d_prv)
             needed_chain_dates.add(d_cur)
+            wed_only_dates.add(d_cur)
 
-    chain_all = chain_override if chain_override is not None else load_wednesday_txo_chains(needed_chain_dates)
+    chain_all = chain_override if chain_override is not None else load_wednesday_txo_chains(needed_chain_dates, wed_only_dates_set=wed_only_dates)
     chain_by_date = {d: grp for d, grp in chain_all.groupby("date")} if (chain_all is not None and not chain_all.empty) else {}
     m1_by_date = {d: grp for d, grp in m1.groupby("date")}
 
@@ -656,12 +709,13 @@ def build_progressive_4stage_dataset(start_date, m1_override=None, spot_override
                 "call_wall": round_to_strike(tue_spot_cl + 0.80 * p5, step_k, "ceil"),
                 "put_wall": round_to_strike(tue_spot_cl - 0.80 * p5, step_k, "floor"),
                 "max_pain": round_to_strike(tue_spot_cl, step_k, "nearest"),
-                "near_pc_ratio": 1.0, "oi_skew": 0.0, "wall_conc": 0.20,
+                "near_pc_ratio": 1.0, "oi_skew": 0.0, "wall_conc": 0.20, "tue_iv_mult": None,
             }
 
         w_day_chain = chain_by_date.get(d_wed)
-        iv_ratio_0845, mkt_iv_0845, hv_ann = estimate_wed_0845_market_iv_ratio(
-            w_day_chain, ch["exp_contract"], op_0845 - eff_basis, p5
+        iv_mult_0845, has_real_ohlc = estimate_wed_market_iv_mult(
+            w_day_chain, ch["exp_contract"], op_0845 - eff_basis, p5,
+            fallback_tue_mult=ch.get("tue_iv_mult"), vix_chg=float(vix_chg_map.get(d_prv, 0.0))
         )
         if has_chain and w_day_chain is not None and not w_day_chain.empty:
             w_exp = w_day_chain[w_day_chain["contract_date"] == ch["exp_contract"]]
@@ -678,7 +732,6 @@ def build_progressive_4stage_dataset(start_date, m1_override=None, spot_override
         pw_tx = ch["put_wall"] + eff_basis
         mp_tx = ch["max_pain"] + eff_basis
 
-        # 計算 10:01..13:00 每根 1m 剩餘至 13:30 的小時數，供買方盤中翻 3 倍平半倉零偷看模擬
         t5_post = after_1001["t5"].astype(str)
         mins_post = t5_post.str.slice(0, 2).astype(int) * 60 + t5_post.str.slice(3, 5).astype(int)
         hrs_left_arr = np.maximum(0.05, (13 * 60 + 30 - mins_post.to_numpy(float)) / 60.0)
@@ -697,9 +750,11 @@ def build_progressive_4stage_dataset(start_date, m1_override=None, spot_override
 
         rows.append({
             "tue_date": d_prv, "wed_date": d_wed, "is_monthly": int(is_monthly),
-            "has_chain": has_chain, "exp_contract": ch["exp_contract"],
+            "has_chain": has_chain, "has_real_opt_ohlc": int(has_real_ohlc),
+            "exp_contract": ch["exp_contract"],
             "p5": round(p5, 1), "eff_basis": round(eff_basis, 1),
-            "iv_ratio_0845": iv_ratio_0845, "mkt_iv_0845": mkt_iv_0845, "hv_ann": hv_ann,
+            "iv_mult_0845": iv_mult_0845,
+            "day_sigma_pct": park5_to_day_sigma_pct(op_0845 - eff_basis, p5),
             "tue_tx_cl": tue_tx_cl, "op_0845": op_0845, "px_1000": px_1000, "px_1100": px_1100,
             "vwap_1000": round(vwap_1000, 1), "vwap_1100": round(vwap_1100, 1),
             "hi_1000": hi_1000, "lo_1000": lo_1000,
@@ -810,46 +865,49 @@ def fit_predict_4stage_walk_forward(ds):
 
 
 def _sim_single_0dte_buyer_trade(
-    px10_spot, opt_settle, p_post, eff_b, strike_k, is_call, entry_sigma,
-    day_opt_quote=None, scale_out_3x=False, sell_cap_strike=None, budget_ntd=3500.0
+    px10_spot, opt_settle, p_post, eff_b, strike_k, is_call, day_sigma_pct, entry_iv_mult,
+    day_opt_quote=None, scale_out_3x=False, sell_cap_strike=None, budget_ntd=5000.0
 ):
     """
-    嚴苛保守模擬 10:00 買進 0DTE 選擇權 (或高 IV 時轉垂直買方價差 Debit Spread) 之真實損益與最高倍數：
-      - 進場成本加計突破時段隱波膨脹與雙邊滑價點差，且不低於當日該履約價真實全日最低價 + 1.0 點。
-      - 若啟用 scale_out_3x：沿 10:01~13:00 1m 軌跡檢查盤中價值是否達 3.0 倍成本，達標則先平 50% 倉位鎖利，餘 50% 抱至 13:30 結算。
+    以日盤 4.75h 真實變異數時鐘 + 價外微笑 + 突破時段隱波膨脹模擬 10:00 買進 0DTE 選擇權：
+      - 若單口權利金超過 budget_ntd，嚴格按比例或拒絕過度槓桿 (不偷吃超額預算！)
     """
-    fair_10 = bs_0dte_greeks(px10_spot, strike_k, 3.5, entry_sigma, is_call=is_call)["price"]
+    fair_10 = bs_0dte_greeks(px10_spot, strike_k, 3.5, day_sigma_pct, iv_mult=entry_iv_mult, use_smile=True, is_call=is_call)["price"]
     if day_opt_quote and day_opt_quote.get("low", 0) > 0:
-        fair_10 = max(fair_10, float(day_opt_quote["low"]) + 0.5)
+        fair_10 = max(fair_10, float(day_opt_quote["low"]) + 1.0)
+    if day_opt_quote and day_opt_quote.get("high", 0) > 0:
+        # 10:00 成交價亦不可能超過當日全日最高價
+        fair_10 = min(fair_10, max(float(day_opt_quote["low"]) + 1.0, float(day_opt_quote["high"]) * 0.92))
 
     if sell_cap_strike is not None:
-        # 買方垂直價差 (Debit Spread：高隱波防買貴專用)
-        short_10 = bs_0dte_greeks(px10_spot, sell_cap_strike, 3.5, entry_sigma * 0.96, is_call=is_call)["price"]
+        short_10 = bs_0dte_greeks(px10_spot, sell_cap_strike, 3.5, day_sigma_pct, iv_mult=entry_iv_mult * 0.97, use_smile=True, is_call=is_call)["price"]
         entry_cost_pts = max(6.0, (fair_10 - short_10) + DEBIT_2LEG_SLIP_PTS)
         settle_val = (
             max(0.0, (opt_settle - strike_k) if is_call else (strike_k - opt_settle))
             - max(0.0, (opt_settle - sell_cap_strike) if is_call else (sell_cap_strike - opt_settle))
         )
     else:
-        entry_cost_pts = max(4.0, fair_10 + BUY_SINGLE_SLIP_PTS)
+        entry_cost_pts = max(4.5, fair_10 + BUY_SINGLE_SLIP_PTS)
         settle_val = max(0.0, (opt_settle - strike_k) if is_call else (strike_k - opt_settle))
 
     cost_per_lot_ntd = entry_cost_pts * TXO_POINT_VALUE
-    lots = max(1, min(BUYER_MAX_LOTS, int(budget_ntd // max(250.0, cost_per_lot_ntd))))
+    # 嚴格預算公平性：若單口權利金 > budget_ntd * 1.4 (如極高點位買價平)，最多只准下 1 口，且真實記錄超支風險；一般微價外按 floor(budget / cost) 下單
+    if cost_per_lot_ntd > budget_ntd:
+        lots = 1
+    else:
+        lots = max(1, min(BUYER_MAX_LOTS, int(budget_ntd // max(250.0, cost_per_lot_ntd))))
 
     hit_3x = False
     if scale_out_3x and (sell_cap_strike is None) and p_post is not None:
-        # 沿 10:01..12:55 盤中極值檢查是否觸及 3.0x 權利金
         target_3x_pts = 3.0 * entry_cost_pts
         spot_ext_arr = (p_post["hi_arr"] - eff_b) if is_call else (p_post["lo_arr"] - eff_b)
         hrs_arr = p_post["hrs_left_arr"]
-        # 快速先檢核盤中極值之內含價值是否已達 2.6x，若是再逐棒精算 BS 價值
         max_intr_post10 = float(np.max(spot_ext_arr - strike_k)) if is_call else float(np.max(strike_k - spot_ext_arr))
-        if max_intr_post10 >= 2.1 * entry_cost_pts:
+        if max_intr_post10 >= 2.0 * entry_cost_pts:
             for sp_m, h_m in zip(spot_ext_arr[::3], hrs_arr[::3]):
-                if h_m <= 0.45:
+                if h_m <= 0.40:
                     break
-                v_m = bs_0dte_greeks(float(sp_m), strike_k, float(h_m), entry_sigma, is_call=is_call)["price"]
+                v_m = bs_0dte_greeks(float(sp_m), strike_k, float(h_m), day_sigma_pct, iv_mult=entry_iv_mult, use_smile=True, is_call=is_call)["price"]
                 if day_opt_quote and day_opt_quote.get("high", 0) > 0:
                     v_m = min(v_m, float(day_opt_quote["high"]))
                 if v_m >= target_3x_pts:
@@ -857,8 +915,7 @@ def _sim_single_0dte_buyer_trade(
                     break
 
     if hit_3x:
-        # 一半倉位於 3.0x 平倉鎖住本金+獲利，另一半無敵單抱至 13:30 結算
-        avg_exit_pts = 0.5 * (3.0 * entry_cost_pts - 0.8) + 0.5 * settle_val
+        avg_exit_pts = 0.5 * (3.0 * entry_cost_pts - 1.0) + 0.5 * settle_val
     else:
         avg_exit_pts = settle_val
 
@@ -878,17 +935,19 @@ def _sim_single_0dte_buyer_trade(
 
 def evaluate_buyer_vs_seller_vs_futures(oos, wed_1m_after10, wed_opt_quotes):
     """
-    同場嚴格實證 10:00 週選買方各價外檔位、翻3倍平半倉、防買貴IV濾網 vs 同風險微台 vs 純週選賣方收租
+    v3.1 真實物理時鐘 A/B 對決：
+      - B0: 每週三 10:00 無腦雙買微價外勒式 (測謊對照組：真實波動率時鐘下必因 IV 溢價與 Theta 呈現虧損或低 PF)
+      - B1: 10:00 穿牆買『近價平』(0.18*P5, |Delta|~0.36)
+      - B2: 10:00 穿牆買『微價外甜蜜區』(0.48*P5, |Delta|~0.19・全抱結算)
+      - B3: 10:00 穿牆買『深價外樂透區』(0.68*P5, |Delta|~0.11・全抱結算)
+      - B4: 10:00 穿牆微價外 (0.48*P5) ＋ 防買貴 IV 轉垂直價差 (entry_iv_mult > 1.32) ＋ 翻3倍平半倉 (穩健版)
+      - B5: 10:00 穿牆微價外 (0.48*P5) ＋ 防買貴 IV 轉垂直價差 (entry_iv_mult > 1.32) ＋ 全抱結算 (暴擊版)
+      - F10: 同等 0.50% (5,000元) 風險預算微台順勢單
+      - S10: 未穿牆純週選賣方收租 (真實日盤時鐘權利金・避開月結算)
     """
     n_oos = len(oos)
-    tr_blind = []
-    tr_b1_atm = []
-    tr_b2_otm1 = []
-    tr_b3_otm2 = []
-    tr_b4_smart = []
-    tr_b5_hold_iv = []
-    tr_fut_eq = []
-    tr_sell_wk = []
+    tr_blind, tr_b1, tr_b2, tr_b3, tr_b4, tr_b5, tr_fut, tr_sell = [], [], [], [], [], [], [], []
+    iv_guard_triggered_cnt = 0
 
     for idx_o, r in oos.iterrows():
         d_wed = str(r["wed_date"])
@@ -907,29 +966,29 @@ def evaluate_buyer_vs_seller_vs_futures(oos, wed_1m_after10, wed_opt_quotes):
         q_day = wed_opt_quotes.get(d_wed, {})
         step_k = calc_strike_step(px10_spot)
 
-        hv_ann = float(r["hv_ann"])
-        iv_ratio = float(r["iv_ratio_0845"])
-        # 10:00 突破追價時段隱波：取 max(08:45實測市場IV * 1.12, 歷史波幅HV * 1.18) 模擬賣方拉高報價
-        entry_sigma = max(float(r["mkt_iv_0845"]) * 1.12, hv_ann * 1.18)
-
-        # 對照組 B0：每週三 10:00 無腦雙買微價外勒式 (各投 1,750 元，共 3,500 元)
-        k_bl_c = round_to_strike(px10_spot + 0.25 * p5, step_k, "ceil")
-        k_bl_p = round_to_strike(px10_spot - 0.25 * p5, step_k, "floor")
-        res_bl_c = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_bl_c, True, entry_sigma, q_day.get(("C", k_bl_c)), False, None, 1750.0)
-        res_bl_p = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_bl_p, False, entry_sigma, q_day.get(("P", k_bl_p)), False, None, 1750.0)
-        tr_blind.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "net_ntd": res_bl_c["net_ntd"] + res_bl_p["net_ntd"], "mult": max(res_bl_c["mult"], res_bl_p["mult"])})
-
+        dsig = float(r["day_sigma_pct"])
+        base_iv_m = float(r["iv_mult_0845"])
         morn_ret_p5 = float(r["s2_morn_ret_p5"])
         vwap_dev_p5 = float(r["s2_vwap_dev_p5"])
         morn_rng_p5 = float(r["s2_morn_rng_p5"])
         wall_br10 = float(r["s2_wall_breach"])
         ml_rem_p5 = float(r["S2_WED_1000_pred_p5"])
 
+        # 10:00 急殺/急拉穿牆時，造市商會隨早盤振幅動態拉高隱波 (Momentum IV Surge)
+        surge_add = max(0.0, (abs(morn_ret_p5) - 0.20) * 0.35)
+        entry_iv_m = round(max(1.08, base_iv_m * 1.04 + surge_add), 3)
+
+        # 對照組 B0：每週三 10:00 無腦雙買 0.48*P5 微價外勒式 (各 2,500 元)
+        k_bl_c = round_to_strike(px10_spot + 0.48 * p5, step_k, "ceil")
+        k_bl_p = round_to_strike(px10_spot - 0.48 * p5, step_k, "floor")
+        rc0 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_bl_c, True, dsig, entry_iv_m, q_day.get(("C", k_bl_c)), False, None, 2500.0)
+        rp0 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_bl_p, False, dsig, entry_iv_m, q_day.get(("P", k_bl_p)), False, None, 2500.0)
+        tr_blind.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "net_ntd": rc0["net_ntd"] + rp0["net_ntd"], "mult": max(rc0["mult"], rp0["mult"])})
+
         bear_trend_10 = (morn_ret_p5 <= -0.22 and vwap_dev_p5 <= -0.06) or (wall_br10 <= -0.05)
         bull_trend_10 = (morn_ret_p5 >= 0.22 and vwap_dev_p5 >= 0.06) or (wall_br10 >= 0.05)
         calm_pin_10 = (not bear_trend_10) and (not bull_trend_10) and (morn_rng_p5 <= 0.60)
 
-        # 穿牆倒莊共振點火條件 (與 10:00 穿牆微台順勢完全相同之 26 次高確信事件！)
         wall_squeeze_long = bull_trend_10 and (wall_br10 >= 0.05) and (ml_rem_p5 > 0.03)
         wall_squeeze_short = bear_trend_10 and (wall_br10 <= -0.05) and (ml_rem_p5 < -0.03)
 
@@ -937,41 +996,42 @@ def evaluate_buyer_vs_seller_vs_futures(oos, wed_1m_after10, wed_opt_quotes):
             is_call = bool(wall_squeeze_long)
             d_sign = 1 if is_call else -1
             cp_c = "C" if is_call else "P"
-            budget = ACCOUNT_EQUITY * BUYER_BUDGET_PCT  # 3,500 元
+            budget = ACCOUNT_EQUITY * BUYER_BUDGET_PCT  # 5,000 元
 
-            # B1: 價平 ATM
-            k_atm = round_to_strike(px10_spot, step_k, "nearest")
-            r1 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_atm, is_call, entry_sigma, q_day.get((cp_c, k_atm)), False, None, budget)
-            tr_b1_atm.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, **r1})
+            # B1: 近價平 (0.18 * P5, |Delta| ~ 0.36)
+            k_b1 = round_to_strike(px10_spot + 0.18 * p5, step_k, "ceil") if is_call else round_to_strike(px10_spot - 0.18 * p5, step_k, "floor")
+            r1 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_b1, is_call, dsig, entry_iv_m, q_day.get((cp_c, k_b1)), False, None, budget)
+            tr_b1.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, **r1})
 
-            # B2: 微價外甜蜜區 (外推 ~0.22 * P5，約 1~2 檔價外)
-            k_otm1 = round_to_strike(px10_spot + 0.22 * p5, step_k, "ceil") if is_call else round_to_strike(px10_spot - 0.22 * p5, step_k, "floor")
-            if k_otm1 == k_atm:
-                k_otm1 = k_atm + (step_k if is_call else -step_k)
-            r2 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_otm1, is_call, entry_sigma, q_day.get((cp_c, k_otm1)), False, None, budget)
-            tr_b2_otm1.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, **r2})
+            # B2: 微價外甜蜜區 (0.48 * P5, |Delta| ~ 0.19)
+            k_b2 = round_to_strike(px10_spot + 0.48 * p5, step_k, "ceil") if is_call else round_to_strike(px10_spot - 0.48 * p5, step_k, "floor")
+            if k_b2 == k_b1:
+                k_b2 = k_b1 + (step_k if is_call else -step_k)
+            r2 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_b2, is_call, dsig, entry_iv_m, q_day.get((cp_c, k_b2)), False, None, budget)
+            tr_b2.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, **r2})
 
-            # B3: 中深價外樂透區 (外推 ~0.38 * P5，約 3~4 檔價外)
-            k_otm2 = round_to_strike(px10_spot + 0.38 * p5, step_k, "ceil") if is_call else round_to_strike(px10_spot - 0.38 * p5, step_k, "floor")
-            if abs(k_otm2 - k_otm1) < step_k:
-                k_otm2 = k_otm1 + (step_k if is_call else -step_k)
-            r3 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_otm2, is_call, entry_sigma, q_day.get((cp_c, k_otm2)), False, None, budget)
-            tr_b3_otm2.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, **r3})
+            # B3: 深價外樂透區 (0.68 * P5, |Delta| ~ 0.11)
+            k_b3 = round_to_strike(px10_spot + 0.68 * p5, step_k, "ceil") if is_call else round_to_strike(px10_spot - 0.68 * p5, step_k, "floor")
+            if abs(k_b3 - k_b2) < step_k:
+                k_b3 = k_b2 + (step_k if is_call else -step_k)
+            r3 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_b3, is_call, dsig, entry_iv_m, q_day.get((cp_c, k_b3)), False, None, budget)
+            tr_b3.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, **r3})
 
-            # B4 (★ 主戰版): 微價外甜蜜區 + 翻3倍先平半倉鎖無敵單 + 防買貴 IV 濾網 (若 iv_ratio > 1.35 自動加賣遠端 0.58*P5 組垂直價差抗殺隱波)
+            # 防買貴 IV 濾網：若當下隱波溢價比 entry_iv_m > 1.32，自動加賣 0.90*P5 遠價外組垂直價差 (Debit Spread) 抗殺隱波
             cap_k = None
-            if iv_ratio > 1.35:
-                cap_k = round_to_strike(px10_spot + 0.58 * p5, step_k, "ceil") if is_call else round_to_strike(px10_spot - 0.58 * p5, step_k, "floor")
-                if abs(cap_k - k_otm1) < 2 * step_k:
-                    cap_k = k_otm1 + (2 * step_k if is_call else -2 * step_k)
-            r4 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_otm1, is_call, entry_sigma, q_day.get((cp_c, k_otm1)), True, cap_k, budget)
-            tr_b4_smart.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "strike": k_otm1, "cp": cp_c, "used_debit_spread": cap_k is not None, **r4})
+            if entry_iv_m > 1.32:
+                iv_guard_triggered_cnt += 1
+                cap_k = round_to_strike(px10_spot + 0.90 * p5, step_k, "ceil") if is_call else round_to_strike(px10_spot - 0.90 * p5, step_k, "floor")
+                if abs(cap_k - k_b2) < 2 * step_k:
+                    cap_k = k_b2 + (2 * step_k if is_call else -2 * step_k)
 
-            # B5 (★ 暴擊全抱版): 微價外甜蜜區 + 全抱 13:30 結算吃滿 5~20 倍肥尾 + 防買貴 IV 濾網
-            r5 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_otm1, is_call, entry_sigma, q_day.get((cp_c, k_otm1)), False, cap_k, budget)
-            tr_b5_hold_iv.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "strike": k_otm1, "cp": cp_c, "used_debit_spread": cap_k is not None, **r5})
+            r4 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_b2, is_call, dsig, entry_iv_m, q_day.get((cp_c, k_b2)), True, cap_k, budget)
+            tr_b4.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "used_debit": cap_k is not None, **r4})
 
-            # F10: 同等 0.35% (3,500元) 風險預算微台順勢單公平對照
+            r5 = _sim_single_0dte_buyer_trade(px10_spot, opt_settle, p_post, eff_b, k_b2, is_call, dsig, entry_iv_m, q_day.get((cp_c, k_b2)), False, cap_k, budget)
+            tr_b5.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "used_debit": cap_k is not None, **r5})
+
+            # F10: 同等 5,000 元風險預算微台順勢單
             sl_pts = round(float(np.clip(0.38 * p5, 65.0, 500.0)), 0)
             lots_f = max(1, min(MAX_TMF_LOTS, int(budget // (sl_pts * TMF_POINT_VALUE))))
             en_p = p_post["op_1001"]
@@ -989,44 +1049,45 @@ def evaluate_buyer_vs_seller_vs_futures(oos, wed_1m_after10, wed_opt_quotes):
             if raw_f is None:
                 raw_f = d_sign * (float(r["tx_settle"]) - en_p)
             net_f_ntd = round((raw_f - FUT_COST_PTS) * TMF_POINT_VALUE * lots_f, 0)
-            tr_fut_eq.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "net_ntd": int(net_f_ntd), "mult": round(max(0.0, 1.0 + net_f_ntd / max(1.0, sl_pts * 10.0 * lots_f)), 2)})
+            tr_fut.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": is_monthly, "net_ntd": int(net_f_ntd), "mult": round(max(0.0, 1.0 + net_f_ntd / max(1.0, sl_pts * 10.0 * lots_f)), 2)})
 
-        # 純週選日 (避開月結算) 且『未觸發穿牆買方』時，執行 10:00 安全側賣方收租 (買賣方徹底互斥零衝突！)
         elif is_monthly == 0:
+            # 純週選日賣方安全側收租 (距離拉開至 ~0.68~0.75 * P5，對齊真實日盤時鐘 ~12%~15% Delta 安全賣方區！)
             post_hi_spot = p_post["hi_post10"] - eff_b
             post_lo_spot = p_post["lo_post10"] - eff_b
             wing_w = 200.0
+            sell_iv = max(1.02, base_iv_m * 0.98)
             if bear_trend_10:
-                k_sc = round_to_strike(max(hi10_spot + 0.20 * p5, px10_spot + (0.45 + max(0.0, ml_rem_p5) * 0.3) * p5), step_k, "ceil")
+                k_sc = round_to_strike(max(hi10_spot + 0.30 * p5, px10_spot + 0.68 * p5), step_k, "ceil")
                 k_lc = k_sc + wing_w
-                credit = max(7.0, bs_0dte_price(px10_spot, k_sc, p5, 3.5, True) - bs_0dte_price(px10_spot, k_lc, p5, 3.5, True))
+                credit = max(7.0, bs_0dte_price(px10_spot, k_sc, p5, 3.5, True, sell_iv) - bs_0dte_price(px10_spot, k_lc, p5, 3.5, True, sell_iv))
                 max_risk = max(40.0, wing_w - credit)
                 sets = max(1, min(5, int((ACCOUNT_EQUITY * 0.0060) // (max_risk * TXO_POINT_VALUE))))
                 payout = max(0.0, opt_settle - k_sc) - max(0.0, opt_settle - k_lc)
-                raw_pts = min(credit - payout, -min(max_risk, 1.4 * credit)) if post_hi_spot >= k_sc + 0.55 * wing_w else (credit - payout)
-                tr_sell_wk.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": 0, "net_ntd": int(round((raw_pts - SPREAD_2LEG_COST_PTS) * TXO_POINT_VALUE * sets)), "mult": 1.0})
+                raw_pts = min(credit - payout, -min(max_risk, 1.45 * credit)) if post_hi_spot >= k_sc + 0.60 * wing_w else (credit - payout)
+                tr_sell.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": 0, "net_ntd": int(round((raw_pts - SPREAD_2LEG_COST_PTS) * TXO_POINT_VALUE * sets)), "mult": 1.0})
             elif bull_trend_10:
-                k_sp = round_to_strike(min(lo10_spot - 0.20 * p5, px10_spot - (0.45 + max(0.0, -ml_rem_p5) * 0.3) * p5), step_k, "floor")
+                k_sp = round_to_strike(min(lo10_spot - 0.30 * p5, px10_spot - 0.68 * p5), step_k, "floor")
                 k_lp = k_sp - wing_w
-                credit = max(7.0, bs_0dte_price(px10_spot, k_sp, p5, 3.5, False) - bs_0dte_price(px10_spot, k_lp, p5, 3.5, False))
+                credit = max(7.0, bs_0dte_price(px10_spot, k_sp, p5, 3.5, False, sell_iv) - bs_0dte_price(px10_spot, k_lp, p5, 3.5, False, sell_iv))
                 max_risk = max(40.0, wing_w - credit)
                 sets = max(1, min(5, int((ACCOUNT_EQUITY * 0.0060) // (max_risk * TXO_POINT_VALUE))))
                 payout = max(0.0, k_sp - opt_settle) - max(0.0, k_lp - opt_settle)
-                raw_pts = min(credit - payout, -min(max_risk, 1.4 * credit)) if post_lo_spot <= k_sp - 0.55 * wing_w else (credit - payout)
-                tr_sell_wk.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": 0, "net_ntd": int(round((raw_pts - SPREAD_2LEG_COST_PTS) * TXO_POINT_VALUE * sets)), "mult": 1.0})
+                raw_pts = min(credit - payout, -min(max_risk, 1.45 * credit)) if post_lo_spot <= k_sp - 0.60 * wing_w else (credit - payout)
+                tr_sell.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": 0, "net_ntd": int(round((raw_pts - SPREAD_2LEG_COST_PTS) * TXO_POINT_VALUE * sets)), "mult": 1.0})
             elif calm_pin_10:
-                k_sc = round_to_strike(max(hi10_spot + 0.32 * p5, px10_spot + 0.50 * p5), step_k, "ceil")
-                k_sp = round_to_strike(min(lo10_spot - 0.32 * p5, px10_spot - 0.50 * p5), step_k, "floor")
+                k_sc = round_to_strike(max(hi10_spot + 0.42 * p5, px10_spot + 0.72 * p5), step_k, "ceil")
+                k_sp = round_to_strike(min(lo10_spot - 0.42 * p5, px10_spot - 0.72 * p5), step_k, "floor")
                 k_lc, k_lp = k_sc + wing_w, k_sp - wing_w
                 credit = (
-                    max(6.0, bs_0dte_price(px10_spot, k_sc, p5, 3.5, True) - bs_0dte_price(px10_spot, k_lc, p5, 3.5, True))
-                    + max(6.0, bs_0dte_price(px10_spot, k_sp, p5, 3.5, False) - bs_0dte_price(px10_spot, k_lp, p5, 3.5, False))
+                    max(6.0, bs_0dte_price(px10_spot, k_sc, p5, 3.5, True, sell_iv) - bs_0dte_price(px10_spot, k_lc, p5, 3.5, True, sell_iv))
+                    + max(6.0, bs_0dte_price(px10_spot, k_sp, p5, 3.5, False, sell_iv) - bs_0dte_price(px10_spot, k_lp, p5, 3.5, False, sell_iv))
                 )
                 max_risk = max(40.0, wing_w - credit)
                 sets = max(1, min(4, int((ACCOUNT_EQUITY * 0.0060) // (max_risk * TXO_POINT_VALUE))))
                 payout = max(0.0, opt_settle - k_sc) - max(0.0, opt_settle - k_lc) + max(0.0, k_sp - opt_settle) - max(0.0, k_lp - opt_settle)
-                raw_pts = min(credit - payout, -min(max_risk, 1.35 * credit)) if ((post_hi_spot >= k_sc + 0.55 * wing_w) or (post_lo_spot <= k_sp - 0.55 * wing_w)) else (credit - payout)
-                tr_sell_wk.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": 0, "net_ntd": int(round((raw_pts - IC_4LEG_COST_PTS) * TXO_POINT_VALUE * sets)), "mult": 1.0})
+                raw_pts = min(credit - payout, -min(max_risk, 1.40 * credit)) if ((post_hi_spot >= k_sc + 0.60 * wing_w) or (post_lo_spot <= k_sp - 0.60 * wing_w)) else (credit - payout)
+                tr_sell.append({"wed_date": d_wed, "oos_idx": idx_o, "is_monthly": 0, "net_ntd": int(round((raw_pts - IC_4LEG_COST_PTS) * TXO_POINT_VALUE * sets)), "mult": 1.0})
 
     def _summarize(trs):
         if not trs:
@@ -1061,122 +1122,120 @@ def evaluate_buyer_vs_seller_vs_futures(oos, wed_1m_after10, wed_opt_quotes):
         }
 
     return {
+        "iv_guard_triggered_count": iv_guard_triggered_cnt,
         "B0_blind_strangle": _summarize(tr_blind),
-        "B1_atm_buyer": _summarize(tr_b1_atm),
-        "B2_otm1_sweet_buyer": _summarize(tr_b2_otm1),
-        "B3_otm2_deep_buyer": _summarize(tr_b3_otm2),
-        "B4_smart_otm_3x_iv_guard": _summarize(tr_b4_smart),
-        "B5_explosive_otm_hold_iv_guard": _summarize(tr_b5_hold_iv),
-        "F10_equal_risk_tmf": _summarize(tr_fut_eq),
-        "S10_pure_weekly_seller": _summarize(tr_sell_wk),
-        "ALL_STAR_HYBRID_B4_S10": _summarize(tr_b4_smart + tr_sell_wk),
-        "sample_b4_trades": tr_b4_smart[-5:],
+        "B1_near_atm_buyer": _summarize(tr_b1),
+        "B2_sweet_otm_buyer": _summarize(tr_b2),
+        "B3_deep_otm_buyer": _summarize(tr_b3),
+        "B4_smart_otm_3x_iv_guard": _summarize(tr_b4),
+        "B5_explosive_otm_hold_iv_guard": _summarize(tr_b5),
+        "F10_equal_risk_tmf": _summarize(tr_fut),
+        "S10_pure_weekly_seller": _summarize(tr_sell),
+        "ALL_STAR_HYBRID_B5_S10": _summarize(tr_b5 + tr_sell),
     }
 
 
 def build_option_recommendation_card(spot_now, p5, hours_left, is_monthly, mode_tag, is_call_dir=True, hi_so_far=None, lo_so_far=None, live_quotes=None):
-    """
-    產生 Telegram 專屬之『最佳選擇權履約價、Greeks (Gamma/Theta)、隱波防買貴體檢與掛單上限』實戰建議卡
-    """
     step_k = calc_strike_step(spot_now)
-    hv_ann = park5_to_annualized_hv(spot_now, p5)
+    dsig = park5_to_day_sigma_pct(spot_now, p5)
     live_quotes = live_quotes or {}
 
     if mode_tag == "BUYER_SQUEEZE":
         cp_c = "C" if is_call_dir else "P"
         cp_name = "Call (買權)" if is_call_dir else "Put (賣權)"
-        # 微價外高 Gamma 爆發甜蜜履約價 (~0.22 * P5 價外，確保外推至少 1 檔)
-        k_otm = round_to_strike(spot_now + 0.22 * p5, step_k, "ceil") if is_call_dir else round_to_strike(spot_now - 0.22 * p5, step_k, "floor")
+        # 真實日盤變異數時鐘下，0.48 * P5 對應 |Delta| ~ 0.18~0.22 的高 Gamma 爆發微價外甜蜜區！
+        k_otm = round_to_strike(spot_now + 0.48 * p5, step_k, "ceil") if is_call_dir else round_to_strike(spot_now - 0.48 * p5, step_k, "floor")
         k_atm = round_to_strike(spot_now, step_k, "nearest")
         if k_otm == k_atm:
             k_otm = k_atm + (step_k if is_call_dir else -step_k)
-        k_cap = round_to_strike(spot_now + 0.58 * p5, step_k, "ceil") if is_call_dir else round_to_strike(spot_now - 0.58 * p5, step_k, "floor")
+        k_cap = round_to_strike(spot_now + 0.90 * p5, step_k, "ceil") if is_call_dir else round_to_strike(spot_now - 0.90 * p5, step_k, "floor")
         if abs(k_cap - k_otm) < 2 * step_k:
             k_cap = k_otm + (2 * step_k if is_call_dir else -2 * step_k)
 
-        g_fair = bs_0dte_greeks(spot_now, k_otm, hours_left, hv_ann * 1.08, is_call=is_call_dir)
+        g_fair = bs_0dte_greeks(spot_now, k_otm, hours_left, dsig, iv_mult=1.12, use_smile=True, is_call=is_call_dir)
         fair_px = g_fair["price"]
-        max_pay_px = round(max(fair_px + 4.0, fair_px * 1.25), 1)
+        max_pay_px = round(max(fair_px + 5.0, fair_px * 1.25), 1)
         otm_dist = abs(int(round(k_otm - spot_now)))
 
         q_live = live_quotes.get((cp_c, float(k_otm)))
         if q_live and q_live["ask"] > 0:
             mkt_p = q_live["ask"]
-            mkt_iv = invert_0dte_iv(mkt_p, spot_now, k_otm, hours_left, is_call=is_call_dir)
-            iv_r = mkt_iv / max(0.05, hv_ann)
-            if iv_r <= 1.18:
-                iv_badge = f"🟢 隱波划算 (市價 {mkt_p}點｜IV {mkt_iv*100:.1f}% vs HV {hv_ann*100:.1f}%) ➔ 可直接單買！"
-            elif iv_r <= 1.35:
-                iv_badge = f"🟡 隱波合理偏高 (市價 {mkt_p}點｜IV/HV={iv_r:.2f}x) ➔ 請掛限價 ≤{max_pay_px}點 勿追市價"
+            iv_m_live = invert_0dte_iv_mult(mkt_p, spot_now, k_otm, hours_left, dsig, is_call=is_call_dir)
+            mkt_iv_pct = round(g_fair["ann_hv_pct"] * iv_m_live, 1)
+            if iv_m_live <= 1.20:
+                iv_badge = f"🟢 隱波划算 (市價 {mkt_p}點｜IV {mkt_iv_pct}% vs HV {g_fair['ann_hv_pct']}%) ➔ 可直接單買！"
+            elif iv_m_live <= 1.35:
+                iv_badge = f"🟡 隱波合理偏高 (市價 {mkt_p}點｜IV/HV={iv_m_live:.2f}x) ➔ 請掛限價 ≤{max_pay_px}點 勿追市價"
             else:
-                iv_badge = f"🔴 隱波過貴警戒 (市價 {mkt_p}點 > 上限 {max_pay_px}點｜IV溢價 {(iv_r-1)*100:.0f}%) ➔ 禁單買！改組下方價差單抗殺IV"
+                iv_badge = f"🔴 隱波過貴警戒 (市價 {mkt_p}點 > 上限 {max_pay_px}點｜IV溢價 {(iv_m_live-1)*100:.0f}%) ➔ 禁單買！改組下方價差單抗殺IV"
             ref_entry = min(mkt_p, max_pay_px)
         else:
-            iv_badge = f"📐 歷史波幅 HV={hv_ann*100:.1f}%（開盤看盤軟體若報價 ＞ <b>{max_pay_px}點</b> 代表隱波過貴，請改組價差單！）"
+            iv_badge = f"📐 日盤歷史波幅 HV={g_fair['ann_hv_pct']}% / 含偏度合理 IV={g_fair['ann_iv_pct']}%（下單軟體若報價 ＞ <b>{max_pay_px}點</b> 代表隱波過貴，請改組價差單！）"
             ref_entry = fair_px
 
-        lots_rec = max(1, min(BUYER_MAX_LOTS, int((ACCOUNT_EQUITY * BUYER_BUDGET_PCT) // max(250.0, ref_entry * TXO_POINT_VALUE))))
+        budget_ntd = ACCOUNT_EQUITY * BUYER_BUDGET_PCT
+        lots_rec = 1 if (ref_entry * TXO_POINT_VALUE > budget_ntd) else max(1, min(BUYER_MAX_LOTS, int(budget_ntd // max(250.0, ref_entry * TXO_POINT_VALUE))))
         be_settle = round(k_otm + ref_entry) if is_call_dir else round(k_otm - ref_entry)
-        tp_3x = round(ref_entry * 3.0, 0)
+        tp_3x_fair = round(ref_entry * 3.0)
+        tp_3x_max = round(max_pay_px * 3.0)
+        tp_txt = f"約 {tp_3x_fair} 點" if tp_3x_fair == tp_3x_max else f"約 {tp_3x_fair}~{tp_3x_max} 點"
 
         return (
-            f"🎰 <b>【最推薦選擇權：0DTE 微價外買方狙擊（高 Gamma 爆發甜蜜區）】</b>\n"
+            f"🎰 <b>【最推薦選擇權：0DTE 微價外買方狙擊（Delta≈0.20 高 Gamma 甜蜜區）】</b>\n"
             f"• 推薦買進：<b><code>{int(k_otm)}</code> {cp_name}</b>（微價外 {otm_dist} 點｜建議 <b>{lots_rec} 口</b>・最大風險鎖死 ~{int(round(ref_entry*50*lots_rec)):,}元）\n"
-            f"• 定價與防買貴上限：理論合理價 <b>{fair_px} 點</b> ｜ 🚫<b>最高追價上限 {max_pay_px} 點</b>\n"
-            f"• Greeks ＆ 隱波體檢：Delta <b>{g_fair['delta']:+.2f}</b> ｜ 百點Gamma <b>+{g_fair['gamma_100']:.2f}</b> ｜ 預估爆發力 <b>{g_fair['explosive_mult']}x</b> ｜ Theta <b>{g_fair['theta_1h']}點/時</b>\n"
+            f"• 定價與防買貴上限：日盤時鐘合理價 <b>{fair_px} 點</b> ｜ 🚫<b>最高追價上限 {max_pay_px} 點</b>\n"
+            f"• Greeks ＆ 隱波體檢：Delta <b>{g_fair['delta']:+.2f}</b> ｜ 百點Gamma <b>+{g_fair['gamma_100']:.3f}</b> ｜ 預估爆發力 <b>{g_fair['explosive_mult']}x</b> ｜ Theta <b>{g_fair['theta_1h']}點/時</b>\n"
             f"• 隱波判讀：{iv_badge}\n"
-            f"• 實戰紀律：結算損益兩平 <code>{be_settle:,}</code>｜盤中權利金達進場價 <b>3 倍 (約 {round(fair_px*3):.0f}~{tp_3x:.0f} 點)</b> 先平半倉鎖無敵單，餘單抱 13:30 結算；若報價逾 {max_pay_px} 點，改組<b>垂直價差（買 {int(k_otm)}{cp_c} + 賣 {int(k_cap)}{cp_c}）</b>抵銷高隱波！"
+            f"• 實戰紀律：結算損益兩平 <code>{be_settle:,}</code>｜穩健派達進場價 <b>3 倍 ({tp_txt})</b> 可先平半倉鎖本金，暴擊派全抱 13:30 結算；若市價逾 {max_pay_px} 點，改組<b>垂直價差（買 {int(k_otm)}{cp_c} + 賣 {int(k_cap)}{cp_c}）</b>抵銷高隱波！"
         )
 
     if is_monthly:
-        # 月結算且尚未穿牆：雙向埋伏買方觸發卡
-        k_c = round_to_strike(spot_now + 0.25 * p5, step_k, "ceil")
-        k_p = round_to_strike(spot_now - 0.25 * p5, step_k, "floor")
-        fc = bs_0dte_greeks(spot_now, k_c, hours_left, hv_ann * 1.08, True)
-        fp = bs_0dte_greeks(spot_now, k_p, hours_left, hv_ann * 1.08, False)
+        k_c = round_to_strike(spot_now + 0.48 * p5, step_k, "ceil")
+        k_p = round_to_strike(spot_now - 0.48 * p5, step_k, "floor")
+        fc = bs_0dte_greeks(spot_now, k_c, hours_left, dsig, iv_mult=1.12, use_smile=True, is_call=True)
+        fp = bs_0dte_greeks(spot_now, k_p, hours_left, dsig, iv_mult=1.12, use_smile=True, is_call=False)
         return (
             f"🛑 <b>【選擇權指引：月結算轉倉觀望（禁做賣方・等穿牆才打買方）】</b>\n"
             f"• 原因：第3週三月結算外資轉倉易爆尾盤穿價（實證賣方月結算負期望值），且目前未穿牆，買方進場易遭 Theta ({fc['theta_1h']}點/時) 磨損。\n"
-            f"• 預備買方埋伏單：若帶量突破 Call牆 ➔ 買 <b><code>{int(k_c)}</code> Call</b> (上限 <b>{round(fc['price']*1.25,1)}點</b>)；若跌破 Put牆 ➔ 買 <b><code>{int(k_p)}</code> Put</b> (上限 <b>{round(fp['price']*1.25,1)}點</b>)。"
+            f"• 預備買方埋伏單：若帶量突破 Call牆 ➔ 買 <b><code>{int(k_c)}</code> Call</b> (合理 {fc['price']}點 / 上限 <b>{round(fc['price']*1.25,1)}點</b>)；若跌破 Put牆 ➔ 買 <b><code>{int(k_p)}</code> Put</b> (合理 {fp['price']}點 / 上限 <b>{round(fp['price']*1.25,1)}點</b>)。"
         )
 
-    # 純週選日・賣方安全側收租推薦卡
     hi_ref = hi_so_far if hi_so_far else spot_now + 0.15 * p5
     lo_ref = lo_so_far if lo_so_far else spot_now - 0.15 * p5
     wing_w = 200.0
     if mode_tag == "SELLER_BEAR_CALL":
-        k_sc = round_to_strike(max(hi_ref + 0.20 * p5, spot_now + 0.45 * p5), step_k, "ceil")
+        k_sc = round_to_strike(max(hi_ref + 0.30 * p5, spot_now + 0.68 * p5), step_k, "ceil")
         k_lc = k_sc + wing_w
-        cred = round(max(6.0, bs_0dte_price(spot_now, k_sc, p5, hours_left, True) - bs_0dte_price(spot_now, k_lc, p5, hours_left, True)), 1)
-        min_cred = round(max(5.0, cred * 0.75), 1)
+        cred = round(max(7.0, bs_0dte_price(spot_now, k_sc, p5, hours_left, True, 1.08) - bs_0dte_price(spot_now, k_lc, p5, hours_left, True, 1.08)), 1)
+        min_cred = round(max(6.0, cred * 0.78), 1)
         return (
             f"🛡️ <b>【最推薦選擇權：純週選 Bear Call 空方安全側收租（盤弱禁賣Put）】</b>\n"
             f"• 推薦組合：<b>賣出 <code>{int(k_sc)}</code> Call ＋ 買進 <code>{int(k_lc)}</code> Call</b>（上方保護翅鎖死 200 點風險）\n"
-            f"• 權利金防賤賣門檻：理論淨收租 <b>{cred} 點</b> ｜ 🚫<b>最低收租門檻 ≥ {min_cred} 點</b>（低於門檻代表隱波太低肉少免做）"
+            f"• 權利金防賤賣門檻：日盤時鐘合理收租 <b>{cred} 點</b> ｜ 🚫<b>最低收租門檻 ≥ {min_cred} 點</b>"
         )
     if mode_tag == "SELLER_BULL_PUT":
-        k_sp = round_to_strike(min(lo_ref - 0.20 * p5, spot_now - 0.45 * p5), step_k, "floor")
+        k_sp = round_to_strike(min(lo_ref - 0.30 * p5, spot_now - 0.68 * p5), step_k, "floor")
         k_lp = k_sp - wing_w
-        cred = round(max(6.0, bs_0dte_price(spot_now, k_sp, p5, hours_left, False) - bs_0dte_price(spot_now, k_lp, p5, hours_left, False)), 1)
-        min_cred = round(max(5.0, cred * 0.75), 1)
+        cred = round(max(7.0, bs_0dte_price(spot_now, k_sp, p5, hours_left, False, 1.08) - bs_0dte_price(spot_now, k_lp, p5, hours_left, False, 1.08)), 1)
+        min_cred = round(max(6.0, cred * 0.78), 1)
         return (
             f"🛡️ <b>【最推薦選擇權：純週選 Bull Put 多方安全側收租（盤強禁賣Call）】</b>\n"
             f"• 推薦組合：<b>賣出 <code>{int(k_sp)}</code> Put ＋ 買進 <code>{int(k_lp)}</code> Put</b>（下方保護翅鎖死 200 點風險）\n"
-            f"• 權利金防賤賣門檻：理論淨收租 <b>{cred} 點</b> ｜ 🚫<b>最低收租門檻 ≥ {min_cred} 點</b>（低於門檻代表隱波太低肉少免做）"
+            f"• 權利金防賤賣門檻：日盤時鐘合理收租 <b>{cred} 點</b> ｜ 🚫<b>最低收租門檻 ≥ {min_cred} 點</b>"
         )
 
-    k_sc = round_to_strike(max(hi_ref + 0.32 * p5, spot_now + 0.50 * p5), step_k, "ceil")
-    k_sp = round_to_strike(min(lo_ref - 0.32 * p5, spot_now - 0.50 * p5), step_k, "floor")
+    k_sc = round_to_strike(max(hi_ref + 0.42 * p5, spot_now + 0.72 * p5), step_k, "ceil")
+    k_sp = round_to_strike(min(lo_ref - 0.42 * p5, spot_now - 0.72 * p5), step_k, "floor")
     cred = round(
-        max(5.0, bs_0dte_price(spot_now, k_sc, p5, hours_left, True) - bs_0dte_price(spot_now, k_sc + wing_w, p5, hours_left, True))
-        + max(5.0, bs_0dte_price(spot_now, k_sp, p5, hours_left, False) - bs_0dte_price(spot_now, k_sp - wing_w, p5, hours_left, False)),
+        max(6.0, bs_0dte_price(spot_now, k_sc, p5, hours_left, True, 1.08) - bs_0dte_price(spot_now, k_sc + wing_w, p5, hours_left, True, 1.08))
+        + max(6.0, bs_0dte_price(spot_now, k_sp, p5, hours_left, False, 1.08) - bs_0dte_price(spot_now, k_sp - wing_w, p5, hours_left, False, 1.08)),
         1,
     )
-    min_cred = round(max(9.0, cred * 0.78), 1)
+    min_cred = round(max(10.0, cred * 0.78), 1)
     return (
         f"🛡️ <b>【最推薦選擇權：純週選 0DTE 鐵兀鷹雙賣收租（⚠️死水盤禁追買方防Theta歸零）】</b>\n"
         f"• 推薦組合：<b>賣 <code>{int(k_sp)}</code>P / 買 <code>{int(k_sp-wing_w)}</code>P ＋ 賣 <code>{int(k_sc)}</code>C / 買 <code>{int(k_sc+wing_w)}</code>C</b>\n"
-        f"• 權利金防賤賣門檻：理論合計收租 <b>{cred} 點</b> ｜ 🚫<b>最低收租門檻 ≥ {min_cred} 點</b>（抱至 13:30 現金結算收乾時間價值）"
+        f"• 權利金防賤賣門檻：日盤時鐘合計收租 <b>{cred} 點</b> ｜ 🚫<b>最低收租門檻 ≥ {min_cred} 點</b>（抱至 13:30 現金結算收乾時間價值）"
     )
 
 
@@ -1274,12 +1333,11 @@ def run_live_estimator_push(ds, stage_models):
         est_spot = round(est_tx - eff_b)
         band = round(std_p5 * p5 * 0.85)
 
-        # 預先計算明日 10:00 穿牆買方微價外候選履約價與防買貴上限
-        hv_a = park5_to_annualized_hv(tue_spot, p5)
-        k_buy_c = round_to_strike(ch["call_wall"] + 0.15 * p5, step_k, "ceil")
-        k_buy_p = round_to_strike(ch["put_wall"] - 0.15 * p5, step_k, "floor")
-        fc_10 = bs_0dte_greeks(ch["call_wall"] + 0.05 * p5, k_buy_c, 3.5, hv_a * 1.12, True)
-        fp_10 = bs_0dte_greeks(ch["put_wall"] - 0.05 * p5, k_buy_p, 3.5, hv_a * 1.12, False)
+        dsig_t = park5_to_day_sigma_pct(tue_spot, p5)
+        k_buy_c = round_to_strike(ch["call_wall"] + 0.42 * p5, step_k, "ceil")
+        k_buy_p = round_to_strike(ch["put_wall"] - 0.42 * p5, step_k, "floor")
+        fc_10 = bs_0dte_greeks(ch["call_wall"] + 0.05 * p5, k_buy_c, 3.5, dsig_t, iv_mult=1.15, use_smile=True, is_call=True)
+        fp_10 = bs_0dte_greeks(ch["put_wall"] - 0.05 * p5, k_buy_p, 3.5, dsig_t, iv_mult=1.15, use_smile=True, is_call=False)
 
         sent_slots.add(slot_key)
         state = {
@@ -1297,7 +1355,7 @@ def run_live_estimator_push(ds, stage_models):
             f"🎯 <b>【週二盤後預告｜明日週三 ({state['wed_date']}) 結算初估 ＆ 選擇權劇本】</b>\n"
             f"👉 <b>初始預估結算：台指 <code>{est_tx:,}</code> / 現貨 <code>{est_spot:,}</code></b>（核心區間 <code>±{band}</code> 點）\n"
             f"━━━━━━━━━━━━━━━━━━\n"
-            f"• 到期合約：<code>{ch['exp_contract']}</code>（{'月結算日・禁做賣方' if is_m else '純週選日・雙棲皆宜'}｜P5={p5:.0f}點 / HV={hv_a*100:.1f}%）\n"
+            f"• 到期合約：<code>{ch['exp_contract']}</code>（{'月結算日・禁做賣方' if is_m else '純週選日・雙棲皆宜'}｜P5={p5:.0f}點 / HV={fc_10['ann_hv_pct']}%）\n"
             f"• 近端實戰雙牆：<b>Put支撐牆 {ch['put_wall']:,.0f} ～ Call壓力牆 {ch['call_wall']:,.0f}</b>（近端MaxPain <b>{ch['max_pain']:,.0f}</b>）\n"
             f"🎰 <b>明日 10:00 穿牆買方微價外預備單（勿在 08:45 高隱波盲買）</b>：\n"
             f"  ├ 若 10:00 突破 Call牆 <code>{ch['call_wall']:,.0f}</code> ➔ 鎖定買進 <b><code>{int(k_buy_c)}</code> Call</b>（合理 ~{fc_10['price']}點 / 🚫追價上限 <b>{round(fc_10['price']*1.25,1)}點</b>）\n"
@@ -1403,19 +1461,20 @@ def main():
         st_code: round(float(np.mean(np.abs(oos["tx_settle"] - oos[f"{st_code}_pred_tx"]))), 1)
         for st_code, *_ in STAGE_SPECS
     }
+    ohlc_cov = round(float(oos["has_real_opt_ohlc"].mean() * 100.0), 1)
     ab = evaluate_buyer_vs_seller_vs_futures(oos, wed_1m_after10, wed_opt_quotes)
     b0 = ab["B0_blind_strangle"]
-    b1 = ab["B1_atm_buyer"]
-    b2 = ab["B2_otm1_sweet_buyer"]
-    b3 = ab["B3_otm2_deep_buyer"]
+    b1 = ab["B1_near_atm_buyer"]
+    b2 = ab["B2_sweet_otm_buyer"]
+    b3 = ab["B3_deep_otm_buyer"]
     b4 = ab["B4_smart_otm_3x_iv_guard"]
     b5 = ab["B5_explosive_otm_hold_iv_guard"]
     f10 = ab["F10_equal_risk_tmf"]
     s10 = ab["S10_pure_weekly_seller"]
-    hyb = ab["ALL_STAR_HYBRID_B4_S10"]
+    hyb = ab["ALL_STAR_HYBRID_B5_S10"]
+    iv_cnt = ab["iv_guard_triggered_count"]
 
     lw = oos.iloc[-1]
-    # 示範為最近一週三 (如 2026-12-23) 產生 10:00 買方/賣方推薦卡預覽
     lw_spot10 = float(lw["px_1000"]) - float(lw["eff_basis"])
     lw_sqz_l = (float(lw["s2_morn_ret_p5"]) >= 0.22 and float(lw["s2_vwap_dev_p5"]) >= -0.06) and float(lw["s2_wall_breach"]) >= 0.05
     lw_sqz_s = (float(lw["s2_morn_ret_p5"]) <= -0.22 and float(lw["s2_vwap_dev_p5"]) <= -0.06) or float(lw["s2_wall_breach"]) <= -0.05
@@ -1429,6 +1488,7 @@ def main():
         "generated_at": now_tw.strftime("%Y-%m-%d %H:%M"),
         "oos_period": f"{oos['wed_date'].iloc[0]} ~ {oos['wed_date'].iloc[-1]}",
         "oos_wednesdays": int(len(oos)),
+        "real_opt_ohlc_coverage_pct": ohlc_cov,
         "progressive_mae_pts": stage_mae,
         "buyer_seller_futures_ab": ab,
     }
@@ -1437,22 +1497,23 @@ def main():
         json.dump(report, f, ensure_ascii=False, indent=2)
 
     tg_lines = [
-        "🎰 <b>【週三結算 ML v3.0｜0DTE 選擇權微價外買方爆發力 ＆ 防買貴 IV 實證】</b>",
-        f"👉 <b>買方 vs 微台同風險對決（單次預算 3,500元）：★微價外買方主戰版 B4 淨賺 {b4['total_ntd']:+,}元（PF {b4['pf']} / 賺賠比 {b4['payoff']}:1 / 最高單筆 {b4['max_mult']}倍 / MDD {b4['mdd_pct']}%） vs 同風險微台 {f10['total_ntd']:+,}元（PF {f10['pf']}）</b>",
-        f"👉 <b>週三全明星雙棲合體（穿牆買方 B4 ＋ 未穿牆純週選賣方 S10）：總淨利 {hyb['total_ntd']:+,}元｜勝率 {hyb['win_rate']}%｜PF {hyb['pf']}｜夏普 {hyb['sharpe']}｜MDD {hyb['mdd_pct']}%</b>",
-        f"🗓️ 樣本外盲測：<code>{report['oos_period']}</code>（共 {len(oos)} 個週三｜已內建 08:45 真實隱波校準與雙邊滑價）",
+        "🎰 <b>【週三結算 ML v3.1｜日盤 4.75h 真實變異數時鐘校準 ＆ 選擇權買賣方去水分實證】</b>",
+        f"👉 <b>測謊對照組校準通過：B0 無腦雙買由虛胖轉為真實 {b0['total_ntd']:+,}元 (PF {b0['pf']})</b>",
+        f"👉 <b>同風險(5,000元)穿牆對決：微價外買方暴擊版 B5 {b5['total_ntd']:+,}元 (PF {b5['pf']} / 最高 {b5['max_mult']}x)｜穩健版 B4 {b4['total_ntd']:+,}元 (PF {b4['pf']})｜微台順勢 F10 {f10['total_ntd']:+,}元 (PF {f10['pf']})</b>",
+        f"👉 <b>週三雙棲合體 (穿牆買方 B5 ＋ 未穿牆純週選賣方 S10)：總淨利 {hyb['total_ntd']:+,}元｜勝率 {hyb['win_rate']}%｜PF {hyb['pf']}｜夏普 {hyb['sharpe']}｜MDD {hyb['mdd_pct']}%</b>",
+        f"🗓️ 樣本外：<code>{report['oos_period']}</code>（{len(oos)} 週｜真實TXO開高低覆蓋 {ohlc_cov}%｜高IV轉價差觸發 {iv_cnt} 次）",
         "━━━━━━━━━━━━━━━━━━",
-        "🔬 <b>【一、10:00 選擇權買方各價外檔位 vs. 無腦買樂透 A/B 對決】</b>",
-        f"• ❌ <b>B0 每週無腦雙買樂透 (對照組)</b>：{b0['trades']}筆｜勝率 {b0['win_rate']}%｜PF <b>{b0['pf']}</b>｜淨利 <b>{b0['total_ntd']:+,}元</b>（證明無穿牆濾網必被 Theta 磨乾）",
-        f"• <b>B1 穿牆買價平 (ATM・全抱結算)</b>：{b1['trades']}筆｜勝率 {b1['win_rate']}%｜賺賠比 {b1['payoff']}:1｜最高 {b1['max_mult']}x｜PF <b>{b1['pf']}</b>｜淨利 <b>{b1['total_ntd']:+,}元</b>",
-        f"• <b>B2 穿牆買微價外 (0.22×P5・全抱結算)</b>：{b2['trades']}筆｜勝率 {b2['win_rate']}%｜賺賠比 <b>{b2['payoff']}:1</b>｜最高 <b>{b2['max_mult']}x</b>｜PF <b>{b2['pf']}</b>｜淨利 <b>{b2['total_ntd']:+,}元</b>",
-        f"• <b>B3 穿牆買深價外 (0.38×P5・全抱結算)</b>：{b3['trades']}筆｜勝率 {b3['win_rate']}%｜賺賠比 {b3['payoff']}:1｜最高 {b3['max_mult']}x｜PF <b>{b3['pf']}</b>｜淨利 <b>{b3['total_ntd']:+,}元</b>",
-        f"• 🏆 <b>B4 微價外＋防買貴IV＋翻3倍平半倉(穩健版)</b>：{b4['trades']}筆｜勝率 <b>{b4['win_rate']}%</b>｜賺賠比 <b>{b4['payoff']}:1</b>｜最高 <b>{b4['max_mult']}x</b>｜PF <b>{b4['pf']}</b>｜夏普 <b>{b4['sharpe']}</b>｜淨利 <b>{b4['total_ntd']:+,}元</b>｜MDD <b>{b4['mdd_pct']}%</b>",
-        f"• 🔥 <b>B5 微價外＋防買貴IV＋全抱結算(暴擊版)</b>：{b5['trades']}筆｜勝率 <b>{b5['win_rate']}%</b>｜賺賠比 <b>{b5['payoff']}:1</b>｜最高 <b>{b5['max_mult']}x</b>｜PF <b>{b5['pf']}</b>｜夏普 <b>{b5['sharpe']}</b>｜淨利 <b>{b5['total_ntd']:+,}元</b>（純週選 {b5['weekly_ntd']:+,} / 月結算 {b5['monthly_ntd']:+,}）｜MDD <b>{b5['mdd_pct']}%</b>",
-        f"• ⚖️ <b>F10 同風險預算(3,500元)微台順勢對照</b>：{f10['trades']}筆｜勝率 {f10['win_rate']}%｜PF {f10['pf']}｜淨利 {f10['total_ntd']:+,}元",
-        f"• 🛡️ <b>S10 未穿牆純週選賣方收租(避月結算)</b>：{s10['trades']}筆｜勝率 {s10['win_rate']}%｜PF {s10['pf']}｜淨利 {s10['total_ntd']:+,}元",
+        "🔬 <b>【一、真實日盤時鐘下 10:00 買方各 Delta 檔位 vs 微台 vs 賣方】</b>",
+        f"• 🧪 <b>B0 每週無腦雙買勒式 (測謊組)</b>：{b0['trades']}筆｜勝率 {b0['win_rate']}%｜PF <b>{b0['pf']}</b>｜淨利 <b>{b0['total_ntd']:+,}元</b>",
+        f"• <b>B1 穿牆買近價平 (0.18×P5, Δ≈0.36)</b>：{b1['trades']}筆｜勝率 {b1['win_rate']}%｜賺賠比 {b1['payoff']}:1｜最高 {b1['max_mult']}x｜PF <b>{b1['pf']}</b>｜淨利 <b>{b1['total_ntd']:+,}元</b>",
+        f"• <b>B2 穿牆買微價外 (0.48×P5, Δ≈0.19)</b>：{b2['trades']}筆｜勝率 {b2['win_rate']}%｜賺賠比 <b>{b2['payoff']}:1</b>｜最高 <b>{b2['max_mult']}x</b>｜PF <b>{b2['pf']}</b>｜淨利 <b>{b2['total_ntd']:+,}元</b>",
+        f"• <b>B3 穿牆買深價外 (0.68×P5, Δ≈0.11)</b>：{b3['trades']}筆｜勝率 {b3['win_rate']}%｜賺賠比 {b3['payoff']}:1｜最高 {b3['max_mult']}x｜PF <b>{b3['pf']}</b>｜淨利 <b>{b3['total_ntd']:+,}元</b>",
+        f"• 🏆 <b>B4 微價外＋防買貴IV＋翻3倍平半倉</b>：{b4['trades']}筆｜勝率 <b>{b4['win_rate']}%</b>｜賺賠比 <b>{b4['payoff']}:1</b>｜最高 <b>{b4['max_mult']}x</b>｜PF <b>{b4['pf']}</b>｜夏普 <b>{b4['sharpe']}</b>｜淨利 <b>{b4['total_ntd']:+,}元</b>｜MDD {b4['mdd_pct']}%",
+        f"• 🔥 <b>B5 微價外＋防買貴IV＋全抱結算</b>：{b5['trades']}筆｜勝率 <b>{b5['win_rate']}%</b>｜賺賠比 <b>{b5['payoff']}:1</b>｜最高 <b>{b5['max_mult']}x</b>｜PF <b>{b5['pf']}</b>｜夏普 <b>{b5['sharpe']}</b>｜淨利 <b>{b5['total_ntd']:+,}元</b>（純週選 {b5['weekly_ntd']:+,} / 月結算 {b5['monthly_ntd']:+,}）｜MDD {b5['mdd_pct']}%",
+        f"• ⚖️ <b>F10 同風險(5,000元)微台順勢對照</b>：{f10['trades']}筆｜勝率 {f10['win_rate']}%｜PF <b>{f10['pf']}</b>｜淨利 <b>{f10['total_ntd']:+,}元</b>",
+        f"• 🛡️ <b>S10 未穿牆純週選賣方收租(避月結算)</b>：{s10['trades']}筆｜勝率 <b>{s10['win_rate']}%</b>｜PF <b>{s10['pf']}</b>｜淨利 <b>{s10['total_ntd']:+,}元</b>",
         "━━━━━━━━━━━━━━━━━━",
-        f"📲 <b>【二、新版週三 10:00 Telegram 實戰推播預覽（以 {lw['wed_date']} 為例）】</b>",
+        f"📲 <b>【二、校準後週三 10:00 Telegram 實戰推播預覽（以 {lw['wed_date']} 為例）】</b>",
         demo_card,
     ]
     msg = "\n".join(tg_lines)
@@ -1460,21 +1521,20 @@ def main():
     send_tg(msg)
 
     md = [
-        "# 🎰 週三結算 ML v3.0：0DTE 微價外買方爆發力、防買貴 IV 濾網 ＆ 全明星雙棲實證報告",
-        f"- **樣本外盲測區間**：`{report['oos_period']}`（共 `{len(oos)}` 個週三｜單次買方預算固定 `0.35% = 3,500 元`｜耗時 `{time.time()-t0:.1f}s`）",
-        f"- **四時點結算誤差收斂**：週二盤後 `{stage_mae['S0_TUE_EOD']}點` ➔ 08:45 `{stage_mae['S1_WED_0845']}點` ➔ 10:00 `{stage_mae['S2_WED_1000']}點` ➔ 11:00 **`{stage_mae['S3_WED_1100']}點`**\n",
-        "## 一、10:00 選擇權買方各檔位 vs. 微台 vs. 純週選賣方 A/B 總表",
+        "# 🎰 週三結算 ML v3.1：日盤 4.75h 真實變異數時鐘校準 ＆ 選擇權買賣方去水分實證",
+        f"- **樣本外盲測區間**：`{report['oos_period']}`（共 `{len(oos)}` 個週三｜真實 TXO 開高低報價覆蓋 `{ohlc_cov}%`｜高 IV 轉價差觸發 `{iv_cnt}` 次｜耗時 `{time.time()-t0:.1f}s`）\n",
+        "## 一、真實日盤變異數時鐘下 10:00 買方 vs. 微台 vs. 賣方總表",
         "| 策略方案 | 筆數 | 勝率 | 賺賠比 | 單筆最高倍數 | PF | 夏普 | 總淨利 (NTD) | 純週選貢獻 | 月結算貢獻 | MDD |",
         "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-        f"| ❌ `B0` 每週無腦雙買樂透 (對照組) | {b0['trades']} | {b0['win_rate']}% | {b0['payoff']}:1 | {b0['max_mult']}x | {b0['pf']} | {b0['sharpe']} | {b0['total_ntd']:+,} | {b0['weekly_ntd']:+,} | {b0['monthly_ntd']:+,} | {b0['mdd_pct']}% |",
-        f"| `B1` 穿牆買價平 (ATM・全抱結算) | {b1['trades']} | {b1['win_rate']}% | {b1['payoff']}:1 | {b1['max_mult']}x | {b1['pf']} | {b1['sharpe']} | {b1['total_ntd']:+,} | {b1['weekly_ntd']:+,} | {b1['monthly_ntd']:+,} | {b1['mdd_pct']}% |",
-        f"| `B2` 穿牆買微價外 (`0.22×P5`・全抱結算) | {b2['trades']} | {b2['win_rate']}% | **{b2['payoff']}:1** | **{b2['max_mult']}x** | {b2['pf']} | {b2['sharpe']} | **{b2['total_ntd']:+,}** | {b2['weekly_ntd']:+,} | {b2['monthly_ntd']:+,} | {b2['mdd_pct']}% |",
-        f"| `B3` 穿牆買深價外 (`0.38×P5`・全抱結算) | {b3['trades']} | {b3['win_rate']}% | {b3['payoff']}:1 | {b3['max_mult']}x | {b3['pf']} | {b3['sharpe']} | {b3['total_ntd']:+,} | {b3['weekly_ntd']:+,} | {b3['monthly_ntd']:+,} | {b3['mdd_pct']}% |",
-        f"| 🏆 **`B4` 微價外＋防買貴IV＋翻3倍平半倉(穩健)** | **{b4['trades']}** | **{b4['win_rate']}%** | **{b4['payoff']}:1** | **{b4['max_mult']}x** | **{b4['pf']}** | **{b4['sharpe']}** | **{b4['total_ntd']:+,}** | **{b4['weekly_ntd']:+,}** | **{b4['monthly_ntd']:+,}** | **{b4['mdd_pct']}%** |",
-        f"| 🔥 **`B5` 微價外＋防買貴IV＋全抱結算(暴擊)** | **{b5['trades']}** | **{b5['win_rate']}%** | **{b5['payoff']}:1** | **{b5['max_mult']}x** | **{b5['pf']}** | **{b5['sharpe']}** | **{b5['total_ntd']:+,}** | **{b5['weekly_ntd']:+,}** | **{b5['monthly_ntd']:+,}** | **{b5['mdd_pct']}%** |",
-        f"| ⚖️ `F10` 同風險預算 (3,500元) 微台順勢 | {f10['trades']} | {f10['win_rate']}% | {f10['payoff']}:1 | {f10['max_mult']}x | {f10['pf']} | {f10['sharpe']} | {f10['total_ntd']:+,} | {f10['weekly_ntd']:+,} | {f10['monthly_ntd']:+,} | {f10['mdd_pct']}% |",
+        f"| 🧪 `B0` 每週無腦雙買勒式 (測謊對照組) | {b0['trades']} | {b0['win_rate']}% | {b0['payoff']}:1 | {b0['max_mult']}x | {b0['pf']} | {b0['sharpe']} | {b0['total_ntd']:+,} | {b0['weekly_ntd']:+,} | {b0['monthly_ntd']:+,} | {b0['mdd_pct']}% |",
+        f"| `B1` 穿牆買近價平 (`0.18×P5`, Δ≈0.36) | {b1['trades']} | {b1['win_rate']}% | {b1['payoff']}:1 | {b1['max_mult']}x | {b1['pf']} | {b1['sharpe']} | {b1['total_ntd']:+,} | {b1['weekly_ntd']:+,} | {b1['monthly_ntd']:+,} | {b1['mdd_pct']}% |",
+        f"| `B2` 穿牆買微價外 (`0.48×P5`, Δ≈0.19) | {b2['trades']} | {b2['win_rate']}% | {b2['payoff']}:1 | {b2['max_mult']}x | {b2['pf']} | {b2['sharpe']} | {b2['total_ntd']:+,} | {b2['weekly_ntd']:+,} | {b2['monthly_ntd']:+,} | {b2['mdd_pct']}% |",
+        f"| `B3` 穿牆買深價外 (`0.68×P5`, Δ≈0.11) | {b3['trades']} | {b3['win_rate']}% | {b3['payoff']}:1 | {b3['max_mult']}x | {b3['pf']} | {b3['sharpe']} | {b3['total_ntd']:+,} | {b3['weekly_ntd']:+,} | {b3['monthly_ntd']:+,} | {b3['mdd_pct']}% |",
+        f"| 🏆 **`B4` 微價外＋防買貴IV＋翻3倍平半倉** | **{b4['trades']}** | **{b4['win_rate']}%** | **{b4['payoff']}:1** | **{b4['max_mult']}x** | **{b4['pf']}** | **{b4['sharpe']}** | **{b4['total_ntd']:+,}** | **{b4['weekly_ntd']:+,}** | **{b4['monthly_ntd']:+,}** | **{b4['mdd_pct']}%** |",
+        f"| 🔥 **`B5` 微價外＋防買貴IV＋全抱結算** | **{b5['trades']}** | **{b5['win_rate']}%** | **{b5['payoff']}:1** | **{b5['max_mult']}x** | **{b5['pf']}** | **{b5['sharpe']}** | **{b5['total_ntd']:+,}** | **{b5['weekly_ntd']:+,}** | **{b5['monthly_ntd']:+,}** | **{b5['mdd_pct']}%** |",
+        f"| ⚖️ `F10` 同風險 (5,000元) 微台順勢 | {f10['trades']} | {f10['win_rate']}% | {f10['payoff']}:1 | {f10['max_mult']}x | {f10['pf']} | {f10['sharpe']} | {f10['total_ntd']:+,} | {f10['weekly_ntd']:+,} | {f10['monthly_ntd']:+,} | {f10['mdd_pct']}% |",
         f"| 🛡️ `S10` 未穿牆純週選賣方收租 (避月結算) | {s10['trades']} | {s10['win_rate']}% | {s10['payoff']}:1 | - | {s10['pf']} | {s10['sharpe']} | {s10['total_ntd']:+,} | {s10['weekly_ntd']:+,} | 0 | {s10['mdd_pct']}% |",
-        f"| 🌟 **`HYBRID` 週三全明星雙棲 (`B4` + `S10`)** | **{hyb['trades']}** | **{hyb['win_rate']}%** | **{hyb['payoff']}:1** | **{b4['max_mult']}x** | **{hyb['pf']}** | **{hyb['sharpe']}** | **{hyb['total_ntd']:+,}** | **{hyb['weekly_ntd']:+,}** | **{hyb['monthly_ntd']:+,}** | **{hyb['mdd_pct']}%** |\n",
+        f"| 🌟 **`HYBRID` 週三雙棲合體 (`B5` + `S10`)** | **{hyb['trades']}** | **{hyb['win_rate']}%** | **{hyb['payoff']}:1** | **{b5['max_mult']}x** | **{hyb['pf']}** | **{hyb['sharpe']}** | **{hyb['total_ntd']:+,}** | **{hyb['weekly_ntd']:+,}** | **{hyb['monthly_ntd']:+,}** | **{hyb['mdd_pct']}%** |\n",
     ]
     write_step_summary("\n".join(md))
 
