@@ -1,0 +1,58 @@
+# GitHub Actions Workflow: v3.6 Margin Concurrency & Anti-Lookahead Truth Audit
+name: Backtest Margin Utilization & Anti-Lookahead Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run_margin_and_truth_audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore 5Y TX 1m, Breadth & TXO Parquets Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/tx_1m_5y.parquet
+            data/weight_breadth_5y.parquet
+            data/intraday_breadth_features.parquet
+            data/txo_features_5y.parquet
+          key: margin-truth-audit-${{ github.run_id }}
+          restore-keys: |
+            wed-txo-settlement-ml-
+            intraday-i7-audit-
+            sponsor-chips-m1v2-
+            alpha-lab-
+
+      - name: Install Python dependencies
+        run: |
+          pip install --quiet numpy pandas pyarrow scipy requests
+
+      - name: Run v3.6 Margin Concurrency Peak & Anti-Lookahead Poison Audit
+        env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        run: |
+          python -u scripts/run_backtest_margin_and_audit.py
+
+      - name: Upload Margin & Verification Audit JSON Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-margin-and-audit-report
+          path: data/backtest_margin_and_audit_report.json
+          if-no-files-found: ignore
