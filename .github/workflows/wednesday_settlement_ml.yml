@@ -11,11 +11,6 @@ on:
         description: "live模式指定時段：auto / tue_night / wed_1000 / wed_1100"
         required: false
         default: "auto"
-  schedule:
-    # 週二晚間 22:35 台灣時間 (UTC 14:35) 推播明日週三初始預估結算價與穿牆買方預備履約價
-    - cron: "35 14 * * 2"
-    # 週三早盤離峰提前 13 分鐘預熱：09:47 與 10:47 台灣時間 (UTC 01:47, 02:47)，啟動後由 Python 倒數卡點於 10:00:03 / 11:00:03 精準推播
-    - cron: "47 1,2 * * 3"
 
 permissions:
   contents: write

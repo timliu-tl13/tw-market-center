@@ -1,11 +1,6 @@
 name: Daily AI Dual-Strategy Alpha Lab
 
 on:
-  schedule:
-    # 1. 平日台灣時間晚上 22:17 錯峰執行 5年期策略發想與回測（UTC 14:17，避開整點排隊延遲）
-    - cron: '17 14 * * 1-5'
-    # 2. 每週六台灣時間早上 09:00 自動發送「每週高管實戰週報」（UTC 01:00）
-    - cron: '0 1 * * 6'
   workflow_dispatch:
     inputs:
       task_mode:

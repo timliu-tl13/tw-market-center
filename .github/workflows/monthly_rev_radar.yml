@@ -1,11 +1,6 @@
 name: Monthly Revenue ATH & Intra-Sector Divergence Radar
 
 on:
-  schedule:
-    # 每日 20:15 台灣時間 (12:15 UTC) 掃描當晚最新上傳 MOPS 之月營收
-    - cron: '15 12 * * *'
-    # 每月 1~12 號營收密集公布期，於 21:50 台灣時間 (13:50 UTC) 加掃一次壓線申報公司（無新達標則零推播不打擾）
-    - cron: '50 13 1-12 * *'
   workflow_dispatch:
 
 permissions:

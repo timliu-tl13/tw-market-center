@@ -7,9 +7,6 @@ on:
         description: "強制去共線性重算 54 因子並重訓 M1 v2.0 模型 (true/false)"
         required: false
         default: "false"
-  schedule:
-    # 台灣時間 23:05 執行 (UTC 15:05)，錯開 22:17~22:45 API 尖峰並確保 stock_5y_cache 已更新
-    - cron: "05 15 * * 1-5"
 
 permissions:
   contents: write

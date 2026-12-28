@@ -2,8 +2,6 @@ name: TX Short B Daily Post-Market Signal
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "35 8 * * 1-5"  # 週一至週五 16:35 台灣時間 (UTC 08:35)
 
 permissions:
   contents: write

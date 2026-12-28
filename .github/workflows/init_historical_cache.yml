@@ -1,9 +1,6 @@
 name: Build & Sync 5Y Historical Cache (Revenue & TX 1m & Stock Intraday)
 
 on:
-  schedule:
-    # 每週日台灣時間凌晨 03:00 自動校準一次快取（UTC 19:00 Sat）
-    - cron: '0 19 * * 6'
   workflow_dispatch:
 
 permissions:
