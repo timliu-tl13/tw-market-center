@@ -1,3 +1,97 @@
+import os, json, math, html, warnings
+from datetime import datetime
+import numpy as np
+import pandas as pd
+import requests
+
+warnings.filterwarnings("ignore")
+
+TX_1M_PATH = "data/tx_1m_5y.parquet"
+BREADTH_RAW_PATH = "data/weight_breadth_raw_5y.parquet"
+OUT_JSON = "data/ns1v2_scaled_audit.json"
+
+ACCOUNT_EQUITY = 1_000_000.0
+TMF_POINT_VALUE = 10.0
+RISK_PCT = 0.0050
+MAX_LOTS = 12
+COST_PTS = 6.0
+STRESS_2X_COST_PTS = 12.0
+OOS_START = "2024-07-01"
+
+TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
+TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
+
+
+def send_tg(text: str):
+    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+        return
+    chunks, cur, cur_len = [], [], 0
+    for line in text.splitlines():
+        if cur_len + len(line) + 1 > 3700 and cur:
+            chunks.append("\n".join(cur))
+            cur, cur_len = [], 0
+        cur.append(line)
+        cur_len += len(line) + 1
+    if cur:
+        chunks.append("\n".join(cur))
+    for part in chunks:
+        try:
+            r = requests.post(
+                f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage",
+                json={"chat_id": TG_CHAT_ID, "text": part, "parse_mode": "HTML"},
+                timeout=15,
+            )
+            if r.status_code != 200:
+                print(f"[WARN] TG HTTP {r.status_code}: {r.text}")
+        except Exception as e:
+            print(f"[WARN] TG 發送失敗: {e}")
+
+
+def calc_lots(sl_pts: float) -> int:
+    return max(1, min(MAX_LOTS, int((ACCOUNT_EQUITY * RISK_PCT) / (sl_pts * TMF_POINT_VALUE)))) if sl_pts > 0 else 1
+
+
+def load_data():
+    tx = pd.read_parquet(TX_1M_PATH)
+    tx["date"] = pd.to_datetime(tx["date"]).dt.strftime("%Y-%m-%d")
+    tx["time_hm"] = tx["time"].astype(str).str.slice(0, 5)
+    sort_cols = ["date", "time_hm", "contract_date"] if "contract_date" in tx.columns else ["date", "time_hm"]
+    tx = tx.sort_values(sort_cols).drop_duplicates(subset=["date", "time_hm"], keep="first").reset_index(drop=True)
+    hm = tx["time_hm"].str.split(":", expand=True)
+    tx["hhmm"] = hm[0].astype(int) * 100 + hm[1].astype(int)
+    for col in ("open", "max", "min", "close", "volume"):
+        tx[col] = pd.to_numeric(tx[col], errors="coerce").fillna(0.0).astype(float)
+
+    day_df = tx[(tx["hhmm"] >= 845) & (tx["hhmm"] <= 1345)].copy()
+    day_agg = day_df.groupby("date", sort=True).agg(
+        d_open=("open", "first"), d_high=("max", "max"), d_low=("min", "min"), d_close=("close", "last"),
+    ).reset_index()
+    hl = (day_agg["d_high"] / day_agg["d_low"].replace(0, np.nan)).clip(lower=1.0001)
+    day_agg["park1"] = np.sqrt((np.log(hl) ** 2) / (4.0 * math.log(2.0))) * day_agg["d_close"]
+    day_agg["p5_post"] = day_agg["park1"].rolling(5, min_periods=3).mean().bfill()
+    day_agg["ma20"] = day_agg["d_close"].rolling(20, min_periods=10).mean()
+    day_agg["bias_ma20"] = (day_agg["d_close"] - day_agg["ma20"]) / day_agg["ma20"] * 100.0
+
+    br = pd.read_parquet(BREADTH_RAW_PATH)
+    br["date"] = pd.to_datetime(br["date"]).dt.strftime("%Y-%m-%d")
+    br["inst_yi"] = br.get("foreign_yi_stock", 0.0).fillna(0.0) + br.get("trust_yi_stock", 0.0).fillna(0.0)
+    br["raw_turn"] = pd.to_numeric(br["close"], errors="coerce").fillna(0.0) * pd.to_numeric(br["Trading_Volume"], errors="coerce").fillna(0.0)
+    bd = br.groupby("date", as_index=False).agg(inst_yi=("inst_yi", "sum"), raw_turn=("raw_turn", "sum"))
+    scale_div = 1e8 if bd["raw_turn"].median() > 1e9 else 1e5
+    bd["turn_yi"] = bd["raw_turn"] / scale_div
+    day_agg = day_agg.merge(bd[["date", "inst_yi", "turn_yi"]], on="date", how="left")
+    day_agg["inst_yi"] = day_agg["inst_yi"].fillna(0.0)
+    day_agg["turn_ma20_yi"] = day_agg["turn_yi"].replace(0, np.nan).rolling(20, min_periods=5).mean().bfill()
+
+    day_agg["flow_turn_pct"] = day_agg["inst_yi"] / day_agg["turn_ma20_yi"] * 100.0
+    day_agg["flow_idx20k_yi"] = day_agg["inst_yi"] / (day_agg["ma20"] / 20000.0)
+    day_agg["abs_flow_ma120"] = day_agg["inst_yi"].abs().rolling(120, min_periods=25).mean().bfill()
+    day_agg["flow_abs120_mult"] = day_agg["inst_yi"] / day_agg["abs_flow_ma120"].replace(0, np.nan)
+
+    day_open_map = {d: float(g["open"].iloc[0]) for d, g in day_df.groupby("date", sort=True)}
+    night_ev = {d: g.reset_index(drop=True) for d, g in tx[tx["hhmm"] >= 1500].groupby("date", sort=True)}
+    night_am = {d: g.reset_index(drop=True) for d, g in tx[tx["hhmm"] <= 500].groupby("date", sort=True)}
+    return day_agg, day_open_map, night_ev, night_am
 
 
 def sim_night_short(ndf, entry_idx, next_open, sl_pts, exit_mode):
