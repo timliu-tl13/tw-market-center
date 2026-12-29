@@ -9,6 +9,7 @@ on:
         default: "audit_6frameworks"
         type: choice
         options:
+          - m1_vrp_audit_5y
           - ml_prob_vrp_5y
           - tx_dual_vol_5y
           - audit_6frameworks
@@ -62,7 +63,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "ml_prob_vrp_5y" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "m1_vrp_audit_5y" ]; then
+            python -u scripts/test_m1_audit_and_vrp_1m.py
+          elif [ "${{ github.event.inputs.mode }}" = "ml_prob_vrp_5y" ]; then
             python -u scripts/test_ml_prob_and_vrp_5y.py
           elif [ "${{ github.event.inputs.mode }}" = "tx_dual_vol_5y" ]; then
             python -u scripts/test_tx_dual_engine_vol_5y.py
