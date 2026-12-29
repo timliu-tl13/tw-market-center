@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "limitup_ssf"
+        default: "upgrade2_chips"
         type: choice
         options:
+          - upgrade2_chips
           - limitup_ssf
           - diag_1315
           - poc_1315
@@ -67,6 +68,8 @@ jobs:
             python -u scripts/poc_overnight_1315.py
           elif [ "${{ github.event.inputs.mode }}" = "diag_1315" ]; then
             python -u scripts/diag_overnight_1315.py
-          else
+          elif [ "${{ github.event.inputs.mode }}" = "limitup_ssf" ]; then
             python -u scripts/test_limitup_and_ssf.py
+          else
+            python -u scripts/test_upgrade2_chips.py
           fi
