@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "diag_1315"
+        default: "limitup_ssf"
         type: choice
         options:
+          - limitup_ssf
           - diag_1315
           - poc_1315
           - legacy_ab
@@ -64,6 +65,8 @@ jobs:
             python -u scripts/audit_legacy_scaling_ab.py
           elif [ "${{ github.event.inputs.mode }}" = "poc_1315" ]; then
             python -u scripts/poc_overnight_1315.py
-          else
+          elif [ "${{ github.event.inputs.mode }}" = "diag_1315" ]; then
             python -u scripts/diag_overnight_1315.py
+          else
+            python -u scripts/test_limitup_and_ssf.py
           fi
