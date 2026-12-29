@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-29 06:00",
+  "updated_at": "2026-12-30 06:00",
   "scale": "0-100",
   "weights": {
     "1_taiex_trend": 11,
@@ -31,10 +31,10 @@
       "edge_20d_pct": 1.1
     },
     "4_market_breadth": {
-      "ic_5d": -0.0083,
-      "ic_20d": -0.1049,
-      "combined_ic": -0.0663,
-      "edge_20d_pct": -1.28
+      "ic_5d": -0.0104,
+      "ic_20d": -0.1029,
+      "combined_ic": -0.0659,
+      "edge_20d_pct": -1.26
     },
     "5_volume_price_health": {
       "ic_5d": 0.0085,
@@ -62,18 +62,18 @@
     }
   },
   "latest": {
-    "date": "2026-12-28",
-    "temperature": 34,
+    "date": "2026-12-29",
+    "temperature": 40,
     "max_temperature": 100,
     "label": "31~45分｜🟠偏弱警戒",
     "target_exposure_pct": 0,
     "action_cmd": "🟠 偏弱警戒（降倉觀望、輕倉短空）",
-    "f_oi_net": -98632,
-    "pc_ratio": 62.51,
+    "f_oi_net": -101994,
+    "pc_ratio": 63.76,
     "txo": {
-      "txo_vix": 39.72,
-      "txo_vix_chg": 1.84,
-      "txo_pc_bias20": 3.36
+      "txo_vix": 38.77,
+      "txo_vix_chg": -0.95,
+      "txo_pc_bias20": 4.44
     },
     "weights": {
       "1_taiex_trend": 11,
@@ -105,10 +105,10 @@
         "edge_20d_pct": 1.1
       },
       "4_market_breadth": {
-        "ic_5d": -0.0083,
-        "ic_20d": -0.1049,
-        "combined_ic": -0.0663,
-        "edge_20d_pct": -1.28
+        "ic_5d": -0.0104,
+        "ic_20d": -0.1029,
+        "combined_ic": -0.0659,
+        "edge_20d_pct": -1.26
       },
       "5_volume_price_health": {
         "ic_5d": 0.0085,
@@ -136,7 +136,7 @@
       }
     },
     "breakdown_pts": {
-      "1_taiex_trend": 0.0,
+      "1_taiex_trend": 5.5,
       "2_tpex_trend": 0.0,
       "3_us_tech_sox_ixic": 23.0,
       "4_market_breadth": 2.0,
@@ -203,14 +203,14 @@
       "regime": "11~30分｜🔴悲觀偏空",
       "exposure_range": "-80%",
       "target_exposure_pct": -80,
-      "days": 149,
-      "win_rate_5d": 51.0,
-      "avg_ret_5d": -0.45,
-      "win_rate_20d": 54.4,
-      "avg_ret_20d": -0.45,
-      "oos_days": 46,
-      "oos_win_rate_20d": 63.0,
-      "oos_avg_ret_20d": -0.23
+      "days": 150,
+      "win_rate_5d": 50.7,
+      "avg_ret_5d": -0.48,
+      "win_rate_20d": 54.0,
+      "avg_ret_20d": -0.48,
+      "oos_days": 47,
+      "oos_win_rate_20d": 61.7,
+      "oos_avg_ret_20d": -0.35
     },
     {
       "regime": "0~10分｜🟣過度悲觀(醞釀反彈)",
