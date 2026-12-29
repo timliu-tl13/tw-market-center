@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "ma20_only_5y"
+        default: "exit_0930_filters"
         type: choice
         options:
+          - exit_0930_filters
           - ma20_only_5y
           - diag_2026
           - filtered_3strats_5y
@@ -57,7 +58,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "ma20_only_5y" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "exit_0930_filters" ]; then
+            python -u scripts/test_exit_0930_and_filters.py
+          elif [ "${{ github.event.inputs.mode }}" = "ma20_only_5y" ]; then
             python -u scripts/test_ma20_only_5y.py
           elif [ "${{ github.event.inputs.mode }}" = "diag_2026" ]; then
             python -u scripts/diag_2026_h1_h2.py
