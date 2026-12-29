@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "ns1v2_scaled"
+        default: "legacy_ab"
         type: choice
         options:
+          - legacy_ab
           - ns1v2_scaled
           - ns1v2_plateau
           - mr34_ns1v2
@@ -42,6 +43,8 @@ jobs:
             full-market-5y-rev-radar-
       - run: pip install --quiet numpy pandas pyarrow requests
       - env:
+          FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
+          FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
@@ -53,12 +56,8 @@ jobs:
             python -u scripts/run_mr34_ns1v2_audit.py
           elif [ "${{ github.event.inputs.mode }}" = "ns1v2_plateau" ]; then
             python -u scripts/audit_ns1v2_plateau.py
-          else
+          elif [ "${{ github.event.inputs.mode }}" = "ns1v2_scaled" ]; then
             python -u scripts/audit_ns1v2_scaled.py
+          else
+            python -u scripts/audit_legacy_scaling_ab.py
           fi
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: mr-ns-audit-artifacts
-          path: data/ns1v2_plateau_audit.json
-          if-no-files-found: ignore
