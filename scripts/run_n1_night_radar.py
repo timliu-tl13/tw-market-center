@@ -19,6 +19,7 @@ FINMIND_TOKEN = (os.environ.get("FINMIND_TOKEN", "").strip() or os.environ.get("
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 IS_MANUAL_RUN = os.environ.get("GITHUB_EVENT_NAME", "").strip() == "workflow_dispatch"
+SIGNAL_QUEUE_PATH = os.environ.get("SIGNAL_QUEUE_PATH", "").strip()
 
 ACCOUNT_EQUITY = 1_000_000
 TMF_POINT_VALUE = 10
@@ -224,14 +225,16 @@ def main():
     sl_pts = round(float(np.clip(park5 * 0.60, 90.0, 500.0)), 0)
     tmf_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * risk_pct) // (sl_pts * TMF_POINT_VALUE))))
 
-    is_hit = (f_yi >= 150.0) and (bias20 > 0.0) and (ret_1d > 0.0)
+    ma20_val = float(last["ma20"]) if pd.notna(last.get("ma20")) and float(last["ma20"]) > 0 else 20000.0
+    n1_thr_yi = round(150.0 * (ma20_val / 20000.0), 1)
+    is_hit = (f_yi >= n1_thr_yi) and (bias20 > 0.0) and (ret_1d > 0.0)
 
     if is_hit:
         lines = [
             f"🌙 <b>【15:15 N1 台指夜盤順勢多・進場指令】</b>（{today_str}）",
             f"🏆 5/5關認證主力｜A級風險預算 <b>{risk_pct*100:.2f}%</b>",
             "━━━━━━━━━━━━━━━━━━",
-            f"• 外資現貨買超：<b>{f_yi:+.1f} 億</b> (門檻 ≥ +150億｜{f_src})",
+            f"• 外資現貨買超：<b>{f_yi:+.1f} 億</b> (動態門檻 ≥ +{n1_thr_yi:.1f}億｜MA20={ma20_val:,.0f}｜{f_src})",
             f"• 台指日盤收盤：<b>{tx_cl:,.0f}</b>（日漲跌 <b>{ret_1d:+.2f}%</b>｜月乖離 <b>{bias20:+.2f}%</b>）",
             f"• Parkinson5 波動：<b>{park5:.0f} 點</b>",
             "━━━━━━━━━━━━━━━━━━",
@@ -242,13 +245,36 @@ def main():
         msg = "\n".join(lines)
         print(msg)
         send_tg(msg)
+        if SIGNAL_QUEUE_PATH and not str(f_src).startswith("手動演練"):
+            try:
+                sig_id = f"LIVE_N1_{today_str}"
+                seen = ""
+                if os.path.exists(SIGNAL_QUEUE_PATH):
+                    with open(SIGNAL_QUEUE_PATH, encoding="utf-8") as rf:
+                        seen = rf.read()
+                if sig_id not in seen:
+                    payload = {
+                        "signal_id": sig_id,
+                        "strategy_key": "N1",
+                        "strategy_name": "N1 台指夜盤順勢多",
+                        "action": "Buy",
+                        "lots": int(tmf_lots),
+                        "reason": f"外資現貨 {f_yi:+.1f}億｜日漲跌 {ret_1d:+.2f}%｜月乖離 {bias20:+.2f}%",
+                        "sl_price": f"進場價-{sl_pts:.0f}點",
+                        "tp_price": "下一交易日早盤 08:45 開盤平倉",
+                    }
+                    with open(SIGNAL_QUEUE_PATH, "a", encoding="utf-8") as qf:
+                        qf.write(json.dumps(payload, ensure_ascii=False) + "\n")
+                    print(f"✅ 已寫入訊號佇列: {sig_id}")
+            except Exception as e:
+                print(f"⚠️ 寫入訊號佇列失敗: {e}")
     else:
         status_line = (
             f"🌙 <b>[15:10 N1 夜盤雷達]</b>（{today_str}）今日<b>未觸發</b>觀望\n"
-            f"└ 外資現貨 <b>{f_yi:+.1f}億</b>(需≥+150)｜日漲跌 <b>{ret_1d:+.2f}%</b>(需>0)｜月乖離 <b>{bias20:+.2f}%</b>(需>0)｜預備 {tmf_lots}口(SL {sl_pts:.0f}點)"
+            f"└ 外資現貨 <b>{f_yi:+.1f}億</b>(需≥+150)｜日漲跌 <b>{ret_1d:+.2f}%</b>(需&gt;0)｜月乖離 <b>{bias20:+.2f}%</b>(需&gt;0)｜預備 {tmf_lots}口(SL {sl_pts:.0f}點)"
         )
         print(status_line)
-        if IS_MANUAL_RUN:
+        if IS_MANUAL_RUN or os.environ.get("N1_NOTIFY_FLAT", "1").strip() != "0":
             send_tg(status_line)
 
 

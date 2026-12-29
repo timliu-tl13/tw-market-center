@@ -163,6 +163,16 @@ def _park5_fallback_arr(hi_arr, lo_arr):
 # ==============================================================================
 # v3.4 新增：I2b v2.0 雙軌聯防共用核心（供每日 06:00 對帳/戰備 與 09:15 早盤雷達共用）
 # ==============================================================================
+def _scaled_yi(base_yi: float, ma20_val) -> float:
+    try:
+        m = float(ma20_val)
+        if np.isfinite(m) and m > 0:
+            return round(base_yi * (m / 20000.0), 1)
+    except Exception:
+        pass
+    return float(base_yi)
+
+
 def get_i2b_v2_track2_chip_status(ref_chip_date, prev_tx_bias20=None, breadth_cache_path=BREADTH_FEAT_CACHE):
     """
     查詢指定前一交易日 (ref_chip_date) 盤後是否已滿足 I2b v2.0 軌二『跨日電子失血乾柴』條件：
@@ -663,7 +673,7 @@ def settle_n1_night_session(ledger, tx, latest_date, strat_cfg):
         return settled_msgs
 
     is_hit = (
-        float(prev_row.get("foreign_yi", 0.0)) >= 150.0
+        float(prev_row.get("foreign_yi", 0.0)) >= _scaled_yi(150.0, prev_row.get("ma20"))
         and float(prev_row.get("bias_ma20", 0.0)) > 0.0
         and float(prev_row.get("day_ret_1d", 0.0)) > 0.0
     )
@@ -1851,7 +1861,7 @@ def run_live_strategies():
             and pd.notna(ma60_v)
             and (c_tx < float(ma60_v))
             and (float(ma20_v) < float(ma60_v))
-            and (f5_yi <= -150.0)
+            and (f5_yi <= _scaled_yi(-150.0, ma20_v))
         ):
             p5_ref = day_park5 if day_park5 > 0 else atr3
             sl_h1 = round(float(np.clip(p5_ref * 1.30, 90.0, 900.0)), 0)
@@ -1936,7 +1946,7 @@ def run_live_strategies():
     n1_lots = max(1, min(MAX_TMF_LOTS, int((ACCOUNT_EQUITY * n1_risk_p) // (n1_sl * TMF_POINT_VALUE))))
     n1_active_overnight = bool(
         "N1" in strat_cfg and tx_today
-        and float(tx_today.get("foreign_yi", 0.0)) >= 150.0
+        and float(tx_today.get("foreign_yi", 0.0)) >= _scaled_yi(150.0, tx_today.get("ma20"))
         and float(tx_today.get("bias_ma20", 0.0)) > 0.0
         and float(tx_today.get("day_ret_1d", 0.0)) > 0.0
     )
