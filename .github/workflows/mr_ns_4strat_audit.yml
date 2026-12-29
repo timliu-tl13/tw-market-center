@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "ns1v2_plateau"
+        default: "ns1v2_scaled"
         type: choice
         options:
+          - ns1v2_scaled
           - ns1v2_plateau
           - mr34_ns1v2
           - diagnose_ns
@@ -50,8 +51,10 @@ jobs:
             python -u scripts/diagnose_ns_and_vix.py
           elif [ "${{ github.event.inputs.mode }}" = "mr34_ns1v2" ]; then
             python -u scripts/run_mr34_ns1v2_audit.py
-          else
+          elif [ "${{ github.event.inputs.mode }}" = "ns1v2_plateau" ]; then
             python -u scripts/audit_ns1v2_plateau.py
+          else
+            python -u scripts/audit_ns1v2_scaled.py
           fi
       - if: always()
         uses: actions/upload-artifact@v4
