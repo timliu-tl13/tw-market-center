@@ -80,19 +80,20 @@ def main():
     lines = ["🔬 <b>13:15 隔日沖模型①・黑盒子拆解與流動性壓測</b>", "━━━━━━━━━━━━━━"]
 
     # 1. 流動性 & 排除跌停 & 滾動視窗對照 (全數採每3日重訓)
+    clean = elig[elig["ret_1315"].between(-8.0, 8.0) & (elig["ret_1330"] < 8.8)].copy()
     cases = [
-        ("基準: 成交≥0.5億 (擴張窗)", elig, None),
-        ("滾動25日窗: 成交≥0.5億", elig, 25),
-        ("防跌停+中流動: ≥2億 & 漲跌>-8.5%", elig[(elig["turn_1315_yi"] >= 2.0) & (elig["ret_1315"] > -8.5)], None),
-        ("防跌停+高流動: ≥5億 & 漲跌>-8.5%", elig[(elig["turn_1315_yi"] >= 5.0) & (elig["ret_1315"] > -8.5)], None),
-        ("滾動25日+高流動: ≥2億 & 漲跌>-8.5%", elig[(elig["turn_1315_yi"] >= 2.0) & (elig["ret_1315"] > -8.5)], 25),
+        ("乾淨基準: 真實≥0.5億 & -8~+8%", clean, None),
+        ("真實≥1億 & -8~+8% (擴張窗)", clean[clean["turn_1315_yi"] >= 1.0], None),
+        ("真實≥2億 & -8~+8% (擴張窗)", clean[clean["turn_1315_yi"] >= 2.0], None),
+        ("真實≥5億 & -8~+8% (高流動)", clean[clean["turn_1315_yi"] >= 5.0], None),
+        ("滾動25日窗: 真實≥1億 & -8~+8%", clean[clean["turn_1315_yi"] >= 1.0], 25),
     ]
 
     ref_imp, ref_picks = None, None
     for name, sub_df, win in cases:
         res, imp = run_rolling_wf(sub_df, "alpha_0050", tmf_map, win_days=win, min_train=30)
         st = eval_top_k(res, top_k=3)
-        if "≥2億" in name and win is None:
+        if "真實≥1億" in name and win is None:
             ref_imp, ref_picks = imp, st["picks"]
         lines.append(
             f"• <b>{html.escape(name)}</b> (Top-3｜IC {st['ic']:+.4f})\n"
@@ -106,11 +107,11 @@ def main():
     if ref_imp is not None:
         tot = max(float(ref_imp.sum()), 1.0)
         top_f = [f"{k}({v/tot*100:.1f}%)" for k, v in ref_imp.head(8).items()]
-        lines.append("\n🧠 <b>特徵權重 Top-8 (≥2億母體)</b>:\n  " + "｜".join(top_f))
+        lines.append("\n🧠 <b>特徵權重 Top-8 (真實≥1億且非漲停母體)</b>:\n  " + "｜".join(top_f))
 
-    # 3. 最近 8 個交易日實際 Top-3 選股明細 (≥2億母體)
+    # 3. 最近 8 個交易日實際 Top-3 選股明細 (真實≥1億且非漲停母體)
     if ref_picks is not None:
-        lines.append("\n📋 <b>最近 8 日實際 Top-3 選股明細 (≥2億母體)</b>:")
+        lines.append("\n📋 <b>最近 8 日實際 Top-3 選股明細 (真實≥1億且非漲停母體)</b>:")
         last_dates = sorted(ref_picks["date"].unique())[-8:]
         for d in last_dates:
             sub = ref_picks[ref_picks["date"] == d]

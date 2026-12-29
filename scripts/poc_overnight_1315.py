@@ -146,8 +146,7 @@ def engineer_features_and_labels(panel: pd.DataFrame):
     panel["prev_5d_ret"] = (panel["prev_close"] / panel["prev_close_5"] - 1.0) * 100.0
     panel["bias_ma5"] = (panel["close_1315"] - panel["ma5_prev"]) / panel["ma5_prev"] * 100.0
     # 成交額換算 (自動判斷股數或張數)
-    scale = 1e8 if panel["val_1315"].median() > 1e7 else 1e5
-    panel["turn_1315_yi"] = panel["val_1315"] / scale
+    panel["turn_1315_yi"] = panel["val_1315"] / 1e8  # volume 單位為股，固定除以 1e8 得真實億元
     panel["log_turn_1315"] = np.log1p(panel["turn_1315_yi"].clip(lower=0))
 
     # 原始隔夜報酬 (%)：13:30 最後一盤買進 ➔ 次日 09:00 開盤賣出

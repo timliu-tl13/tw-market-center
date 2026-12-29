@@ -2038,12 +2038,34 @@ def run_live_strategies():
         f"• <b>[M1 波段5槽×10萬]</b> 持有 <b>{len(active_m1_codes)}/{M1_MAX_SLOTS}槽</b>｜{'🛡️護盾減倉暫停開新倉' if m1_shield_active else '🟢可依序補槽'}"
     )
 
+    # 期貨策略改讀永豐 Shioaji 真實平倉紀錄 (~/trader/closed_trades.jsonl)，個股維持原帳本追蹤
+    sj_closed_by_sid = {}
+    sj_closed_path = "/home/timliu_tl13/trader/closed_trades.jsonl"
+    if os.path.exists(sj_closed_path):
+        try:
+            with open(sj_closed_path, "r", encoding="utf-8") as cf:
+                for line in cf:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    rec = json.loads(line)
+                    k = str(rec.get("strategy_key") or "").strip()
+                    if k:
+                        sj_closed_by_sid.setdefault(k, []).append({
+                            "net_pnl": float(rec.get("pts", 0.0) or 0.0),
+                            "net_ntd": int(round(float(rec.get("pnl_ntd", 0.0) or 0.0))),
+                            "mode": str(rec.get("mode") or "SIM"),
+                        })
+        except Exception as e:
+            print(f"⚠️ 讀取永豐平倉紀錄異常: {e}")
+
     is_monday = (now_tw.weekday() == 0)
     summary_lines, idle_count = [], 0
     for s_item in strat_list:
         sid, sname = s_item["id"], s_item["name"]
-        unit = "點" if s_item.get("asset_type") == "futures" else "%"
-        trs = [t for t in ledger["closed_trades"] if t["strat_id"] == sid]
+        is_fut = (s_item.get("asset_type") == "futures")
+        unit = "點" if is_fut else "%"
+        trs = sj_closed_by_sid.get(sid, []) if is_fut else [t for t in ledger["closed_trades"] if t["strat_id"] == sid]
         if not trs:
             idle_count += 1
             if is_monday:
@@ -2053,12 +2075,16 @@ def run_live_strategies():
             wr = sum(1 for t in trs if t["net_pnl"] > 0) / cnt * 100.0
             tot = sum(t["net_pnl"] for t in trs)
             ntd_sum = sum(int(t.get("net_ntd", 0) or 0) for t in trs)
-            ntd_tag = f"（{ntd_sum:+,}元）" if (unit == "點" and ntd_sum != 0) else ""
-            fmt_tot = f"{tot:+.1f} 點" if unit == "點" else f"{tot:+.2f}%"
-            summary_lines.append(f"• <b>{sname}</b>：{cnt}筆｜勝率 <b>{wr:.0f}%</b>｜累計 <b>{fmt_tot}</b>{ntd_tag}")
+            ntd_tag = f"（{ntd_sum:+,}元）" if (is_fut and ntd_sum != 0) else ""
+            mode_tag = ""
+            if is_fut:
+                modes = {t.get("mode", "SIM") for t in trs}
+                mode_tag = "[永豐實盤]" if modes == {"LIVE"} else ("[永豐模擬]" if modes == {"SIM"} else "[永豐混算]")
+            fmt_tot = f"{tot:+.1f} 點" if is_fut else f"{tot:+.2f}%"
+            summary_lines.append(f"• {mode_tag}<b>{sname}</b>：{cnt}筆｜勝率 <b>{wr:.0f}%</b>｜累計 <b>{fmt_tot}</b>{ntd_tag}")
 
     if (not is_monday) and idle_count > 0:
-        summary_lines.append(f"• 其餘 {idle_count} 支策略監控中（無已平倉）")
+        summary_lines.append(f"• 其餘 {idle_count} 支策略監控中（期貨待永豐平倉入帳）")
 
     next_sig_lines = []
     for fs in fut_open_orders:
