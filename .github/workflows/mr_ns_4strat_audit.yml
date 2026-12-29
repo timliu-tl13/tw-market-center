@@ -2,6 +2,15 @@ name: MR1-MR2 & NS1-NS2 4-Strategy 5-Gate Audit
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "執行模式 (audit4 / diagnose_ns)"
+        required: false
+        default: "diagnose_ns"
+        type: choice
+        options:
+          - diagnose_ns
+          - audit4
 
 permissions:
   contents: read
@@ -32,10 +41,17 @@ jobs:
       - env:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-        run: python -u scripts/run_mr_ns_audit.py
+        run: |
+          if [ "${{ github.event.inputs.mode }}" = "audit4" ]; then
+            python -u scripts/run_mr_ns_audit.py
+          else
+            python -u scripts/diagnose_ns_and_vix.py
+          fi
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mr-ns-4strat-audit-report
-          path: data/mr_ns_4strat_audit.json
+          name: mr-ns-audit-artifacts
+          path: |
+            data/mr_ns_4strat_audit.json
+            data/ns_regime_exit_diagnose.json
           if-no-files-found: ignore
