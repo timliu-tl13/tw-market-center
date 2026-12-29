@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "poc_1315"
+        default: "diag_1315"
         type: choice
         options:
+          - diag_1315
           - poc_1315
           - legacy_ab
           - ns1v2_scaled
@@ -61,6 +62,8 @@ jobs:
             python -u scripts/audit_ns1v2_scaled.py
           elif [ "${{ github.event.inputs.mode }}" = "legacy_ab" ]; then
             python -u scripts/audit_legacy_scaling_ab.py
-          else
+          elif [ "${{ github.event.inputs.mode }}" = "poc_1315" ]; then
             python -u scripts/poc_overnight_1315.py
+          else
+            python -u scripts/diag_overnight_1315.py
           fi
