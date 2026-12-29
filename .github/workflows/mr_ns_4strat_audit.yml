@@ -4,11 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "執行模式 (audit4 / diagnose_ns)"
+        description: "執行模式 (mr34_ns1v2 / diagnose_ns / audit4)"
         required: false
-        default: "diagnose_ns"
+        default: "mr34_ns1v2"
         type: choice
         options:
+          - mr34_ns1v2
           - diagnose_ns
           - audit4
 
@@ -44,14 +45,16 @@ jobs:
         run: |
           if [ "${{ github.event.inputs.mode }}" = "audit4" ]; then
             python -u scripts/run_mr_ns_audit.py
-          else
+          elif [ "${{ github.event.inputs.mode }}" = "diagnose_ns" ]; then
             python -u scripts/diagnose_ns_and_vix.py
+          else
+            python -u scripts/run_mr34_ns1v2_audit.py
           fi
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mr-ns-audit-artifacts
           path: |
-            data/mr_ns_4strat_audit.json
+            data/mr34_ns1v2_audit.json
             data/ns_regime_exit_diagnose.json
           if-no-files-found: ignore
