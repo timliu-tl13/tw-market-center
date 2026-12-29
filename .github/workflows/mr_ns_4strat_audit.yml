@@ -9,6 +9,7 @@ on:
         default: "audit_6frameworks"
         type: choice
         options:
+          - night_rev_lu5m
           - new_dim_8_5y
           - maxkuo_collar_5y
           - bk3_g1_g5
@@ -67,7 +68,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "new_dim_8_5y" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "night_rev_lu5m" ]; then
+            python -u scripts/test_night_rev_and_lu5m.py
+          elif [ "${{ github.event.inputs.mode }}" = "new_dim_8_5y" ]; then
             python -u scripts/test_8_new_dimensions_5y.py
           elif [ "${{ github.event.inputs.mode }}" = "maxkuo_collar_5y" ]; then
             python -u scripts/test_maxkuo_collar_5y.py
