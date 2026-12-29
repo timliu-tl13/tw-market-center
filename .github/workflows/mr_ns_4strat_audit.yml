@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "upgrade2_chips"
+        default: "audit_5y_daily"
         type: choice
         options:
+          - audit_5y_daily
           - upgrade2_chips
           - limitup_ssf
           - diag_1315
@@ -52,7 +53,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "audit4" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "audit_5y_daily" ]; then
+            python -u scripts/audit_5y_overnight_daily.py
+          elif [ "${{ github.event.inputs.mode }}" = "audit4" ]; then
             python -u scripts/run_mr_ns_audit.py
           elif [ "${{ github.event.inputs.mode }}" = "diagnose_ns" ]; then
             python -u scripts/diagnose_ns_and_vix.py
