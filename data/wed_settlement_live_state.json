@@ -1,0 +1,17 @@
+{
+  "tue_date": "2026-12-29",
+  "wed_date": "2026-12-30",
+  "is_monthly": false,
+  "exp_contract": "202612W5",
+  "p5": 1331.1,
+  "eff_basis": 287.5599999999977,
+  "call_wall": 39600.0,
+  "put_wall": 37000.0,
+  "max_pain": 37500.0,
+  "tue_est_tx": 39110,
+  "tue_est_spot": 38822,
+  "band": 1026,
+  "sent_slots": [
+    "2026-12-29_tue_night"
+  ]
+}
