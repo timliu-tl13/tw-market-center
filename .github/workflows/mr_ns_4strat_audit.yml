@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "mdd_and_1320"
+        default: "filtered_3strats_5y"
         type: choice
         options:
+          - filtered_3strats_5y
           - mdd_and_1320
           - audit_5y_daily
           - upgrade2_chips
@@ -54,7 +55,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "mdd_and_1320" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "filtered_3strats_5y" ]; then
+            python -u scripts/audit_3_filtered_strats_5y.py
+          elif [ "${{ github.event.inputs.mode }}" = "mdd_and_1320" ]; then
             python -u scripts/audit_mdd_and_1320.py
           elif [ "${{ github.event.inputs.mode }}" = "audit_5y_daily" ]; then
             python -u scripts/audit_5y_overnight_daily.py
