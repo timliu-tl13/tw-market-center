@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "exit_0930_filters"
+        default: "hard_gate_ml_5y"
         type: choice
         options:
+          - hard_gate_ml_5y
           - exit_0930_filters
           - ma20_only_5y
           - diag_2026
@@ -58,7 +59,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "exit_0930_filters" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "hard_gate_ml_5y" ]; then
+            python -u scripts/test_hard_gate_ml_5y.py
+          elif [ "${{ github.event.inputs.mode }}" = "exit_0930_filters" ]; then
             python -u scripts/test_exit_0930_and_filters.py
           elif [ "${{ github.event.inputs.mode }}" = "ma20_only_5y" ]; then
             python -u scripts/test_ma20_only_5y.py
