@@ -63,6 +63,8 @@ def load_events_v3():
     st["prev_ret5"] = g["close"].transform(lambda x: x.pct_change(4).shift(1) * 100.0).fillna(0.0)
     st["prev_abv_ma20"] = (g["close"].shift(1) > g["close"].transform(lambda x: x.rolling(20).mean().shift(1))).fillna(False)
     st = st.join(tx_d[["prev_bull20", "prev_bull10"]], on="date")
+    st["prev_bull20"] = st["prev_bull20"].fillna(False).astype(bool)
+    st["prev_bull10"] = st["prev_bull10"].fillna(False).astype(bool)
     ref = st.set_index(["code", "date"])[["prev_c", "next_o", "prev_tma20", "prev_lu", "prev_ret5", "prev_abv_ma20", "prev_bull20", "prev_bull10"]]
 
     rows_all, seen_dates = [], set()
@@ -95,9 +97,11 @@ def load_events_v3():
         m5["tg"] = (m5["next_o"] / m5[clc] - 1.0) * 100.0
         m5["run_h"] = m5.groupby(["date", "code"])["h_chg"].cummax()
         m5["dd_h"] = m5["run_h"] - m5["chg"]
-        m5["strong_cnt"] = (m5["chg"] >= 7.0).groupby([m5["date"], m5["code"]]).cumsum()
+        m5["_s7"] = (m5["chg"] >= 7.0).astype(int)
+        m5["strong_cnt"] = m5.groupby(["date", "code"])["_s7"].cumsum()
         m5["ev_lu"] = m5["run_h"] >= 9.5
-        m5["had_dip"] = (m5["ev_lu"] & (m5["l_chg"] <= 8.9)).groupby([m5["date"], m5["code"]]).cummax()
+        m5["_dip"] = (m5["ev_lu"] & (m5["l_chg"] <= 8.9)).astype(int)
+        m5["had_dip"] = m5.groupby(["date", "code"])["_dip"].cummax() > 0
 
         sub = m5[(m5["t_str"] >= "09:15") & (m5["t_str"] <= "13:20") & (m5["chg"].between(7.8, 9.6))]
         if not sub.empty:
