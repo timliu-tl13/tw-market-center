@@ -41,7 +41,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "lu5m_v3_5gate" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "lu5m_v4_final" ]; then
+            python -u scripts/test_lu5m_v4_final.py
+          elif [ "${{ github.event.inputs.mode }}" = "lu5m_v3_5gate" ]; then
             python -u scripts/test_lu5m_v3_5gate.py
           elif [ "${{ github.event.inputs.mode }}" = "lu5m_v2_audit" ]; then
             python -u scripts/test_lu5m_v2_audit.py
