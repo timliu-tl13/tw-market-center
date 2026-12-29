@@ -6,9 +6,10 @@ on:
       mode:
         description: "執行模式"
         required: false
-        default: "legacy_ab"
+        default: "poc_1315"
         type: choice
         options:
+          - poc_1315
           - legacy_ab
           - ns1v2_scaled
           - ns1v2_plateau
@@ -41,7 +42,7 @@ jobs:
             alpha-lab-
             sponsor-chips-m1v2-
             full-market-5y-rev-radar-
-      - run: pip install --quiet numpy pandas pyarrow requests
+      - run: pip install --quiet numpy pandas pyarrow requests lightgbm scikit-learn
       - env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           FINMIND_API_TOKEN: ${{ secrets.FINMIND_API_TOKEN }}
@@ -58,6 +59,8 @@ jobs:
             python -u scripts/audit_ns1v2_plateau.py
           elif [ "${{ github.event.inputs.mode }}" = "ns1v2_scaled" ]; then
             python -u scripts/audit_ns1v2_scaled.py
-          else
+          elif [ "${{ github.event.inputs.mode }}" = "legacy_ab" ]; then
             python -u scripts/audit_legacy_scaling_ab.py
+          else
+            python -u scripts/poc_overnight_1315.py
           fi
