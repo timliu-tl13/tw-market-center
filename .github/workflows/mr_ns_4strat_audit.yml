@@ -9,6 +9,8 @@ on:
         default: "audit_6frameworks"
         type: choice
         options:
+          - maxkuo_collar_5y
+          - bk3_g1_g5
           - dual_tmf_g1_g5
           - m1_vrp_audit_5y
           - ml_prob_vrp_5y
@@ -64,7 +66,11 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "dual_tmf_g1_g5" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "maxkuo_collar_5y" ]; then
+            python -u scripts/test_maxkuo_collar_5y.py
+          elif [ "${{ github.event.inputs.mode }}" = "bk3_g1_g5" ]; then
+            python -u scripts/audit_bk3_g1_g5.py
+          elif [ "${{ github.event.inputs.mode }}" = "dual_tmf_g1_g5" ]; then
             python -u scripts/audit_g1_g5_dual_tmf.py
           elif [ "${{ github.event.inputs.mode }}" = "m1_vrp_audit_5y" ]; then
             python -u scripts/test_m1_audit_and_vrp_1m.py
