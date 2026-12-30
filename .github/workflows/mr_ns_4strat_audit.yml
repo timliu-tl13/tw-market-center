@@ -41,7 +41,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "d2a_5gate_audit" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "d2a2_real_ssf" ]; then
+            python -u scripts/test_d2a2_real_ssf_5gate.py
+          elif [ "${{ github.event.inputs.mode }}" = "d2a_5gate_audit" ]; then
             python -u scripts/test_d2a_5gate_audit.py
           elif [ "${{ github.event.inputs.mode }}" = "lu5m_v5_sponsor" ]; then
             python -u scripts/test_lu5m_v5_sponsor.py
