@@ -39,9 +39,9 @@ def build_weekly_data():
     st["tma20"] = st.groupby("code")["Trading_money"].transform(lambda x: (x / 1e8).rolling(20, min_periods=10).mean())
     st["yw"] = st["date"].dt.to_period("W-FRI")
 
-    w = st.groupby(["code", "yw"], as_index=False).agg(
+    w = st.groupby(["code", "yw"]).agg(
         w_open=("open", "first"), w_close=("close", "last"), tma20=("tma20", "last")
-    ).sort_values(["code", "yw"])
+    ).reset_index().sort_values(["code", "yw"])
     g = w.groupby("code", group_keys=False)
     w["w20"] = g["w_close"].transform(lambda x: x.rolling(20).mean())
     w["prev_c"] = g["w_close"].shift(1)
