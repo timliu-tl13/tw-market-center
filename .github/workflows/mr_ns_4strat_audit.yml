@@ -41,7 +41,11 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "cb_tdcc_swing" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "portfolio_meta_audit" ]; then
+            python -u scripts/test_portfolio_meta_audit.py
+          elif [ "${{ github.event.inputs.mode }}" = "tsmc_breadth_div_short" ]; then
+            python -u scripts/test_tsmc_breadth_div_short.py
+          elif [ "${{ github.event.inputs.mode }}" = "cb_tdcc_swing" ]; then
             python -u scripts/test_cb_tdcc_swing.py
           elif [ "${{ github.event.inputs.mode }}" = "dh_ssf_short" ]; then
             python -u scripts/test_dh_ssf_short.py
