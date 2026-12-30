@@ -82,23 +82,33 @@ def calc_10m_slopes(df: pd.DataFrame, tx_close: pd.Series):
     df["b10"] = df["ts_min"].dt.floor("10min")
     return df.groupby("b10").agg(slope_10m=("slope_wan", "sum"), vol_10m=("vol", "sum"))
 
-def eval_segment(sub: pd.DataFrame, name: str, q_cut: float = 0.85):
-    if len(sub) < 30:
+def eval_segment(sub: pd.DataFrame, name: str, q_cut: float = 0.85, win: int = 120):
+    if len(sub) < 40:
         return f"• <b>{name}</b>：樣本不足 ({len(sub)}筆)"
-    thr = float(sub["slope_30m"].abs().quantile(q_cut))
-    ext = sub[sub["slope_30m"].abs() >= max(thr, 15.0)].copy()
-    if len(ext) < 12:
-        return f"• <b>{name}</b>：極端樣本不足 ({len(ext)}筆)"
+    sub = sub.copy()
+    sub["thr"] = sub["slope_30m"].abs().rolling(win, min_periods=25).quantile(q_cut).shift(1)
+    ext = sub.dropna(subset=["thr"])
+    ext = ext[ext["slope_30m"].abs() >= ext["thr"].clip(lower=15.0)]
+    # 60 分鐘冷卻去重：同一波行情不重複計數
+    kept, last_ts = [], None
+    for ts in ext.index:
+        if last_ts is None or (ts - last_ts) >= pd.Timedelta(minutes=60):
+            kept.append(ts)
+            last_ts = ts
+    ext = ext.loc[kept]
+    if len(ext) < 10:
+        return f"• <b>{name}</b>：去重後獨立樣本不足 ({len(ext)}筆)"
     sgn = np.sign(ext["slope_30m"])
-    parts = [f"• <b>{name}</b> (門檻 ±{thr:.0f}萬/100點｜極端 {len(ext)} 筆 / 總 {len(sub)} 筆)"]
+    med_thr = float(ext["thr"].median())
+    parts = [f"• <b>{name}</b> (滾動門檻中位 ±{med_thr:.0f}萬｜去重獨立 <b>{len(ext)}</b> 筆)"]
     for h_lbl, col in [("+30m", "r30"), ("+60m", "r60"), ("+120m", "r120")]:
         v = ext[col].dropna()
-        if len(v) < 10: continue
-        dir_r = (sgn.loc[v.index] * v) - 0.03  # 順勢跟單扣微台 0.03% 摩擦
+        if len(v) < 8: continue
+        dir_r = (sgn.loc[v.index] * v) - 0.03
         wr = float((dir_r > 0).mean() * 100.0)
         gp, gl = float(dir_r[dir_r > 0].sum()), float(-dir_r[dir_r < 0].sum())
         pf = gp / gl if gl > 0 else 9.99
-        avg_pts = float((sgn.loc[v.index] * v / 100.0 * ext.loc[v.index, "spot"]).mean())
+        avg_pts = float((sgn.loc[v.index] * v / 100.0 * ext.loc[v.index, "entry_px"]).mean())
         parts.append(f"  ├ 順勢 {h_lbl}：勝率 <b>{wr:.1f}%</b>｜PF <b>{pf:.2f}</b>｜均 {dir_r.mean():+.3f}% ({avg_pts:+.1f}點)")
     return "\n".join(parts)
 
@@ -114,48 +124,45 @@ def main():
         if b10 is not None and not b10.empty:
             b10_list.append(b10)
             ok_days += 1
-
     if not b10_list:
-        msg = "⚠️ <b>期交所近30日選擇權逐筆下載失敗</b>（可能遭連線阻擋或日期尚未發布）"
-        print(msg); send_tg_safe(msg); return
+        send_tg_safe("⚠️ 期交所近30日選擇權逐筆下載失敗"); return
 
     m10 = pd.concat(b10_list).groupby(level=0).sum().sort_index()
-    m10["spot"] = m10.index.map(tx_close)
-    m10 = m10.dropna(subset=["spot"]).copy()
-    # 僅在同交易時段連續時間內累加近 30 分鐘 (3根 10m) 斜率
     gap_min = m10.index.to_series().diff().dt.total_seconds().div(60.0).fillna(999)
     sess_id = (gap_min > 25).cumsum()
     m10["slope_30m"] = m10.groupby(sess_id)["slope_10m"].transform(lambda x: x.rolling(3, min_periods=2).sum())
 
-    # 計算同盤前瞻 +30m / +60m / +120m 台指報酬 (%)
-    for mins, col in [(30, "r30"), (60, "r60"), (120, "r120")]:
-        fut_ts = m10.index + pd.Timedelta(minutes=mins)
-        fut_px = pd.Series(fut_ts.map(tx_close).to_numpy(), index=m10.index)
-        m10[col] = (fut_px / m10["spot"] - 1.0) * 100.0
-        # 避免跨盤跳空 (例如 13:15 + 60m 跨到夜盤 15:00)
-        hm = m10.index.hour * 100 + m10.index.minute
-        if mins == 30: m10.loc[(hm > 1315) & (hm < 1500), col] = np.nan
-        if mins == 60: m10.loc[(hm > 1245) & (hm < 1500), col] = np.nan
-        if mins == 120: m10.loc[(hm > 1145) & (hm < 1500), col] = np.nan
+    # 嚴格零偷看：b10 涵蓋 [t, t+10m)，故必須在 t+10m 棒尾才能進場
+    entry_ts = m10.index + pd.Timedelta(minutes=10)
+    m10["entry_px"] = pd.Series(entry_ts.map(tx_close).to_numpy(), index=m10.index)
+    m10 = m10.dropna(subset=["entry_px"]).copy()
+    entry_ts = m10.index + pd.Timedelta(minutes=10)
+    hm_e = entry_ts.hour * 100 + entry_ts.minute
 
-    hm = m10.index.hour * 100 + m10.index.minute
-    seg_day = m10[(hm >= 900) & (hm <= 1310)]
-    seg_night = m10[(hm >= 1530) | (hm <= 400)]
-    seg_us = m10[(hm >= 2130) | (hm <= 30)]
+    for mins, col in [(30, "r30"), (60, "r60"), (120, "r120")]:
+        fut_ts = entry_ts + pd.Timedelta(minutes=mins)
+        fut_px = pd.Series(fut_ts.map(tx_close).to_numpy(), index=m10.index)
+        m10[col] = (fut_px / m10["entry_px"] - 1.0) * 100.0
+        fut_hm = fut_ts.hour * 100 + fut_ts.minute
+        # 嚴禁跨日夜盤跳空
+        cross_day = (hm_e <= 1345) & ((fut_ts.date != entry_ts.date) | (fut_hm > 1345))
+        cross_night = ((hm_e >= 1500) | (hm_e <= 500)) & (fut_hm > 500) & (fut_hm < 1500)
+        m10.loc[cross_day | cross_night, col] = np.nan
+
+    seg_day = m10[(hm_e >= 910) & (hm_e <= 1310)]
+    seg_night = m10[(hm_e >= 1530) | (hm_e <= 400)]
+    seg_us = m10[(hm_e >= 2130) | (hm_e <= 30)]
 
     lines = [
-        f"🎯 <b>期交所近 {ok_days} 交易日「±1000點 TXO 30m 籌碼斜率」短線預測力實證</b>",
+        f"🛡️ <b>零偷看複驗：近 {ok_days} 日「±1000點 TXO 30m 斜率」棒尾進場＋60m去重</b>",
         "━━━━━━━━━━━━━━",
-        f"• 資料區間：{m10.index[0].strftime('%Y-%m-%d')} ~ {m10.index[-1].strftime('%Y-%m-%d')}（有效 10m 樣本 {len(m10)} 筆）",
-        f"• 測試法：取各時段前 15% 極端陡峭斜率，順勢做多/空微台（已扣 0.03% 摩擦）",
+        f"• 嚴格防線：t+10m 棒尾進場｜純歷史滾動 85% 門檻｜60m 冷卻去重｜扣 0.03%",
         "",
-        eval_segment(seg_day, "日盤 (09:00~13:10)"),
+        eval_segment(seg_day, "日盤 (09:10~13:10)", win=120),
         "",
-        eval_segment(seg_night, "夜盤全段 (15:30~04:00)"),
+        eval_segment(seg_night, "夜盤全段 (15:30~04:00)", win=180),
         "",
-        eval_segment(seg_us, "夜盤美股開盤段 (21:30~00:30)"),
-        "",
-        "<i>(註：若順勢 PF < 0.85 代表反指標可做逆勢；PF > 1.25 代表具實戰順勢追蹤價值)</i>",
+        eval_segment(seg_us, "夜盤美股開盤段 (21:30~00:30)", win=80),
     ]
     rep = "\n".join(lines)
     print(rep)
