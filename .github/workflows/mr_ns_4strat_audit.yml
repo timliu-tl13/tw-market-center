@@ -41,7 +41,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "counter_mkt_high_on" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "taifex_30d_opt_slope" ]; then
+            python -u scripts/test_taifex_30d_opt_slope.py
+          elif [ "${{ github.event.inputs.mode }}" = "counter_mkt_high_on" ]; then
             python -u scripts/test_counter_mkt_high_on.py
           elif [ "${{ github.event.inputs.mode }}" = "build_feature_bank" ]; then
             python -u scripts/build_feature_bank.py
