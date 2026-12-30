@@ -41,7 +41,11 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "lowvol_squeeze_breakout" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "cb_tdcc_swing" ]; then
+            python -u scripts/test_cb_tdcc_swing.py
+          elif [ "${{ github.event.inputs.mode }}" = "dh_ssf_short" ]; then
+            python -u scripts/test_dh_ssf_short.py
+          elif [ "${{ github.event.inputs.mode }}" = "lowvol_squeeze_breakout" ]; then
             python -u scripts/test_lowvol_squeeze_breakout.py
           elif [ "${{ github.event.inputs.mode }}" = "night_us_hedge_short" ]; then
             python -u scripts/test_night_us_hedge_short.py
