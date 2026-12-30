@@ -41,7 +41,11 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "wed_maxpain_magnet" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "lowvol_squeeze_breakout" ]; then
+            python -u scripts/test_lowvol_squeeze_breakout.py
+          elif [ "${{ github.event.inputs.mode }}" = "night_us_hedge_short" ]; then
+            python -u scripts/test_night_us_hedge_short.py
+          elif [ "${{ github.event.inputs.mode }}" = "wed_maxpain_magnet" ]; then
             python -u scripts/test_wed_maxpain_magnet.py
           elif [ "${{ github.event.inputs.mode }}" = "d2a2_real_ssf" ]; then
             python -u scripts/test_d2a2_real_ssf_5gate.py
