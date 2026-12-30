@@ -41,7 +41,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "grok_1230_triple" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "feature_evolution_audit" ]; then
+            python -u scripts/test_feature_evolution_audit.py
+          elif [ "${{ github.event.inputs.mode }}" = "grok_1230_triple" ]; then
             python -u scripts/test_grok_1230_triple.py
           elif [ "${{ github.event.inputs.mode }}" = "qs_ema_voltarget" ]; then
             python -u scripts/test_quantseeker_ema_voltarget.py
