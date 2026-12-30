@@ -5,8 +5,6 @@ import requests
 
 warnings.filterwarnings("ignore")
 
-TX_1M_PATH = "data/tx_1m_5y.parquet"
-STOCK_5Y_PATH = "data/stock_5y_cache.parquet"
 TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
 
@@ -18,30 +16,29 @@ def send_tg_safe(text: str):
         requests.post(url, json={"chat_id": TG_CHAT_ID, "text": re.sub(r"<[^>]+>", "", text)[:3800]}, timeout=15)
 
 def build_weekly_data():
-    tx = pd.read_parquet(TX_1M_PATH)
+    tx = pd.read_parquet("data/tx_1m_5y.parquet")
     tx["date"] = pd.to_datetime(tx["date"])
     tx["t5"] = tx["time"].astype(str).str.slice(0, 5)
     tx["close"] = pd.to_numeric(tx["close"], errors="coerce")
     day = tx[(tx["t5"] >= "08:45") & (tx["t5"] <= "13:45")].dropna(subset=["close"])
-    tx_d = day.groupby("date")["close"].last().sort_index()
-    tx_w = tx_d.resample("W-FRI").last().dropna().to_frame("tx_c")
+    tx_w = day.groupby("date")["close"].last().sort_index().resample("W-FRI").last().dropna().to_frame("tx_c")
     tx_w["tx_w20"] = tx_w["tx_c"].rolling(20).mean()
     tx_w["tx_abv"] = tx_w["tx_c"] >= tx_w["tx_w20"]
-    tx_w["yw"] = tx_w.index.to_period("W-FRI")
-    tx_map = tx_w.set_index("yw")[["tx_abv", "tx_c"]]
+    tx_w["yw"] = tx_w.index.strftime("%G-%V")
+    tx_map = tx_w.drop_duplicates("yw")[["yw", "tx_abv", "tx_c"]]
 
-    st = pd.read_parquet(STOCK_5Y_PATH)
+    st = pd.read_parquet("data/stock_5y_cache.parquet", columns=["code", "date", "open", "close", "Trading_money"])
     st["code"] = st["code"].astype(str).str.strip()
     st = st[st["code"].str.match(r"^[1-9]\d{3}$")].copy()
     st["date"] = pd.to_datetime(st["date"])
     for c in ("open", "close", "Trading_money"): st[c] = pd.to_numeric(st[c], errors="coerce")
-    st = st.dropna(subset=["open", "close", "Trading_money"]).query("open>0 and close>0").sort_values(["code", "date"])
+    st = st.dropna().query("open>0 and close>0").sort_values(["code", "date"])
     st["tma20"] = st.groupby("code")["Trading_money"].transform(lambda x: (x / 1e8).rolling(20, min_periods=10).mean())
-    st["yw"] = st["date"].dt.to_period("W-FRI")
+    st["yw"] = st["date"].dt.strftime("%G-%V")
 
-    w = st.groupby(["code", "yw"]).agg(
+    w = st.groupby(["code", "yw"], as_index=False).agg(
         w_open=("open", "first"), w_close=("close", "last"), tma20=("tma20", "last")
-    ).reset_index().sort_values(["code", "yw"])
+    ).sort_values(["code", "yw"])
     g = w.groupby("code", group_keys=False)
     w["w20"] = g["w_close"].transform(lambda x: x.rolling(20).mean())
     w["prev_c"] = g["w_close"].shift(1)
@@ -49,57 +46,41 @@ def build_weekly_data():
     w["next_open"] = g["w_open"].shift(-1)
     w["cross_up"] = (w["w_close"] > w["w20"]) & (w["prev_c"] <= w["prev_w20"])
     w["st_abv"] = w["w_close"] >= w["w20"]
-    w = w.join(tx_map, on="yw").dropna(subset=["w20", "next_open", "tx_abv"])
-    w = w[w["yw"] >= pd.Period("2022-01-01", freq="W-FRI")].copy()
-    return w, tx_w[tx_w["yw"] >= pd.Period("2022-01-01", freq="W-FRI")]
+    w = w.merge(tx_map, on="yw", how="inner").dropna(subset=["w20", "next_open", "tma20"])
+    return w[w["yw"] >= "2022-01"].copy(), tx_w[tx_w["yw"] >= "2022-01"].copy()
 
 def sim_portfolio(w, mode="single", slots=5, cost=0.45):
     weeks = sorted(w["yw"].unique())
-    by_w = {k: g for k, g in w.groupby("yw")}
-    pos = {}  # code -> {"ep": float, "hold": int}
-    trades, eq_rets = [], []
+    by_w = {k: grp for k, grp in w.groupby("yw")}
+    pos, trades, eq_rets = {}, [], []
 
     for yw in weeks:
         df = by_w[yw]
         idx_df = df.set_index("code")
-        wk_pnl = 0.0
-        to_close = []
+        wk_pnl, to_close = 0.0, []
         for code, info in pos.items():
-            if code not in idx_df.index:
-                continue
+            if code not in idx_df.index: continue
             row = idx_df.loc[code]
             info["hold"] += 1
-            st_brk = not bool(row["st_abv"])
-            tx_brk = not bool(row["tx_abv"])
+            st_brk, tx_brk = (not bool(row["st_abv"])), (not bool(row["tx_abv"]))
             dd_pct = (float(row["w_close"]) / info["ep"] - 1.0) * 100.0
-            exit_now = False
-            if mode == "single" and st_brk:
-                exit_now = True
-            elif mode in ("dual", "dual_tx_in") and st_brk and tx_brk:
-                exit_now = True
-            elif mode == "dual_sl" and ((st_brk and tx_brk) or dd_pct <= -18.0):
-                exit_now = True
+            exit_now = (mode == "single" and st_brk) or (mode in ("dual", "dual_tx_in") and st_brk and tx_brk) or (mode == "dual_sl" and ((st_brk and tx_brk) or dd_pct <= -18.0))
             if exit_now:
-                ex_px = float(row["next_open"])
-                ret = (ex_px / info["ep"] - 1.0) * 100.0 - cost
+                ret = (float(row["next_open"]) / info["ep"] - 1.0) * 100.0 - cost
                 trades.append((ret, info["hold"]))
                 wk_pnl += ret / slots
                 to_close.append(code)
-        for c in to_close:
-            del pos[c]
+        for c in to_close: del pos[c]
 
-        # 新進場補槽 (週收盤首度站上週20 & 均量>=3億，依均量排序補滿5槽)
         free = slots - len(pos)
         if free > 0:
             cand = df[df["cross_up"] & (df["tma20"] >= 3.0) & (~df["code"].isin(pos.keys()))]
-            if mode == "dual_tx_in":
-                cand = cand[cand["tx_abv"]]
-            cand = cand.sort_values("tma20", ascending=False).head(free)
-            for _, row in cand.iterrows():
-                pos[row["code"]] = {"ep": float(row["next_open"]), "hold": 0}
+            if mode == "dual_tx_in": cand = cand[cand["tx_abv"]]
+            if not cand.empty:
+                for _, row in cand.sort_values("tma20", ascending=False).head(free).iterrows():
+                    pos[row["code"]] = {"ep": float(row["next_open"]), "hold": 0}
         eq_rets.append(wk_pnl)
 
-    # 期末以最後一週收盤價結算未平倉
     last_df = by_w[weeks[-1]].set_index("code")
     for code, info in pos.items():
         if code in last_df.index:
@@ -111,15 +92,11 @@ def sim_portfolio(w, mode="single", slots=5, cost=0.45):
     tr_h = np.array([t[1] for t in trades], dtype=float)
     eq = np.cumsum(eq_rets)
     pk = np.maximum.accumulate(np.insert(eq, 0, 0.0))[1:]
-    mdd = float((pk - eq).max()) if len(eq) else 0.0
     gp, gl = float(tr_r[tr_r > 0].sum()), float(-tr_r[tr_r < 0].sum())
-    pf = gp / gl if gl > 0 else 9.99
-    wr = float((tr_r > 0).mean() * 100.0) if len(tr_r) else 0.0
-    worst = float(tr_r.min()) if len(tr_r) else 0.0
     return {
-        "n": len(tr_r), "cum": round(float(eq[-1]), 1), "mdd": round(mdd, 1),
-        "pf": round(pf, 2), "wr": round(wr, 1), "avg": round(float(tr_r.mean()), 2),
-        "hold": round(float(tr_h.mean()), 1), "worst": round(worst, 1),
+        "n": len(tr_r), "cum": round(float(eq[-1]), 1), "mdd": round(float((pk - eq).max()), 1),
+        "pf": round(gp / gl if gl > 0 else 9.99, 2), "wr": round(float((tr_r > 0).mean() * 100.0), 1),
+        "avg": round(float(tr_r.mean()), 2), "hold": round(float(tr_h.mean()), 1), "worst": round(float(tr_r.min()), 1),
     }
 
 def main():
@@ -141,7 +118,7 @@ def main():
         lines.append(
             f"• <b>{label}</b>\n"
             f"  └ 5槽累計 <b>{r['cum']:+.1f}%</b>｜MDD <b>{r['mdd']:.1f}%</b>｜PF <b>{r['pf']:.2f}</b>｜"
-            f"勝 {r['wr']:.1f}% ({r['n']}筆, 均{r['avg']:+.1f}%, 均抱{r['hold']}週, 最慘單筆 {r['worst']:+.1f}%)"
+            f"勝 {r['wr']:.1f}% ({r['n']}筆, 均{r['avg']:+.1f}%, 均抱{r['hold']}週, 最慘 {r['worst']:+.1f}%)"
         )
     rep = "\n".join(lines)
     print(rep)
