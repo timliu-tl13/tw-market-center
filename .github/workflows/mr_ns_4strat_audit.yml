@@ -41,7 +41,9 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          if [ "${{ github.event.inputs.mode }}" = "jfe_intraday_santa" ]; then
+          if [ "${{ github.event.inputs.mode }}" = "qs_ema_voltarget" ]; then
+            python -u scripts/test_quantseeker_ema_voltarget.py
+          elif [ "${{ github.event.inputs.mode }}" = "jfe_intraday_santa" ]; then
             python -u scripts/test_jfe_intraday_and_santa.py
           elif [ "${{ github.event.inputs.mode }}" = "portfolio_meta_audit" ]; then
             python -u scripts/test_portfolio_meta_audit.py
