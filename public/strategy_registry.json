@@ -1,5 +1,5 @@
 {
-  "version": "v3.7",
+  "version": "v3.8",
   "updated_at": "2026-12-30",
   "account_equity_ntd": 1000000,
   "short_overlay_rule": {
@@ -401,13 +401,13 @@
       "hold_label": "最長25日/站回MA20解",
       "tier": "A",
       "gates": "5/5",
-      "tier_tag": "🏆 5/5關・A級(空2x 1.0% / 現貨對沖)",
+      "tier_tag": "🛡️ 備援・極端空頭護盾(0.25%)",
       "base_risk_pct": 0.005,
-      "risk_pct": 0.01,
+      "risk_pct": 0.0025,
       "short_overlay_mult": 2.0,
       "pyramid_enabled": true,
       "spot_hedge_ratio": 0.5,
-      "risk_mult": 0.67,
+      "risk_mult": 0.17,
       "mc95_mdd_pct": 6.81,
       "mc99_mdd_pct": 9.8,
       "priority": 1.24,
@@ -430,7 +430,11 @@
         "底倉護盾"
       ],
       "execution_mode": "scheduled_daily_hedge",
-      "active": true
+      "active": true,
+      "prev_risk_pct": 0.01,
+      "prev_risk_mult": 0.67,
+      "role": "extreme_bear_backup",
+      "note": "降權為極端空頭備援（與 A2 相關係數 0.612，重挫日 0.693）"
     },
     {
       "id": "A1",
@@ -756,6 +760,35 @@
       ],
       "execution_mode": "scheduled_ssf_overnight",
       "active": true
+    },
+    {
+      "id": "VRP_B2",
+      "name": "🛡️ 週選 VRP B2 雙賣＋微台遲滯護盾 (TX1 訊號卡/影子)",
+      "asset": "週選(TX1)＋微台指(TMF)",
+      "asset_type": "options_futures",
+      "subtype": "波動率收租對沖",
+      "timeframe": "Weekly (Wed 13:30 → Next Wed)",
+      "direction": "volatility_short_hedged",
+      "dir_zh": "雙賣收租(Delta護盾)",
+      "hold_days": 5,
+      "hold_label": "週三建倉至下週三",
+      "tier": "B",
+      "gates": "Shadow-Live",
+      "tier_tag": "🟡 影子/護盾通知・DRY-RUN(0.5x)",
+      "risk_pct": 0.005,
+      "hedge_ratio": 0.5,
+      "hedge_mult_per_opt": 2.5,
+      "max_hedge_trips_per_week": 3,
+      "otm_pct": 3.0,
+      "trigger_pct": 2.2,
+      "release_pct": 1.6,
+      "priority": 1.05,
+      "version": "v1.0-copilot",
+      "updated_date": "2026-12-30",
+      "engine_ver": "vrp_b2_copilot",
+      "summary_desc": "每週三 13:30 輸出下週三 TX1 雙賣建倉訊號卡，日夜盤每 5 分鐘讀取帳上 TXO 賣方口數並依 0.5x 半鎖換算微台護盾（±2.2% 觸發、±1.6% 解除、上限 3 趟）；目前處於 DRY-RUN 影子與通知驗證階段。",
+      "execution_mode": "copilot_shadow_dry_run",
+      "active": false
     }
   ]
 }
