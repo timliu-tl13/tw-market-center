@@ -1,6 +1,6 @@
 {
-  "updated_at": "2026-12-30 16:35",
-  "signal_date": "2026-12-30",
+  "updated_at": "2026-12-31 16:35",
+  "signal_date": "2026-12-31",
   "strategy_name": "限價簿斷層開高誘多短空",
   "pandas_expr": "(foreign_yi < -5.0) & (night_ret_pct < 0.4) & (bias_ma5 < 0.8) & (range_pct >= 0.6) & (next_gap_pct >= -0.6) & (next_gap_pct <= 1.1) & (vr1 >= 0.8)",
   "used_columns": [
@@ -11,19 +11,19 @@
     "range_pct",
     "vr1"
   ],
-  "close": 39205.0,
-  "atr3_pts": 1482.0,
+  "close": 38870.0,
+  "atr3_pts": 1365.0,
   "dyn_sl_pts": 500,
-  "t_day_ready": false,
-  "trigger_gap_min_pct": null,
-  "trigger_gap_max_pct": null,
-  "trigger_price_min": null,
-  "trigger_price_max": null,
+  "t_day_ready": true,
+  "trigger_gap_min_pct": -0.6,
+  "trigger_gap_max_pct": 1.1,
+  "trigger_price_min": 38637,
+  "trigger_price_max": 39298,
   "features": {
-    "bias_ma5": 2.126,
-    "foreign_yi": -164.41,
-    "night_ret_pct": -1.114,
-    "range_pct": 4.708,
-    "vr1": 0.847
+    "bias_ma5": 0.479,
+    "foreign_yi": -214.712,
+    "night_ret_pct": -1.265,
+    "range_pct": 2.242,
+    "vr1": 0.892
   }
 }
