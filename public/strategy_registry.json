@@ -1,5 +1,5 @@
 {
-  "version": "v3.8",
+  "version": "v3.9",
   "updated_at": "2026-12-31",
   "account_equity_ntd": 1000000,
   "short_overlay_rule": {
@@ -784,10 +784,33 @@
       "release_pct": 1.6,
       "priority": 1.05,
       "version": "v1.0-copilot",
-      "updated_date": "2026-12-30",
+      "updated_date": "2026-12-31",
       "engine_ver": "vrp_b2_copilot",
-      "summary_desc": "每週三 13:30 輸出下週三 TX1 雙賣建倉訊號卡，日夜盤每 5 分鐘讀取帳上 TXO 賣方口數並依 0.5x 半鎖換算微台護盾（±2.2% 觸發、±1.6% 解除、上限 3 趟）；目前處於 DRY-RUN 影子與通知驗證階段。",
+      "summary_desc": "每週三 13:30 輸出 TX1 雙賣訊號卡；TG 指令 /vrp_on 開啟、/vrp_off 關閉（關閉時零 Shioaji 連線消耗），開啟後每 5 分鐘讀取帳上 TXO 賣方口數並依 0.5x 半鎖換算微台護盾（±2.2% 觸發、±1.6% 解除、上限 3 趟）。",
       "execution_mode": "copilot_shadow_dry_run",
+      "active": false
+    },
+    {
+      "id": "BK_SSF",
+      "name": "🎯 09:10 個股期打黑K雙軌狙擊 (BK-SSF)",
+      "asset": "個股期貨(SSF)",
+      "asset_type": "stock_futures",
+      "subtype": "高檔籌碼惡化放空",
+      "timeframe": "TX>=MA20 當沖1D / TX<MA20 波段3D",
+      "direction": "short",
+      "dir_zh": "雙軌放空",
+      "hold_days": 1,
+      "hold_label": "1D(多頭) / 3D(空頭)",
+      "tier": "A",
+      "gates": "5/5",
+      "tier_tag": "🟢 5/5 審計通過・DRY-RUN 觀察",
+      "risk_pct": 0.005,
+      "priority": 1.1,
+      "version": "v5.0-ssf",
+      "updated_date": "2026-12-31",
+      "engine_ver": "bk_ssf_sniper",
+      "summary_desc": "平日 09:10 排程＋TG /bk 觸發；依大盤 MA20 自動切換 1D 當沖空（SL +4.0%）與 3D 波段空（SL +5.5%），含個股期量/價差/逆價差三道風控閘門；5 年雙軌 337 筆勝率 68.8%、通過五關 5/5 審計。",
+      "execution_mode": "scheduled_ssf_sniper_dry_run",
       "active": false
     }
   ],
@@ -803,5 +826,30 @@
     "/halt",
     "/resume"
   ],
-  "portfolio_report_schedule": "14:35 Asia/Taipei (all_portfolio_report.py --tg)"
+  "portfolio_report_schedule": "14:35 Asia/Taipei (all_portfolio_report.py --tg)",
+  "ops_guardrails": {
+    "daily_loss_circuit_breaker_ntd": -25000,
+    "circuit_breaker_action": "auto_halt_new_entries_keep_existing_sl_tp",
+    "recon_schedule": [
+      "08:40",
+      "13:50"
+    ],
+    "cross_account_report_schedule": "14:35",
+    "intraday_temp_schedule": [
+      "09:15",
+      "10:00"
+    ],
+    "exhaustion_radar_filters": "4-stage anti-squeeze + Biais-Foucault bid vacuum",
+    "telegram_commands": [
+      "/temp",
+      "/allpos",
+      "/recon",
+      "/bk",
+      "/watch",
+      "/vrp_on",
+      "/vrp_off",
+      "/halt",
+      "/resume"
+    ]
+  }
 }
