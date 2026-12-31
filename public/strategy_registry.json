@@ -1,6 +1,6 @@
 {
   "version": "v3.8",
-  "updated_at": "2026-12-30",
+  "updated_at": "2026-12-31",
   "account_equity_ntd": 1000000,
   "short_overlay_rule": {
     "scheme": "COMPROMISE_1A_1B_HYBRID",
@@ -790,5 +790,18 @@
       "execution_mode": "copilot_shadow_dry_run",
       "active": false
     }
-  ]
+  ],
+  "daily_loss_circuit_breaker_ntd": -25000,
+  "telegram_commands": [
+    "/temp",
+    "/allpos",
+    "/recon",
+    "/bk",
+    "/watch",
+    "/vrp_on",
+    "/vrp_off",
+    "/halt",
+    "/resume"
+  ],
+  "portfolio_report_schedule": "14:35 Asia/Taipei (all_portfolio_report.py --tg)"
 }
