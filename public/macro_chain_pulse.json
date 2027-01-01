@@ -1,5 +1,5 @@
 {
-  "updated_at": "2027-01-01 17:05",
+  "updated_at": "2027-01-01 17:17",
   "soxx": {
     "price": 135.67,
     "chg_pct": -1.56
@@ -12,6 +12,7 @@
     {
       "id": "NET_SAT",
       "name": "網通資安／低軌衛星",
+      "state_code": "warn",
       "status": "⚠️逆風警戒",
       "avg_us_chg": -1.78,
       "us_nodes": [
@@ -63,14 +64,15 @@
           "watch": false
         }
       ],
-      "next_catalyst": "CES 網通Wi-Fi 7與低軌衛星商轉訂單指引",
-      "invalidation": "ANET跌破季線或電信商資本支出下修"
+      "next_catalyst": "CES Wi-Fi 7 與低軌衛星商轉訂單指引",
+      "invalidation": "ANET 跌破季線或北美電信商資本支出下修"
     },
     {
       "id": "AI_CORE",
       "name": "AI算力／先進封裝與散熱",
+      "state_code": "warn",
       "status": "⚠️逆風警戒",
-      "avg_us_chg": -1.55,
+      "avg_us_chg": -1.24,
       "us_nodes": [
         {
           "sym": "NVDA",
@@ -83,14 +85,14 @@
           "chg_pct": -0.67
         },
         {
-          "sym": "AVGO",
-          "price": 386.85,
-          "chg_pct": -1.74
-        },
-        {
           "sym": "VRT",
           "price": 176.13,
           "chg_pct": -2.46
+        },
+        {
+          "sym": "DELL",
+          "price": 357.6,
+          "chg_pct": -0.49
         }
       ],
       "tw_nodes": [
@@ -119,12 +121,65 @@
           "watch": false
         }
       ],
-      "next_catalyst": "1/06 CES黃仁勳演講、1/14 台積電法說資本支出",
-      "invalidation": "TSM ADR溢價收斂轉折或CoWoS擴產放緩"
+      "next_catalyst": "1/06 CES 演講、1/14 台積電法說資本支出",
+      "invalidation": "TSM ADR 溢價大幅收斂或 CoWoS 擴產放緩"
+    },
+    {
+      "id": "CPO_PCB",
+      "name": "CPO矽光子／高速交換器與PCB",
+      "state_code": "warn",
+      "status": "⚠️逆風警戒",
+      "avg_us_chg": -1.78,
+      "us_nodes": [
+        {
+          "sym": "AVGO",
+          "price": 386.85,
+          "chg_pct": -1.74
+        },
+        {
+          "sym": "MRVL",
+          "price": 155.54,
+          "chg_pct": -1.53
+        },
+        {
+          "sym": "COHR",
+          "price": 239.46,
+          "chg_pct": -2.07
+        }
+      ],
+      "tw_nodes": [
+        {
+          "code": "2345",
+          "name": "智邦",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "3450",
+          "name": "聯鈞",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "2368",
+          "name": "金像電",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "6274",
+          "name": "台燿",
+          "held": false,
+          "watch": false
+        }
+      ],
+      "next_catalyst": "800G/1.6T 光模組拉貨與 ASIC 伺服器放量",
+      "invalidation": "AVGO/MRVL 跌破月線且高階 CCL 報價停滯"
     },
     {
       "id": "MEMORY",
-      "name": "HBM／記憶體模組",
+      "name": "HBM／企業級記憶體模組",
+      "state_code": "warn",
       "status": "⚠️逆風警戒",
       "avg_us_chg": -2.26,
       "us_nodes": [
@@ -157,14 +212,21 @@
           "name": "南亞科",
           "held": false,
           "watch": false
+        },
+        {
+          "code": "2344",
+          "name": "華邦電",
+          "held": false,
+          "watch": false
         }
       ],
-      "next_catalyst": "HBM與企業級SSD首季合約價漲幅確認",
-      "invalidation": "MU跳空缺口跌破或現貨報價連2週走跌"
+      "next_catalyst": "HBM 與企業級 SSD 首季合約價漲幅確認",
+      "invalidation": "MU 跳空缺口跌破或現貨報價連 2 週走跌"
     },
     {
       "id": "ROBOT_IT",
       "name": "機器人／軟體系統整合",
+      "state_code": "wait",
       "status": "⏳溫和待觸發",
       "avg_us_chg": -0.13,
       "us_nodes": [
@@ -205,7 +267,7 @@
           "watch": false
         }
       ],
-      "next_catalyst": "CES人形機器人關節/減速機量產時程",
+      "next_catalyst": "CES 人形機器人關節／減速機量產時程",
       "invalidation": "展後無實質訂單時程、題材開高走低爆量黑K"
     }
   ],
@@ -223,16 +285,28 @@
       "vol_m": 4.2
     },
     {
-      "title": "US recession by end of 2026?",
-      "odds": "No 100%",
-      "prob": 99.5,
-      "vol_m": 2.9
-    },
-    {
       "title": "Fed Decision in March?",
       "odds": "25 bps increase 72%",
       "prob": 72.5,
       "vol_m": 1.9
+    },
+    {
+      "title": "Fed decisions (Oct-Jan)",
+      "odds": "Pause-Hike-Hike 91%",
+      "prob": 91.0,
+      "vol_m": 0.7
+    },
+    {
+      "title": "Fed Decision in April?",
+      "odds": "No change 46%",
+      "prob": 46.5,
+      "vol_m": 0.5
+    },
+    {
+      "title": "Fed Decision in June?",
+      "odds": "No change 46%",
+      "prob": 46.0,
+      "vol_m": 0.3
     }
   ],
   "catalysts": [
@@ -254,7 +328,17 @@
     {
       "date": "2027-01-14",
       "days_left": 13,
-      "event": "台積電 (2330) Q4 法說會 (全年風向球)"
+      "event": "台積電 (2330) Q4 法說會 (全年資本支出風向球)"
+    },
+    {
+      "date": "2027-01-20",
+      "days_left": 19,
+      "event": "台指期 1 月契約結算日 (S8 觀察)"
+    },
+    {
+      "date": "2027-01-27",
+      "days_left": 26,
+      "event": "Fed 1 月 FOMC 利率決議 (留意美債10Y>5.30%)"
     }
   ]
 }
