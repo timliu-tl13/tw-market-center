@@ -1,0 +1,260 @@
+{
+  "updated_at": "2027-01-01 17:05",
+  "soxx": {
+    "price": 135.67,
+    "chg_pct": -1.56
+  },
+  "us10y": {
+    "price": 5.2,
+    "chg_pct": 2.85
+  },
+  "chains": [
+    {
+      "id": "NET_SAT",
+      "name": "網通資安／低軌衛星",
+      "status": "⚠️逆風警戒",
+      "avg_us_chg": -1.78,
+      "us_nodes": [
+        {
+          "sym": "ANET",
+          "price": 228.02,
+          "chg_pct": -2.24
+        },
+        {
+          "sym": "PANW",
+          "price": 514.17,
+          "chg_pct": -1.67
+        },
+        {
+          "sym": "ASTS",
+          "price": 24.83,
+          "chg_pct": -1.43
+        }
+      ],
+      "tw_nodes": [
+        {
+          "code": "2379",
+          "name": "瑞昱",
+          "held": true,
+          "watch": false
+        },
+        {
+          "code": "6285",
+          "name": "啟碁",
+          "held": true,
+          "watch": true
+        },
+        {
+          "code": "5388",
+          "name": "中磊",
+          "held": true,
+          "watch": false
+        },
+        {
+          "code": "4906",
+          "name": "正文",
+          "held": true,
+          "watch": false
+        },
+        {
+          "code": "6416",
+          "name": "瑞祺電通",
+          "held": false,
+          "watch": false
+        }
+      ],
+      "next_catalyst": "CES 網通Wi-Fi 7與低軌衛星商轉訂單指引",
+      "invalidation": "ANET跌破季線或電信商資本支出下修"
+    },
+    {
+      "id": "AI_CORE",
+      "name": "AI算力／先進封裝與散熱",
+      "status": "⚠️逆風警戒",
+      "avg_us_chg": -1.55,
+      "us_nodes": [
+        {
+          "sym": "NVDA",
+          "price": 134.85,
+          "chg_pct": -1.33
+        },
+        {
+          "sym": "TSM",
+          "price": 339.09,
+          "chg_pct": -0.67
+        },
+        {
+          "sym": "AVGO",
+          "price": 386.85,
+          "chg_pct": -1.74
+        },
+        {
+          "sym": "VRT",
+          "price": 176.13,
+          "chg_pct": -2.46
+        }
+      ],
+      "tw_nodes": [
+        {
+          "code": "2330",
+          "name": "台積電",
+          "held": false,
+          "watch": true
+        },
+        {
+          "code": "2317",
+          "name": "鴻海",
+          "held": false,
+          "watch": true
+        },
+        {
+          "code": "3017",
+          "name": "奇鋐",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "3529",
+          "name": "力旺",
+          "held": false,
+          "watch": false
+        }
+      ],
+      "next_catalyst": "1/06 CES黃仁勳演講、1/14 台積電法說資本支出",
+      "invalidation": "TSM ADR溢價收斂轉折或CoWoS擴產放緩"
+    },
+    {
+      "id": "MEMORY",
+      "name": "HBM／記憶體模組",
+      "status": "⚠️逆風警戒",
+      "avg_us_chg": -2.26,
+      "us_nodes": [
+        {
+          "sym": "MU",
+          "price": 680.03,
+          "chg_pct": -2.61
+        },
+        {
+          "sym": "WDC",
+          "price": 346.05,
+          "chg_pct": -1.92
+        }
+      ],
+      "tw_nodes": [
+        {
+          "code": "2451",
+          "name": "創見",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "8299",
+          "name": "群聯",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "2408",
+          "name": "南亞科",
+          "held": false,
+          "watch": false
+        }
+      ],
+      "next_catalyst": "HBM與企業級SSD首季合約價漲幅確認",
+      "invalidation": "MU跳空缺口跌破或現貨報價連2週走跌"
+    },
+    {
+      "id": "ROBOT_IT",
+      "name": "機器人／軟體系統整合",
+      "status": "⏳溫和待觸發",
+      "avg_us_chg": -0.13,
+      "us_nodes": [
+        {
+          "sym": "TSLA",
+          "price": 389.99,
+          "chg_pct": 0.63
+        },
+        {
+          "sym": "TER",
+          "price": 215.25,
+          "chg_pct": -0.89
+        }
+      ],
+      "tw_nodes": [
+        {
+          "code": "2464",
+          "name": "盟立",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "2049",
+          "name": "上銀",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "2480",
+          "name": "敦陽科",
+          "held": false,
+          "watch": false
+        },
+        {
+          "code": "3029",
+          "name": "零壹",
+          "held": false,
+          "watch": false
+        }
+      ],
+      "next_catalyst": "CES人形機器人關節/減速機量產時程",
+      "invalidation": "展後無實質訂單時程、題材開高走低爆量黑K"
+    }
+  ],
+  "polymarket": [
+    {
+      "title": "Fed Decision in January?",
+      "odds": "25 bps increase 92%",
+      "prob": 91.5,
+      "vol_m": 33.9
+    },
+    {
+      "title": "Fed rate cut by...?",
+      "odds": "July 2027 Meeting 34%",
+      "prob": 34.0,
+      "vol_m": 4.2
+    },
+    {
+      "title": "US recession by end of 2026?",
+      "odds": "No 100%",
+      "prob": 99.5,
+      "vol_m": 2.9
+    },
+    {
+      "title": "Fed Decision in March?",
+      "odds": "25 bps increase 72%",
+      "prob": 72.5,
+      "vol_m": 1.9
+    }
+  ],
+  "catalysts": [
+    {
+      "date": "2027-01-06",
+      "days_left": 5,
+      "event": "CES 2027 開展 (AI/機器人/網通催化)"
+    },
+    {
+      "date": "2027-01-08",
+      "days_left": 7,
+      "event": "美國 12 月非農就業報告 (NFP)"
+    },
+    {
+      "date": "2027-01-13",
+      "days_left": 12,
+      "event": "美國 12 月 CPI 通膨數據"
+    },
+    {
+      "date": "2027-01-14",
+      "days_left": 13,
+      "event": "台積電 (2330) Q4 法說會 (全年風向球)"
+    }
+  ]
+}

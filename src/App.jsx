@@ -6,6 +6,7 @@ import {
   Lock, Unlock, FlaskConical, BookOpen, ShieldCheck, ChevronDown, ChevronUp, Award, ShieldAlert, Radio
 } from 'lucide-react';
 import RiskJournalVault from './RiskJournalVault';
+import MacroChainPulse from './MacroChainPulse';
 
 const fmtNum = (n, d = 2) =>
   n === null || n === undefined || Number.isNaN(Number(n))
@@ -876,6 +877,7 @@ export default function App() {
 
   const tabs = [
     { id: 'home', label: '首頁大盤總覽', icon: LayoutDashboard },
+    { id: 'chain', label: '🌐 跨市場傳導鏈', icon: Activity },
     { id: 'v7', label: '籌碼篩選', icon: Radar },
     { id: 'inst', label: '法人買賣超', icon: Building2 },
     { id: 'month', label: '當月漲跌幅排行', icon: CalendarRange },
@@ -3668,6 +3670,8 @@ export default function App() {
             )}
           </div>
         )}
+
+        {activeTab === 'chain' && <MacroChainPulse stockPriceMap={stockPriceMap} isVaultUnlocked={isVaultUnlocked} />}
 
         {/* TAB 9: 私人 AES-256 加密部位管理與實戰覆盤中心 */}
         {activeTab === 'risk' && (
