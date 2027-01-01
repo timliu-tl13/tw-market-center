@@ -876,11 +876,11 @@ export default function App() {
   const revMktTemp = unlockedRevRadar?.market_temperature ?? regimeTemp;
 
   const tabs = [
-    { id: 'home', label: '首頁大盤總覽', icon: LayoutDashboard },
-    { id: 'chain', label: '🌐 跨市場傳導鏈', icon: Activity },
+    { id: 'home', label: '大盤總覽', icon: LayoutDashboard },
+    { id: 'chain', label: '跨市場傳導', icon: Activity },
     { id: 'v7', label: '籌碼篩選', icon: Radar },
     { id: 'inst', label: '法人買賣超', icon: Building2 },
-    { id: 'month', label: '當月漲跌幅排行', icon: CalendarRange },
+    { id: 'month', label: '月漲跌排行', icon: CalendarRange },
     { id: 'sector', label: '技術突破', icon: Layers },
     { id: 'rev', label: '單月營收', icon: Coins },
     { id: 'live', label: isVaultUnlocked ? '📡 正式上線策略' : '🔒 正式上線策略', icon: Radio },
